@@ -11,12 +11,15 @@ Usage:
 launch starts the debugger in the background with --remote-port, waits until it answers,
 and prints a JSON description of the session. By default it:
   - gives the run its own settings file, so the user's %APPDATA%\\e9k-debugger.cfg is untouched
-  - runs from copies of the disk images named in a --uae config
+  - runs from copies of the floppy/CD images named in a --uae config
   - adds the MSYS2 DLL folder to PATH, and puts saves in the session folder
+Hard drives in a --uae config (folders, HDFs) are used in place and listed in the result
+under live_hard_drives: the emulated Amiga can write to them.
 Launch options (before --):
   --system-dir DIR     BIOS/Kickstart folder (default $E9K_SYSTEM_DIR)
   --shared-config      use the user's real settings file
   --original-disks     run from the original disk images (the game may write to them)
+  --copy-hdfs          also run from copies of HDF hard drive images (folders are never copied)
   --headless           no window
   --start-timeout S    seconds to wait for the port (default 60)
 
@@ -61,6 +64,8 @@ def cmd_launch(args, port):
             opts["isolate_config"] = False
         elif a == "--original-disks":
             opts["isolate_disks"] = False
+        elif a == "--copy-hdfs":
+            opts["copy_hdfs"] = True
         elif a == "--headless":
             opts["headless"] = True
         elif a == "--start-timeout" and args:

@@ -56,6 +56,9 @@ int
 console_cmd_symbols_command(int argc, char **argv);
 
 int
+console_cmd_module_command(int argc, char **argv);
+
+int
 console_cmd_next_command(int argc, char **argv);
 
 int

@@ -49,12 +49,46 @@ meantime are queued and handled afterwards.
 | `key <name> [frames\|down\|up]` | Press a key for n frames (default 3), or hold or release it. Names: `a`-`z`, `0`-`9`, `f1`-`f12`, `space`, `return`, `escape`, `tab`, `backspace`, `del`, `help`, `up`, `down`, `left`, `right`, `kp0`-`kp9`, `kpenter`, `lshift`, `rshift`, `ctrl`, `lalt`, `ralt`, `lamiga`, `ramiga`. |
 | `breakpoints` | List breakpoints. |
 | `unbreak <addr\|all>` | Remove one breakpoint or all of them. |
+| `modules` | Loaded symbol modules, their hunks and where they were found (see Symbol modules). |
+| `syms [filter] [limit]` | Symbols of located modules with their current addresses (default limit 500; `*` for all). |
+| `where <addr\|symbol>` | The module symbol an address is in, as `Name` or `Name+$12`. |
 | `savestate <path>` / `loadstate <path>` | Save or restore the core state to a file. The debugger's frame counter is not part of the state. |
 | `log` | Console output since the last `log` call, across connections. The buffer holds 4096 lines; `truncated` is true if lines were lost. |
 | `quit` | Exit the debugger. |
 
 Buttons use RetroPad names: `up down left right a b x y l r l2 r2 l3 r3 start select`,
 or a numeric id from 0 to 15. Which console button each one maps to depends on the core.
+
+## Symbol modules
+
+Amiga programs load wherever memory is free, so their addresses change with the setup
+(floppy, hard drive, WHDLoad, fast RAM or not). A *module* is a program file plus its symbols
+stored relative to the start of each hunk; e9k finds the program in RAM and works out where
+every symbol is now. This is a debugger console command, so it also works in the e9k UI.
+
+```
+module load <name> <file> [mapfile]   read a hunk executable or raw binary (+ map), then search RAM
+module map <name> <mapfile>           add symbols from a map file
+module locate <name> [start end]      search again (e.g. once the program has loaded)
+module base <name> <addr> [hunk]      set a hunk's address by hand
+module sym [filter] | where <addr> | addr <symbol> | list | unload <name|all>
+```
+
+- **Program file**: an AmigaDOS hunk executable (code, data and bss hunks; RELOC32, RELOC32SHORT,
+  DREL32 relocations; HUNK_SYMBOL labels are read) or any raw binary.
+- **Map file**: one symbol per line, `OFFSET NAME [function|variable] [hunk=N]` (or `NAME OFFSET`),
+  offsets in hex (`$1A2C`, `0x1A2C`) or decimal from the start of the hunk. `#` starts a comment.
+- **Finding it**: the search compares the program's bytes with RAM (chip, Zorro II fast and slow
+  RAM on the Amiga), skipping relocated longwords, and accepts a place where at least 90% of the
+  bytes match, so variables and a few patched bytes (e.g. by a WHDLoad slave) don't stop it.
+  The other hunks are found through the relocated longwords. When several places match, e.g. a
+  loader's copy and the live one, it prefers the one the CPU is in, then the lowest address,
+  and lists the others.
+- **Using it**: symbol names (`Name`, `Name+0x10`, `module:Name`) work in `break` and in the remote
+  `read`, `write`, `disasm`, `unbreak` and `where`. State replies gain `pc_sym`, and `disasm` lines
+  gain `label`.
+- If the program isn't found, it may still be loading or be packed on disk: run some frames and
+  `module locate` again.
 
 ## Client
 
@@ -63,11 +97,16 @@ with 0 if the reply was ok, 1 on an error reply and 2 if it cannot connect.
 
 `launch` starts the debugger in the background and waits until it answers. It gives the run
 its own settings file (so `%APPDATA%\e9k-debugger.cfg` is untouched), runs from copies of the
-disk images named in a `--uae` config, adds the MSYS2 DLL folder to PATH, and keeps saves and
-logs in `%TEMP%\e9k-sessions\<port>`. `stop` quits it, and kills it if it doesn't exit.
+floppy and CD images named in a `--uae` config, adds the MSYS2 DLL folder to PATH, and keeps
+saves and logs in `%TEMP%\e9k-sessions\<port>`. `stop` quits it, and kills it if it doesn't exit.
+
+Hard drives are not copied: folders (`filesystem2=`) always run in place, and HDFs
+(`hardfile2=`) too unless `--copy-hdfs` is given. The result lists them under
+`live_hard_drives`, with a `hard_drive_note` when any are writable, because Workbench, WHDLoad
+and the game can write to them just as they would in another emulator.
 
 ```
-python tools/e9k-ctl.py launch --system-dir D:\WinUAE\system -- --amiga --uae game.uae
+python tools/e9k-ctl.py launch --system-dir C:\path\to\kickstarts -- --amiga --uae game.uae
 python tools/e9k-ctl.py launch -- --megadrive --rom game.bin
 python tools/e9k-ctl.py stop
 ```
@@ -91,12 +130,12 @@ The port defaults to `$E9K_REMOTE_PORT`, or 9000 if that is unset.
 clients. It uses only the standard library and speaks stdio. Register it once for all projects:
 
 ```
-claude mcp add --scope user e9k -e E9K_SYSTEM_DIR=D:\WinUAE\system -- python D:\path\to\engine9000-public\tools\e9k_mcp.py
+claude mcp add --scope user e9k -e E9K_SYSTEM_DIR=C:\path\to\kickstarts -- python C:\path\to\engine9000-public\tools\e9k_mcp.py
 ```
 
 Tools: `e9k_launch`, `e9k_stop`, `e9k_status`, `e9k_screenshot` (returns the frame as an image),
 `e9k_run` (frames/wait/pause/resume), `e9k_input` (click, mouse, key, joypad), `e9k_read`
-(hex dump), `e9k_write`, `e9k_regs`, `e9k_disasm`, `e9k_breakpoint`, `e9k_state`, `e9k_console`,
+(hex dump), `e9k_write`, `e9k_regs`, `e9k_disasm`, `e9k_breakpoint`, `e9k_module` (symbol modules), `e9k_state`, `e9k_console`,
 `e9k_log`, and `e9k_command` (raw protocol line). Every tool takes an optional `port`.
 
 `tools/e9k_remote.py` is the shared library behind both the CLI and the MCP server.

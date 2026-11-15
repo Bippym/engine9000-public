@@ -27,7 +27,8 @@ SERVER_INFO = {"name": "e9k", "version": "1.0.0"}
 SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 
 PORT_PROP = {"type": "integer", "description": "Remote-control port (default 9000)."}
-ADDR_DESC = "Address: decimal, 0x hex or $ hex."
+ADDR_DESC = ("Address: decimal, 0x hex, $ hex, or a symbol of a located module "
+             "(Name, Name+0x10, module:Name - see e9k_module).")
 
 
 def _tool(name, description, properties=None, required=None):
@@ -41,7 +42,8 @@ TOOLS = [
     _tool("e9k_launch",
           "Start e9k-debugger with a game and wait until it is ready. Runs in the background with "
           "its own settings file (the user's e9k config is untouched) and, for Amiga, from copies of "
-          "the disk images named in the .uae config. Amiga: pass uae (a .uae config naming "
+          "the floppy images named in the .uae config. Hard drives (folders, HDFs) run in place and "
+          "are listed in live_hard_drives: tell the user if the game may write to them. Amiga: pass uae (a .uae config naming "
           "puae_kickstart and floppy0/floppy1) and optionally hunk; Neo Geo: rom (+ elf, source_dir); "
           "Mega Drive: rom. Emulation starts running; use e9k_run to control it.",
           {"system": {"type": "string", "enum": ["amiga", "neogeo", "megadrive"]},
@@ -55,7 +57,9 @@ TOOLS = [
            "extra_args": {"type": "array", "items": {"type": "string"},
                           "description": "More e9k-debugger command-line arguments, e.g. [\"--warp\"]."},
            "shared_config": {"type": "boolean", "description": "Use the user's real e9k settings file (default false)."},
-           "original_disks": {"type": "boolean", "description": "Run from the original disk images, not copies (default false)."}},
+           "original_disks": {"type": "boolean", "description": "Run from the original disk images, not copies (default false)."},
+           "copy_hdfs": {"type": "boolean", "description": "Also copy HDF hard drive images (default false). "
+                         "Hard drive folders are never copied: the result lists them in live_hard_drives."}},
           ["system"]),
     _tool("e9k_stop", "Quit the debugger (kills it if it does not exit)."),
     _tool("e9k_status", "Current state: whether a game is loaded, paused, frame number, PC, ROM/config, screen size."),
@@ -105,6 +109,25 @@ TOOLS = [
           "After adding, resume with e9k_run action=resume and then action=wait.",
           {"action": {"type": "string", "enum": ["add", "remove", "list", "clear"]},
            "location": {"type": "string", "description": "For add/remove: address (or symbol/file:line for add)."}},
+          ["action"]),
+    _tool("e9k_module",
+          "Symbols for code that loads at different addresses (Amiga hunk executables, raw binaries). "
+          "action=load reads a program file (hunk exe or raw binary; its HUNK_SYMBOL labels if any) plus "
+          "an optional map file (lines 'OFFSET NAME', offsets from the start of the code), then searches "
+          "RAM for the code. If the program isn't in memory yet (still loading, packed on disk), run "
+          "frames and use action=locate later. Once located, symbol names work in e9k_breakpoint, "
+          "e9k_read, e9k_disasm, e9k_write, and replies show pc_sym. action=base sets an address by hand; "
+          "syms lists symbols with current addresses; where names an address.",
+          {"action": {"type": "string", "enum": ["load", "locate", "base", "list", "unload", "syms", "where"]},
+           "name": {"type": "string", "description": "Module name, e.g. federation."},
+           "file": {"type": "string", "description": "For load: program file (hunk exe or raw binary)."},
+           "map": {"type": "string", "description": "For load: optional symbol map file."},
+           "addr": {"type": "string", "description": "For base: load address. For where: address or symbol."},
+           "hunk": {"type": "integer", "description": "For base: hunk number (default 0)."},
+           "start": {"type": "string", "description": "For locate: optional search start address."},
+           "end": {"type": "string", "description": "For locate: optional search end address."},
+           "filter": {"type": "string", "description": "For syms: substring to match (default all)."},
+           "limit": {"type": "integer", "description": "For syms: maximum results (default 200)."}},
           ["action"]),
     _tool("e9k_state",
           "Save or load the full emulator state to a file.",
@@ -180,7 +203,8 @@ def t_launch(a, port):
                              isolate_config=not a.get("shared_config", False),
                              isolate_disks=not a.get("original_disks", False),
                              system_dir=a.get("system_dir"),
-                             headless=bool(a.get("headless", False)))
+                             headless=bool(a.get("headless", False)),
+                             copy_hdfs=bool(a.get("copy_hdfs", False)))
     return _text(info)
 
 
@@ -247,7 +271,7 @@ def t_read(a, port):
     length = int(a.get("length") or 64)
     reply = _cmd(f"read {a['addr']} {length}", port)
     data = bytes.fromhex(reply["hex"])
-    return _text(_hexdump(_parse_addr(a["addr"]), data))
+    return _text(_hexdump(int(reply["addr"], 16), data))
 
 
 def t_write(a, port):
@@ -274,7 +298,12 @@ def t_disasm(a, port):
             raise ToolError("no PC available; pass addr")
     count = int(a.get("count") or 16)
     reply = _cmd(f"disasm {addr} {count}", port)
-    return _text("\n".join(f"{l['addr']}  {l['text']}" for l in reply.get("lines", [])))
+    out = []
+    for l in reply.get("lines", []):
+        if l.get("label"):
+            out.append(f"{l['label']}:")
+        out.append(f"{l['addr']}  {l['text']}")
+    return _text("\n".join(out))
 
 
 def t_breakpoint(a, port):
@@ -291,6 +320,52 @@ def t_breakpoint(a, port):
     if action == "clear":
         return _text(_cmd("unbreak all", port))
     return _text(_cmd("breakpoints", port))
+
+
+def _console_text(reply):
+    lines = list(reply.get("output", [])) + [f"error: {e}" for e in reply.get("errors", [])]
+    return "\n".join(lines) if lines else json.dumps(reply)
+
+
+def t_module(a, port):
+    action = a["action"]
+    name = a.get("name")
+    if action in ("load", "locate", "base", "unload") and not name:
+        raise ToolError(f"action={action} needs name")
+    if action == "load":
+        if not a.get("file"):
+            raise ToolError("load needs file")
+        line = f"console module load {name} {_q(os.path.abspath(a['file']))}"
+        if a.get("map"):
+            line += f" {_q(os.path.abspath(a['map']))}"
+        reply = _cmd(line, port)
+        return _text(_console_text(reply))
+    if action == "locate":
+        line = f"console module locate {name}"
+        if a.get("start") and a.get("end"):
+            line += f" {a['start']} {a['end']}"
+        reply = _cmd(line, port)
+        return _text(_console_text(reply))
+    if action == "base":
+        if not a.get("addr"):
+            raise ToolError("base needs addr")
+        reply = _cmd(f"console module base {name} {a['addr']} {int(a.get('hunk') or 0)}", port)
+        return _text(_console_text(reply))
+    if action == "unload":
+        reply = _cmd(f"console module unload {name}", port)
+        return _text(_console_text(reply))
+    if action == "syms":
+        filt = a.get("filter") or "*"
+        reply = _cmd(f"syms {_q(filt)} {int(a.get('limit') or 200)}", port)
+        lines = [f"{s['addr']}  {s['module']}:{s['name']}" for s in reply.get("symbols", [])]
+        if reply.get("truncated"):
+            lines.append("(more: raise limit or narrow filter)")
+        return _text("\n".join(lines) if lines else "no matching symbols in located modules")
+    if action == "where":
+        if not a.get("addr"):
+            raise ToolError("where needs addr")
+        return _text(_cmd(f"where {a['addr']}", port))
+    return _text(_cmd("modules", port))
 
 
 def t_state(a, port):
@@ -314,7 +389,7 @@ HANDLERS = {
     "e9k_launch": t_launch, "e9k_stop": t_stop, "e9k_status": t_status,
     "e9k_screenshot": t_screenshot, "e9k_run": t_run, "e9k_input": t_input,
     "e9k_read": t_read, "e9k_write": t_write, "e9k_regs": t_regs, "e9k_disasm": t_disasm,
-    "e9k_breakpoint": t_breakpoint, "e9k_state": t_state, "e9k_console": t_console,
+    "e9k_breakpoint": t_breakpoint, "e9k_module": t_module, "e9k_state": t_state, "e9k_console": t_console,
     "e9k_log": t_log, "e9k_command": t_command,
 }
 

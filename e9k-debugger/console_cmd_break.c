@@ -7,6 +7,7 @@
  */
 
 #include "console_cmd_internal.h"
+#include "module.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -411,6 +412,10 @@ console_cmd_break_command(int argc, char **argv)
                 }
             }
         }
+    }
+    if (!ok) {
+        /* Symbols of located modules (see module.h) win over hex-looking names. */
+        ok = module_resolve(arg, &addr);
     }
     if (!ok) {
         ok = console_cmd_parseHex(arg, &addr);

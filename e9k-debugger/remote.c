@@ -50,6 +50,7 @@ typedef int remote_socket_t;
 #include "libretro.h"
 #include "libretro_host.h"
 #include "machine.h"
+#include "module.h"
 #include "target.h"
 
 #define REMOTE_LOG_CAP        4096u
@@ -421,6 +422,15 @@ remote_parseU32(const char *text, uint32_t *out)
 }
 
 static int
+remote_parseAddr(const char *text, uint32_t *out)
+{
+    if (module_resolve(text, out)) {
+        return 1;
+    }
+    return remote_parseU32(text, out);
+}
+
+static int
 remote_parseButton(const char *name, unsigned *out)
 {
     static const struct { const char *name; unsigned id; } map[] = {
@@ -493,6 +503,11 @@ remote_appendState(remote_str_t *s)
     uint32_t pc = 0;
     if (remote_readPc(&pc)) {
         remote_strAppendf(s, ",\"pc\":\"0x%06X\"", (unsigned)pc);
+        char sym[160];
+        if (module_describeAddr(pc, sym, (int)sizeof(sym))) {
+            remote_strAppend(s, ",\"pc_sym\":");
+            remote_strAppendJsonString(s, sym);
+        }
     }
 }
 
@@ -542,6 +557,10 @@ remote_cmdHelp(void)
         "savestate <path> | loadstate <path> - save/load the emulator state to a file",
         "breakpoints                  - list breakpoints (add them with: console break <addr|symbol|file:line>)",
         "unbreak <addr|all>           - remove one breakpoint or all of them",
+        "modules                      - loaded symbol modules and where they are (load with: console module load ...)",
+        "syms [filter] [limit]        - symbols of located modules with their current addresses",
+        "where <addr|symbol>          - which module symbol an address is in",
+        "(addresses may be given as module symbols: Name, Name+0x10, module:Name)",
         "log                          - console output since the last log call",
         "quit                         - exit the debugger",
     };
@@ -633,7 +652,7 @@ static void
 remote_cmdRead(int argc, char **argv)
 {
     uint32_t addr = 0, len = 0;
-    if (argc < 3 || !remote_parseU32(argv[1], &addr) || !remote_parseU32(argv[2], &len) ||
+    if (argc < 3 || !remote_parseAddr(argv[1], &addr) || !remote_parseU32(argv[2], &len) ||
         len == 0 || len > REMOTE_MAX_READ) {
         remote_replyError("usage: read <addr> <len>  (len 1..65536)");
         return;
@@ -674,7 +693,7 @@ static void
 remote_cmdWrite(int argc, char **argv)
 {
     uint32_t addr = 0;
-    if (argc < 3 || !remote_parseU32(argv[1], &addr)) {
+    if (argc < 3 || !remote_parseAddr(argv[1], &addr)) {
         remote_replyError("usage: write <addr> <hexbytes>");
         return;
     }
@@ -708,7 +727,7 @@ static void
 remote_cmdDisasm(int argc, char **argv)
 {
     uint32_t addr = 0, count = 16;
-    if (argc < 2 || !remote_parseU32(argv[1], &addr) ||
+    if (argc < 2 || !remote_parseAddr(argv[1], &addr) ||
         (argc >= 3 && !remote_parseU32(argv[2], &count)) || count == 0 || count > 1024) {
         remote_replyError("usage: disasm <addr> [count 1..1024]");
         return;
@@ -730,10 +749,113 @@ remote_cmdDisasm(int argc, char **argv)
             text[--tl] = '\0';
         }
         remote_strAppendJsonString(&s, text);
+        char label[160];
+        if (module_describeAddr(addr, label, (int)sizeof(label)) && !strchr(label, '+')) {
+            remote_strAppend(&s, ",\"label\":");
+            remote_strAppendJsonString(&s, label);
+        }
         remote_strAppend(&s, "}");
         addr += (uint32_t)len;
     }
     remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdModules(void)
+{
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"modules\":[");
+    module_info_t info;
+    for (int i = 0; module_getInfo(i, &info); ++i) {
+        if (i) {
+            remote_strAppend(&s, ",");
+        }
+        remote_strAppend(&s, "{\"name\":");
+        remote_strAppendJsonString(&s, info.name);
+        remote_strAppend(&s, ",\"path\":");
+        remote_strAppendJsonString(&s, info.path);
+        remote_strAppendf(&s, ",\"symbols\":%d,\"located\":%s,\"match\":%.4f,\"hunks\":[",
+                          info.symbolCount, info.located ? "true" : "false", info.match);
+        for (int h = 0; h < info.hunkCount; ++h) {
+            module_hunk_info_t hi;
+            if (!module_getHunkInfo(i, h, &hi)) {
+                continue;
+            }
+            if (h) {
+                remote_strAppend(&s, ",");
+            }
+            remote_strAppendf(&s, "{\"type\":\"%s\",\"size\":%u", hi.type == 0 ? "code" : (hi.type == 1 ? "data" : "bss"),
+                              (unsigned)hi.size);
+            if (hi.hasBase) {
+                remote_strAppendf(&s, ",\"base\":\"0x%06X\"", (unsigned)hi.base);
+            }
+            remote_strAppend(&s, "}");
+        }
+        remote_strAppend(&s, "]}");
+    }
+    remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+typedef struct {
+    remote_str_t *s;
+    int count;
+    int limit;
+} remote_symCollect_t;
+
+static int
+remote_symCollect(const char *module, const char *name, uint32_t addr, int kind, void *user)
+{
+    remote_symCollect_t *c = (remote_symCollect_t *)user;
+    if (c->count >= c->limit) {
+        return 0;
+    }
+    if (c->count) {
+        remote_strAppend(c->s, ",");
+    }
+    remote_strAppend(c->s, "{\"module\":");
+    remote_strAppendJsonString(c->s, module);
+    remote_strAppend(c->s, ",\"name\":");
+    remote_strAppendJsonString(c->s, name);
+    remote_strAppendf(c->s, ",\"addr\":\"0x%06X\",\"kind\":\"%s\"}", (unsigned)addr,
+                      kind == 1 ? "function" : (kind == 2 ? "variable" : "unknown"));
+    c->count++;
+    return 1;
+}
+
+static void
+remote_cmdSyms(int argc, char **argv)
+{
+    uint32_t limit = 500;
+    if (argc >= 3 && (!remote_parseU32(argv[2], &limit) || limit == 0)) {
+        remote_replyError("usage: syms [filter] [limit]");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"symbols\":[");
+    remote_symCollect_t c = { &s, 0, (int)limit };
+    const char *filter = argc >= 2 && strcmp(argv[1], "*") != 0 ? argv[1] : NULL;
+    module_forEachSymbol(filter, remote_symCollect, &c);
+    remote_strAppendf(&s, "],\"count\":%d,\"truncated\":%s", c.count, c.count >= (int)limit ? "true" : "false");
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdWhere(int argc, char **argv)
+{
+    uint32_t addr = 0;
+    if (argc < 2 || !remote_parseAddr(argv[1], &addr)) {
+        remote_replyError("usage: where <addr|symbol>");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"addr\":\"0x%06X\"", (unsigned)addr);
+    char desc[160];
+    if (module_describeAddr(addr, desc, (int)sizeof(desc))) {
+        remote_strAppend(&s, ",\"sym\":");
+        remote_strAppendJsonString(&s, desc);
+    }
     remote_sendReply(&s);
 }
 
@@ -901,7 +1023,7 @@ remote_cmdUnbreak(int argc, char **argv)
         machine_clearBreakpoints(&debugger.machine);
     } else {
         uint32_t addr = 0;
-        if (!remote_parseU32(argv[1], &addr)) {
+        if (!remote_parseAddr(argv[1], &addr)) {
             remote_replyError("usage: unbreak <addr|all>");
             return;
         }
@@ -1207,6 +1329,12 @@ remote_handleLine(char *line)
         remote_cmdSaveState(argc, argv);
     } else if (strcmp(cmd, "loadstate") == 0) {
         remote_cmdLoadState(argc, argv);
+    } else if (strcmp(cmd, "modules") == 0) {
+        remote_cmdModules();
+    } else if (strcmp(cmd, "syms") == 0) {
+        remote_cmdSyms(argc, argv);
+    } else if (strcmp(cmd, "where") == 0) {
+        remote_cmdWhere(argc, argv);
     } else if (strcmp(cmd, "breakpoints") == 0) {
         remote_cmdBreakpoints();
     } else if (strcmp(cmd, "unbreak") == 0) {

@@ -132,15 +132,46 @@ def _set_arg(args, name, value):
     return out
 
 
-def _isolate_uae(uae_path, session_dir):
-    """Copy a .uae config and the disk images it names into the session folder.
+def _hard_drive_path(key, value):
+    """The host path a UAE hard drive line points at, or None.
 
-    Returns (new_uae_path, list of copied disks). Hard drive folders (filesystem2=)
-    are left as they are.
+    filesystem2=rw,DH0:Work:"D:\\path\\",0      (folder)
+    filesystem=rw,Work:D:\\path                   (folder, old form)
+    hardfile2=rw,DH0:D:\\disk.hdf,32,1,2,512,0,,uae   (HDF)
+    hardfile=rw,32,1,2,512,D:\\disk.hdf           (HDF, old form)
+    """
+    v = value.strip()
+    if key == "filesystem2":
+        parts = v.split(":", 2)          # access,DEVICE | VOLUME | path,bootpri
+        if len(parts) < 3:
+            return None
+        rest = parts[2]
+        if rest.startswith('"'):
+            end = rest.find('"', 1)
+            return rest[1:end].replace("\\\\", "\\") if end > 0 else None
+        return rest.rsplit(",", 1)[0]
+    if key == "filesystem":
+        parts = v.split(":", 1)          # access,VOLUME | path
+        return parts[1] if len(parts) == 2 else None
+    if key == "hardfile2":
+        after = v.split(",", 1)[1] if "," in v else ""
+        dev, _, rest = after.partition(":")
+        return rest.split(",", 1)[0] if rest else None
+    if key == "hardfile":
+        return v.rsplit(",", 1)[-1] if "," in v else None
+    return None
+
+
+def _isolate_uae(uae_path, session_dir, copy_hdfs=False):
+    """Copy a .uae config and the floppy/CD images it names into the session folder.
+
+    Hard drives are reported, not copied: folders (filesystem/filesystem2) are always used
+    in place, and HDFs (hardfile/hardfile2) too unless copy_hdfs is set.
+    Returns (new_uae_path, copied, live_hard_drives).
     """
     disks_dir = os.path.join(session_dir, "disks")
     os.makedirs(disks_dir, exist_ok=True)
-    out_lines, copied = [], []
+    out_lines, copied, live = [], [], []
     with open(uae_path, "r", encoding="utf-8", errors="replace") as f:
         lines = f.read().splitlines()
     for line in lines:
@@ -154,22 +185,34 @@ def _isolate_uae(uae_path, session_dir):
             shutil.copy2(src, dst)
             copied.append({"from": src, "to": dst})
             line = f"{key}={dst}"
+        elif sep and k in ("filesystem", "filesystem2", "hardfile", "hardfile2"):
+            path = _hard_drive_path(k, value)
+            if path and k.startswith("hardfile") and copy_hdfs and os.path.isfile(path):
+                dst = os.path.join(disks_dir, os.path.basename(path))
+                shutil.copy2(path, dst)
+                copied.append({"from": path, "to": dst})
+                line = line.replace(path, dst)
+            elif path:
+                live.append({"type": "folder" if k.startswith("filesystem") else "hdf",
+                             "path": path, "writable": value.strip().lower().startswith("rw")})
         out_lines.append(line)
     new_uae = os.path.join(session_dir, os.path.basename(uae_path))
     with open(new_uae, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(out_lines) + "\n")
-    return new_uae, copied
+    return new_uae, copied, live
 
 
 def launch(args, port=DEFAULT_PORT, isolate_config=True, isolate_disks=True,
-           system_dir=None, timeout=60.0, headless=False):
+           system_dir=None, timeout=60.0, headless=False, copy_hdfs=False):
     """Start e9k-debugger with --remote-port and wait until it answers.
 
     args: debugger arguments, e.g. ["--amiga", "--uae", "game.uae"] or
           ["--megadrive", "--rom", "game.bin"].
     isolate_config: give the run its own settings file (sets APPDATA) so the user's
           %APPDATA%\\e9k-debugger.cfg is neither read nor overwritten.
-    isolate_disks: run from copies of the disk images named in a --uae config.
+    isolate_disks: run from copies of the floppy/CD images named in a --uae config.
+          Hard drive folders are always used in place (the result lists them under
+          live_hard_drives); HDFs too, unless copy_hdfs is set.
     system_dir: BIOS/Kickstart folder (else $E9K_SYSTEM_DIR, else the debugger's ./system).
     """
     args = list(args)
@@ -184,13 +227,16 @@ def launch(args, port=DEFAULT_PORT, isolate_config=True, isolate_disks=True,
     shutil.rmtree(session, ignore_errors=True)
     os.makedirs(session, exist_ok=True)
 
-    copied = []
+    copied, live = [], []
     uae = _arg_value(args, "--uae")
-    if uae and isolate_disks:
+    if uae:
         if not os.path.isfile(uae):
             raise RemoteError(f"uae config not found: {uae}")
-        new_uae, copied = _isolate_uae(uae, session)
-        args = _set_arg(args, "--uae", new_uae)
+        if isolate_disks:
+            new_uae, copied, live = _isolate_uae(uae, session, copy_hdfs=copy_hdfs)
+            args = _set_arg(args, "--uae", new_uae)
+        else:
+            _, _, live = _isolate_uae(uae, session)  # only to list the drives
 
     system_dir = system_dir or os.environ.get("E9K_SYSTEM_DIR")
     if system_dir and _arg_value(args, "--system-dir") is None:
@@ -227,7 +273,13 @@ def launch(args, port=DEFAULT_PORT, isolate_config=True, isolate_disks=True,
     log.close()
 
     info = {"pid": proc.pid, "port": port, "session_dir": session, "log": log_path,
-            "args": args, "copied_disks": copied, "isolated_config": isolate_config}
+            "args": args, "copied_disks": copied, "isolated_config": isolate_config,
+            "live_hard_drives": live}
+    writable = [d["path"] for d in live if d["writable"]]
+    if writable:
+        info["hard_drive_note"] = ("these hard drives are used in place, not copied: the emulated "
+                                   "Amiga (Workbench, WHDLoad saves, the game) can write to them: "
+                                   + "; ".join(writable))
     with open(os.path.join(session, "session.json"), "w", encoding="utf-8") as f:
         json.dump(info, f, indent=2)
 
