@@ -40,9 +40,13 @@ meantime are queued and handled afterwards.
 | `read <addr> <len>` | Read up to 65536 bytes. Returns `hex`. |
 | `write <addr> <hexbytes>` | Write bytes, for example `write 0xFF0000 0000002A`. |
 | `disasm <addr> [count]` | Disassemble up to 1024 instructions, each with `addr`, `len` and `text`. |
-| `screenshot <path.png>` | Save the last emulated frame (native resolution) as a PNG. |
+| `screenshot <path.png>` | Save the last emulated frame (native resolution) as a PNG. After `loadstate`, run a frame first (`frames 1`) to see the restored picture. |
 | `input <button> <0\|1> [port]` | Hold or release a RetroPad button. |
 | `press <button> [frames] [port]` | Hold a button for n frames (default 6), then release it. Resumes emulation if it is paused. |
+| `click [left\|right\|middle] [frames]` | Click a mouse button, held 3 frames by default. Resumes emulation if it is paused. |
+| `mouse move <dx> <dy>` | Move the mouse by a relative amount. Takes effect on the next frame. |
+| `mouse <left\|right\|middle> <0\|1>` | Hold or release a mouse button. |
+| `key <name> [frames\|down\|up]` | Press a key for n frames (default 3), or hold or release it. Names: `a`-`z`, `0`-`9`, `f1`-`f12`, `space`, `return`, `escape`, `tab`, `backspace`, `del`, `help`, `up`, `down`, `left`, `right`, `kp0`-`kp9`, `kpenter`, `lshift`, `rshift`, `ctrl`, `lalt`, `ralt`, `lamiga`, `ramiga`. |
 | `breakpoints` | List breakpoints. |
 | `unbreak <addr\|all>` | Remove one breakpoint or all of them. |
 | `savestate <path>` / `loadstate <path>` | Save or restore the core state to a file. The debugger's frame counter is not part of the state. |

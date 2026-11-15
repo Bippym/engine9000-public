@@ -50,6 +50,7 @@ typedef int remote_socket_t;
 #include "libretro.h"
 #include "libretro_host.h"
 #include "machine.h"
+#include "target.h"
 
 #define REMOTE_LOG_CAP        4096u
 #define REMOTE_RECV_CAP       (64u * 1024u)
@@ -95,7 +96,39 @@ static struct {
     uint64_t pendingTargetFrame;
     unsigned pendingPort;
     unsigned pendingButton;
+    int pendingInput;        /* REMOTE_INPUT_*: what PRESS is holding */
 } remote;
+
+enum {
+    REMOTE_INPUT_JOYPAD = 0,
+    REMOTE_INPUT_MOUSE,
+    REMOTE_INPUT_KEY
+};
+
+static unsigned
+remote_mousePort(void)
+{
+    if (target && target->mousePort >= 0) {
+        return (unsigned)target->mousePort;
+    }
+    return libretro_host_getMousePort();
+}
+
+static void
+remote_setHeld(int input, unsigned port, unsigned id, int pressed)
+{
+    switch (input) {
+    case REMOTE_INPUT_MOUSE:
+        libretro_host_setMouseButton(port, id, pressed);
+        break;
+    case REMOTE_INPUT_KEY:
+        libretro_host_sendKeyEvent(id, (pressed && id < 128) ? id : 0, 0, pressed);
+        break;
+    default:
+        libretro_host_setJoypadState(port, id, pressed);
+        break;
+    }
+}
 
 /* ------------------------------------------------------------------------ */
 /* String building                                                          */
@@ -283,7 +316,7 @@ remote_dropClient(void)
     remote.clientSock = REMOTE_INVALID_SOCKET;
     remote.recvLen = 0;
     if (remote.pending == REMOTE_PENDING_PRESS) {
-        libretro_host_setJoypadState(remote.pendingPort, remote.pendingButton, 0);
+        remote_setHeld(remote.pendingInput, remote.pendingPort, remote.pendingButton, 0);
     }
     remote.pending = REMOTE_PENDING_NONE;
 }
@@ -502,6 +535,10 @@ remote_cmdHelp(void)
         "screenshot <path.png>        - save the current frame as PNG",
         "input <button> <0|1> [port]  - hold or release a RetroPad button",
         "press <button> [frames] [port] - press a button for n frames (default 6), then release",
+        "click [left|right|middle] [frames] - click a mouse button (held 3 frames by default)",
+        "mouse move <dx> <dy>         - move the mouse by a relative amount",
+        "mouse <left|right|middle> <0|1> - hold or release a mouse button",
+        "key <name> [frames|down|up]  - press a key (a-z 0-9 f1-f12 space return escape up/down/left/right kp0-kp9 help del ...)",
         "savestate <path> | loadstate <path> - save/load the emulator state to a file",
         "breakpoints                  - list breakpoints (add them with: console break <addr|symbol|file:line>)",
         "unbreak <addr|all>           - remove one breakpoint or all of them",
@@ -688,6 +725,10 @@ remote_cmdDisasm(int argc, char **argv)
             remote_strAppend(&s, ",");
         }
         remote_strAppendf(&s, "{\"addr\":\"0x%06X\",\"len\":%u,\"text\":", (unsigned)addr, (unsigned)len);
+        size_t tl = strlen(text);
+        while (tl > 0 && isspace((unsigned char)text[tl - 1])) {
+            text[--tl] = '\0';
+        }
         remote_strAppendJsonString(&s, text);
         remote_strAppend(&s, "}");
         addr += (uint32_t)len;
@@ -908,6 +949,90 @@ remote_startPending(remote_pending_kind_t kind, uint32_t timeoutMs)
     remote.pendingDeadline = SDL_GetTicks() + timeoutMs;
 }
 
+/* Hold an input for n frames, then release it and reply (resumes if paused). */
+static void
+remote_startHold(int input, unsigned port, unsigned id, uint32_t frames)
+{
+    remote_startPending(REMOTE_PENDING_PRESS, 60000u);
+    remote.pendingTargetFrame = debugger.frameCounter + frames;
+    remote.pendingInput = input;
+    remote.pendingPort = port;
+    remote.pendingButton = id;
+    remote_setHeld(input, port, id, 1);
+    if (remote_isPaused()) {
+        remote_resume();
+    }
+}
+
+static int
+remote_parseMouseButton(const char *name, unsigned *out)
+{
+    if (!name) {
+        return 0;
+    }
+    if (SDL_strcasecmp(name, "left") == 0 || SDL_strcasecmp(name, "lmb") == 0) {
+        *out = RETRO_DEVICE_ID_MOUSE_LEFT;
+    } else if (SDL_strcasecmp(name, "right") == 0 || SDL_strcasecmp(name, "rmb") == 0) {
+        *out = RETRO_DEVICE_ID_MOUSE_RIGHT;
+    } else if (SDL_strcasecmp(name, "middle") == 0 || SDL_strcasecmp(name, "mmb") == 0) {
+        *out = RETRO_DEVICE_ID_MOUSE_MIDDLE;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+static int
+remote_parseKey(const char *name, unsigned *out)
+{
+    static const struct { const char *name; unsigned code; } map[] = {
+        { "space", RETROK_SPACE },   { "return", RETROK_RETURN }, { "enter", RETROK_RETURN },
+        { "escape", RETROK_ESCAPE }, { "esc", RETROK_ESCAPE },    { "tab", RETROK_TAB },
+        { "backspace", RETROK_BACKSPACE }, { "del", RETROK_DELETE }, { "delete", RETROK_DELETE },
+        { "help", RETROK_HELP },     { "up", RETROK_UP },         { "down", RETROK_DOWN },
+        { "left", RETROK_LEFT },     { "right", RETROK_RIGHT },   { "kpenter", RETROK_KP_ENTER },
+        { "kpperiod", RETROK_KP_PERIOD }, { "kpminus", RETROK_KP_MINUS }, { "kpplus", RETROK_KP_PLUS },
+        { "kpdivide", RETROK_KP_DIVIDE }, { "kpmultiply", RETROK_KP_MULTIPLY },
+        { "lshift", RETROK_LSHIFT }, { "rshift", RETROK_RSHIFT }, { "ctrl", RETROK_LCTRL },
+        { "lalt", RETROK_LALT },     { "ralt", RETROK_RALT },     { "lamiga", RETROK_LSUPER },
+        { "ramiga", RETROK_RSUPER }, { "capslock", RETROK_CAPSLOCK },
+    };
+    if (!name || !*name) {
+        return 0;
+    }
+    char lower[16];
+    size_t i = 0;
+    for (; name[i] && i + 1 < sizeof(lower); ++i) {
+        lower[i] = (char)tolower((unsigned char)name[i]);
+    }
+    lower[i] = '\0';
+    if (name[i]) {
+        return 0;
+    }
+    if (lower[1] == '\0' && ((lower[0] >= 'a' && lower[0] <= 'z') || (lower[0] >= '0' && lower[0] <= '9'))) {
+        *out = (unsigned char)lower[0];   /* RETROK_a.. and RETROK_0.. are ASCII */
+        return 1;
+    }
+    if (lower[0] == 'f' && lower[1] >= '1' && lower[1] <= '9') {
+        int n = atoi(lower + 1);
+        if (n >= 1 && n <= 12) {
+            *out = RETROK_F1 + (unsigned)(n - 1);
+            return 1;
+        }
+    }
+    if (lower[0] == 'k' && lower[1] == 'p' && lower[2] >= '0' && lower[2] <= '9' && lower[3] == '\0') {
+        *out = RETROK_KP0 + (unsigned)(lower[2] - '0');
+        return 1;
+    }
+    for (size_t k = 0; k < sizeof(map) / sizeof(map[0]); ++k) {
+        if (strcmp(lower, map[k].name) == 0) {
+            *out = map[k].code;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void
 remote_handleLine(char *line)
 {
@@ -1012,14 +1137,72 @@ remote_handleLine(char *line)
             remote_replyError("usage: press <button> [frames] [port]");
             return;
         }
-        remote_startPending(REMOTE_PENDING_PRESS, 60000u);
-        remote.pendingTargetFrame = debugger.frameCounter + frames;
-        remote.pendingPort = port;
-        remote.pendingButton = button;
-        libretro_host_setJoypadState(port, button, 1);
-        if (remote_isPaused()) {
-            remote_resume();
+        remote_startHold(REMOTE_INPUT_JOYPAD, port, button, frames);
+    } else if (strcmp(cmd, "click") == 0) {
+        /* click [left|right|middle] [frames] */
+        unsigned id = RETRO_DEVICE_ID_MOUSE_LEFT;
+        uint32_t frames = 3;
+        int ai = 1;
+        if (argc > ai && !remote_parseMouseButton(argv[ai], &id)) {
+            if (!remote_parseU32(argv[ai], &frames)) {
+                remote_replyError("usage: click [left|right|middle] [frames]");
+                return;
+            }
+        } else if (argc > ai) {
+            ai++;
+            if (argc > ai && !remote_parseU32(argv[ai], &frames)) {
+                remote_replyError("usage: click [left|right|middle] [frames]");
+                return;
+            }
         }
+        if (frames == 0) {
+            frames = 1;
+        }
+        remote_startHold(REMOTE_INPUT_MOUSE, remote_mousePort(), id, frames);
+    } else if (strcmp(cmd, "mouse") == 0) {
+        /* mouse move <dx> <dy> | mouse <left|right|middle> <0|1> */
+        if (argc >= 4 && strcmp(argv[1], "move") == 0) {
+            char *end1 = NULL, *end2 = NULL;
+            long dx = strtol(argv[2], &end1, 10);
+            long dy = strtol(argv[3], &end2, 10);
+            if (!end1 || *end1 || !end2 || *end2) {
+                remote_replyError("usage: mouse move <dx> <dy>");
+                return;
+            }
+            libretro_host_addMouseMotion(remote_mousePort(), (int)dx, (int)dy);
+        } else {
+            unsigned id = 0;
+            uint32_t pressed = 0;
+            if (argc < 3 || !remote_parseMouseButton(argv[1], &id) || !remote_parseU32(argv[2], &pressed)) {
+                remote_replyError("usage: mouse move <dx> <dy> | mouse <left|right|middle> <0|1>");
+                return;
+            }
+            libretro_host_setMouseButton(remote_mousePort(), id, pressed ? 1 : 0);
+        }
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"port\":%u", remote_mousePort());
+        remote_sendReply(&s);
+    } else if (strcmp(cmd, "key") == 0) {
+        /* key <name> [frames]  |  key <name> down|up */
+        unsigned code = 0;
+        if (argc < 2 || !remote_parseKey(argv[1], &code)) {
+            remote_replyError("usage: key <name> [frames|down|up]  (a-z 0-9 f1-f10 space return escape tab "
+                              "backspace del help up down left right kp0-kp9 kpenter lshift rshift ctrl lalt ralt lamiga ramiga)");
+            return;
+        }
+        if (argc >= 3 && (strcmp(argv[2], "down") == 0 || strcmp(argv[2], "up") == 0)) {
+            remote_setHeld(REMOTE_INPUT_KEY, 0, code, strcmp(argv[2], "down") == 0);
+            remote_str_t s = {0};
+            remote_strAppend(&s, "{\"ok\":true");
+            remote_sendReply(&s);
+            return;
+        }
+        uint32_t frames = 3;
+        if (argc >= 3 && (!remote_parseU32(argv[2], &frames) || frames == 0)) {
+            remote_replyError("usage: key <name> [frames|down|up]");
+            return;
+        }
+        remote_startHold(REMOTE_INPUT_KEY, 0, code, frames);
     } else if (strcmp(cmd, "savestate") == 0) {
         remote_cmdSaveState(argc, argv);
     } else if (strcmp(cmd, "loadstate") == 0) {
@@ -1072,7 +1255,7 @@ remote_servicePending(void)
         if (debugger.frameCounter >= remote.pendingTargetFrame || remote_isPaused() || timedOut) {
             const char *reason = debugger.frameCounter >= remote.pendingTargetFrame ? "released"
                                  : (timedOut ? "timeout" : "break");
-            libretro_host_setJoypadState(remote.pendingPort, remote.pendingButton, 0);
+            remote_setHeld(remote.pendingInput, remote.pendingPort, remote.pendingButton, 0);
             remote_finishPending(reason);
         }
         break;

@@ -32,6 +32,12 @@ cd e9k-debugger && ./e9k-debugger.exe --megadrive --rom=game.bin --remote-port 9
 - Neo Geo needs a BIOS (`aes.zip` etc.) in `e9k-debugger/system`, and Amiga needs a Kickstart ROM. Neither is in the repo.
   Mega Drive needs no BIOS.
 - `--headless` hides the window. `--warp` runs fast. `e9k-debugger.exe --help` lists everything.
+- e9k saves its settings to `%APPDATA%\e9k-debugger.cfg` on exit, and the user's own e9k install
+  (`D:\WinUAE\e9k-debugger.exe`) shares that file. For test runs, set `APPDATA` to a temp folder
+  (`APPDATA="$(cygpath -w "$T/appdata")"`) so the user's config isn't changed.
+- Amiga: the user's Kickstarts are in `D:\WinUAE\system` (pass `--system-dir`). `.uae` configs
+  name the ROM with `puae_kickstart=` and the disks with `floppy0=`. Use copies of the ADFs so the
+  game can't write to the originals.
 
 ## Driving it (remote control)
 
@@ -44,6 +50,7 @@ python tools/e9k-ctl.py console break 0x206 # any console command
 python tools/e9k-ctl.py resume && python tools/e9k-ctl.py wait 5000
 python tools/e9k-ctl.py regs | read <addr> <len> | write <addr> <hex> | disasm <addr> [n]
 python tools/e9k-ctl.py frames 60 | press start 10 | screenshot out.png
+python tools/e9k-ctl.py click left | mouse move 10 -5 | key space | key f1 10
 python tools/e9k-ctl.py savestate s.state | loadstate s.state | log | quit
 ```
 
