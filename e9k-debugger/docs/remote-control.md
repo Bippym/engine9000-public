@@ -52,6 +52,13 @@ meantime are queued and handled afterwards.
 | `modules` | Loaded symbol modules, their hunks and where they were found (see Symbol modules). |
 | `syms [filter] [limit]` | Symbols of located modules with their current addresses (default limit 500; `*` for all). |
 | `where <addr\|symbol>` | The module symbol an address is in, as `Name` or `Name+$12`. |
+| `profile start\|stop\|reset\|status` | Control the sampling profiler (the same one as the UI's profile button). |
+| `profile report [top] [group=function\|label\|pc] [by=samples] [skip=PREFIX]` | Hotspots so far: samples and cycles per group, with percentages. Groups are named by module symbols (`function` folds `Name.local` into `Name`); `skip=L_` folds symbols with that prefix into the nearest other one. Sorted by cycles unless `by=samples`. |
+| `checkpoints [reset]` | Checkpoint profiler segments (written by the game to the debug checkpoint register): count and cycles/scanlines last, average, minimum, maximum. |
+| `custom [filter] [all]` | Amiga custom registers: the last value written to each, and whether the copper or the CPU wrote it, from which address (and module symbol). `filter` is comma-separated name substrings (`BPL,COLOR00`); `all` includes never-written registers. |
+| `copper list [addr] [max=N]` | Decode a copper list from memory, default at COP1LC, up to its END (`$FFFF,$FFFE`): MOVE register/value, WAIT/SKIP positions and masks. |
+| `copper debug on\|off` / `copper frame [max=N] [filter]` | With recording on (run a frame after turning it on), the copper instructions executed in the last complete frame, each with the beam position it ran at. |
+| `customlog on\|off` / `customlog [filter] [source=copper\|cpu] [max=N]` | With logging on (run a frame), every custom register write in the last frame: beam position, register, value, copper or CPU, source address and symbol. |
 | `savestate <path>` / `loadstate <path>` | Save or restore the core state to a file. The debugger's frame counter is not part of the state. |
 | `log` | Console output since the last `log` call, across connections. The buffer holds 4096 lines; `truncated` is true if lines were lost. |
 | `quit` | Exit the debugger. |
@@ -135,7 +142,9 @@ claude mcp add --scope user e9k -e E9K_SYSTEM_DIR=C:\path\to\kickstarts -- pytho
 
 Tools: `e9k_launch`, `e9k_stop`, `e9k_status`, `e9k_screenshot` (returns the frame as an image),
 `e9k_run` (frames/wait/pause/resume), `e9k_input` (click, mouse, key, joypad), `e9k_read`
-(hex dump), `e9k_write`, `e9k_regs`, `e9k_disasm`, `e9k_breakpoint`, `e9k_module` (symbol modules), `e9k_state`, `e9k_console`,
+(hex dump), `e9k_write`, `e9k_regs`, `e9k_disasm`, `e9k_breakpoint`, `e9k_module` (symbol modules), `e9k_profile` (run N frames
+under the profiler and report hotspots by symbol), `e9k_chipset` (Amiga custom registers, copper list,
+executed copper, register write log, checkpoints), `e9k_state`, `e9k_console`,
 `e9k_log`, and `e9k_command` (raw protocol line). Every tool takes an optional `port`.
 
 `tools/e9k_remote.py` is the shared library behind both the CLI and the MCP server.

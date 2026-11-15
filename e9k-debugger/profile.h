@@ -41,6 +41,10 @@ profile_analyseOnExitIfRunning(void);
 void
 profile_drainStream(void);
 
+/* Drain every pending profiler packet into the aggregator (for remote reports). */
+void
+profile_drainAll(void);
+
 void
 profile_streamStop(void);
 

@@ -47,6 +47,10 @@ Symbols for relocated code (Amiga programs load anywhere): `console module load 
 finds the program in RAM by its bytes; then names work in `break`, `read`, `disasm`, and replies
 carry `pc_sym`. `module.c` / `console_cmd_module.c`; MCP `e9k_module`.
 
+Insight beyond the CPU: `profile` (sampling profiler, report grouped by module symbols; MCP
+`e9k_profile action=run`), `checkpoints`, and for the Amiga `custom` (register values and who wrote
+them), `copper list|frame`, `customlog` (MCP `e9k_chipset`).
+
 Protocol and command reference: `e9k-debugger/docs/remote-control.md`.
 `tools/make-md-test-rom.py out.bin` writes a BIOS-free Mega Drive test ROM for checking the interface.
 

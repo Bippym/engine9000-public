@@ -25,3 +25,10 @@ remote_shutdown(void);
 /* Called by debug_printf/debug_error for every console output line. */
 void
 remote_onDebugOutput(int isError, const char *text);
+
+/* Called with each frame's Amiga custom register write log (entries are
+ * e9k_debug_ami_custom_log_entry_t). Keeps a copy of the latest frame. */
+#include <stddef.h>
+#include <stdint.h>
+void
+remote_onCustomLogFrame(const void *entries, size_t count, uint32_t dropped, uint64_t frameNo);

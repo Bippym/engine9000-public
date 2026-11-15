@@ -129,6 +129,36 @@ TOOLS = [
            "filter": {"type": "string", "description": "For syms: substring to match (default all)."},
            "limit": {"type": "integer", "description": "For syms: maximum results (default 200)."}},
           ["action"]),
+    _tool("e9k_profile",
+          "Sampling profiler: where the CPU spends its time, named by located module symbols "
+          "(see e9k_module). action=run profiles the next `frames` frames and returns the report "
+          "(it resets, starts, runs, stops). start/stop/reset/report control it by hand. report "
+          "groups samples by function (default; Name.local folded into Name), label, or pc, and "
+          "`skip` folds labels with a prefix (e.g. 'L_' for auto-generated ones) into the nearest "
+          "named routine. Percentages are of CPU cycles (or samples if the core gives no cycles).",
+          {"action": {"type": "string", "enum": ["run", "start", "stop", "reset", "report", "status"]},
+           "frames": {"type": "integer", "description": "For run: frames to profile (default 250 = 5 PAL seconds)."},
+           "top": {"type": "integer", "description": "Entries to return (default 25)."},
+           "group": {"type": "string", "enum": ["function", "label", "pc"]},
+           "skip": {"type": "string", "description": "Fold symbols starting with this prefix into the nearest other one, e.g. L_."},
+           "by_samples": {"type": "boolean", "description": "Sort by samples instead of cycles."}},
+          ["action"]),
+    _tool("e9k_chipset",
+          "Amiga custom chips. action=registers: last value written to each custom register, and "
+          "whether the copper or CPU wrote it (with source address/symbol); filter by names like "
+          "'BPL,COLOR00,DMACON'. copper_list: decode the copper list in memory (default COP1LC). "
+          "copper_frame: the copper instructions actually executed in a frame, with beam positions "
+          "(records one frame: emulation advances 2 frames). write_log: every custom register write "
+          "in a frame, with beam position and copper/CPU source (also advances 2 frames). "
+          "checkpoints: checkpoint profiler segments (cycles and scanlines), action=checkpoints_reset clears them.",
+          {"action": {"type": "string", "enum": ["registers", "copper_list", "copper_frame", "write_log",
+                                                  "checkpoints", "checkpoints_reset"]},
+           "filter": {"type": "string", "description": "Register names, comma-separated substrings (e.g. BPL,COLOR)."},
+           "source": {"type": "string", "enum": ["copper", "cpu"], "description": "For write_log: only one source."},
+           "addr": {"type": "string", "description": "For copper_list: list address (default COP1LC). " + ADDR_DESC},
+           "max": {"type": "integer", "description": "Maximum entries (default 256 list, 512 frame, 500 log)."},
+           "all": {"type": "boolean", "description": "For registers: include never-written registers."}},
+          ["action"]),
     _tool("e9k_state",
           "Save or load the full emulator state to a file.",
           {"action": {"type": "string", "enum": ["save", "load"]},
@@ -368,6 +398,122 @@ def t_module(a, port):
     return _text(_cmd("modules", port))
 
 
+def _profile_report_text(reply):
+    lines = [f"profile: {reply.get('total_samples', 0)} samples, {reply.get('total_cycles', 0)} cycles, "
+             f"{reply.get('distinct_pcs', 0)} PCs in {reply.get('groups', 0)} groups (sorted by {reply.get('sorted_by')})"]
+    for e in reply.get("entries", []):
+        lines.append(f"{e['pct_cycles']:6.2f}% cycles {e['pct_samples']:6.2f}% samples  {e['name']}"
+                     f"  (from {e['first_pc']}, {e['pcs']} PCs)")
+    return "\n".join(lines)
+
+
+def t_profile(a, port):
+    action = a["action"]
+    report_args = f"{int(a.get('top') or 25)} group={a.get('group') or 'function'}"
+    if a.get("skip"):
+        report_args += f" skip={a['skip']}"
+    if a.get("by_samples"):
+        report_args += " by=samples"
+    if action == "run":
+        frames = int(a.get("frames") or 250)
+        _cmd("profile stop", port)
+        _cmd("profile reset", port)
+        _cmd("profile start", port)
+        try:
+            run = _cmd(f"frames {frames} {max(60000, frames * 40)}", port, timeout=frames * 0.04 + 60)
+        finally:
+            _cmd("profile stop", port)
+        text = _profile_report_text(_cmd(f"profile report {report_args}", port))
+        if run.get("reason") != "frames":
+            text = f"(stopped early: {run.get('reason')} at {run.get('pc_sym') or run.get('pc')})\n" + text
+        return _text(text)
+    if action == "report":
+        return _text(_profile_report_text(_cmd(f"profile report {report_args}", port)))
+    return _text(_cmd(f"profile {action}", port))
+
+
+def _registers_text(reply):
+    out = []
+    for r in reply.get("registers", []):
+        src = f"  {r['source']} {r['source_addr']}" if r.get("source") else ""
+        if r.get("source_sym"):
+            src += f" ({r['source_sym']})"
+        out.append(f"{r['name']:<10} {r['offset']} = {r['value']}{src}")
+    return "\n".join(out) if out else "no matching registers"
+
+
+def _copper_line(i, executed=False):
+    head = f"{i['addr']}  {i['words']}  "
+    if executed:
+        head = f"{i['addr']}  v{i['at_vpos']:>3} h{i['at_hpos']:>3}  {i['words']}  "
+    op = i.get("op")
+    if op == "MOVE":
+        return head + f"MOVE {i['value']} -> {i['reg']}"
+    if op in ("WAIT", "SKIP"):
+        extra = ""
+        if i.get("vmask") or i.get("hmask"):
+            extra += f" mask v{i.get('vmask', '7F')} h{i.get('hmask', 'FE')}"
+        if i.get("blitter_wait"):
+            extra += " (and blitter)"
+        return head + f"{op} vpos {i['vpos']} hpos {i['hpos']}{extra}"
+    return head + (op or "?")
+
+
+def t_chipset(a, port):
+    action = a["action"]
+    filt = a.get("filter")
+    if action == "registers":
+        line = f"custom {_q(filt or '*')}" + (" all" if a.get("all") else "")
+        return _text(_registers_text(_cmd(line, port)))
+    if action == "copper_list":
+        line = "copper list" + (f" {a['addr']}" if a.get("addr") else "") + f" max={int(a.get('max') or 256)}"
+        reply = _cmd(line, port)
+        head = f"copper list at {reply['addr']}" + (f" ({reply['source_sym']})" if reply.get("source_sym") else "")
+        head += f": {reply['count']} instructions" + ("" if reply.get("ended") else " (no END within max)")
+        return _text("\n".join([head] + [_copper_line(i) for i in reply.get("instructions", [])]))
+    if action == "copper_frame":
+        was_on = _cmd("copper debug", port).get("copper_debug")
+        if not was_on:
+            _cmd("copper debug on", port)
+        try:
+            _cmd("frames 2", port)
+            line = f"copper frame max={int(a.get('max') or 512)}" + (f" {_q(filt)}" if filt else "")
+            reply = _cmd(line, port)
+        finally:
+            if not was_on:
+                _cmd("copper debug off", port)
+        head = f"frame {reply.get('frame')}: {reply.get('recorded')} copper instructions executed, {reply.get('shown')} shown"
+        return _text("\n".join([head] + [_copper_line(i, executed=True) for i in reply.get("instructions", [])]))
+    if action == "write_log":
+        _cmd("customlog on", port)
+        try:
+            _cmd("frames 2", port)
+            line = "customlog" + (f" {_q(filt)}" if filt else "") + \
+                   (f" source={a['source']}" if a.get("source") else "") + f" max={int(a.get('max') or 500)}"
+            reply = _cmd(line, port)
+        finally:
+            _cmd("customlog off", port)
+        out = [f"frame {reply.get('frame')}: {reply.get('writes')} custom register writes"
+               f" ({reply.get('dropped')} dropped), {reply.get('shown')} shown"]
+        for e in reply.get("entries", []):
+            sym = f" ({e['source_sym']})" if e.get("source_sym") else ""
+            out.append(f"v{e['vpos']:>3} h{e['hpos']:>3}  {e['reg']:<10} = {e['value']}  {e['source']} {e['source_addr']}{sym}")
+        return _text("\n".join(out))
+    if action == "checkpoints":
+        reply = _cmd("checkpoints", port)
+        cps = reply.get("checkpoints", [])
+        if not cps:
+            return _text("no checkpoints recorded (the game writes them to the debug checkpoint register)")
+        out = ["idx name                      count   cycles avg/min/max            scanline avg/min/max"]
+        for c in cps:
+            out.append(f"{c['index']:>3} {c['name'][:24]:<24} {c['count']:>7}   {c['cycles_avg']}/{c['cycles_min']}/{c['cycles_max']}"
+                       f"   {c['scanline_avg']}/{c['scanline_min']}/{c['scanline_max']}")
+        return _text("\n".join(out))
+    if action == "checkpoints_reset":
+        return _text(_cmd("checkpoints reset", port))
+    raise ToolError(f"unknown action {action}")
+
+
 def t_state(a, port):
     verb = "savestate" if a["action"] == "save" else "loadstate"
     return _text(_cmd(f"{verb} {_q(os.path.abspath(a['path']))}", port))
@@ -389,7 +535,8 @@ HANDLERS = {
     "e9k_launch": t_launch, "e9k_stop": t_stop, "e9k_status": t_status,
     "e9k_screenshot": t_screenshot, "e9k_run": t_run, "e9k_input": t_input,
     "e9k_read": t_read, "e9k_write": t_write, "e9k_regs": t_regs, "e9k_disasm": t_disasm,
-    "e9k_breakpoint": t_breakpoint, "e9k_module": t_module, "e9k_state": t_state, "e9k_console": t_console,
+    "e9k_breakpoint": t_breakpoint, "e9k_module": t_module, "e9k_profile": t_profile,
+    "e9k_chipset": t_chipset, "e9k_state": t_state, "e9k_console": t_console,
     "e9k_log": t_log, "e9k_command": t_command,
 }
 

@@ -1121,6 +1121,13 @@ module_resolve(const char *text, uint32_t *outAddr)
 int
 module_describeAddr(uint32_t addr, char *out, int cap)
 {
+    return module_describeAddrEx(addr, out, cap, NULL);
+}
+
+int
+module_describeAddrEx(uint32_t addr, char *out, int cap, const char *skipPrefix)
+{
+    size_t skipLen = skipPrefix ? strlen(skipPrefix) : 0;
     addr &= 0x00FFFFFFu;
     const module_sym_t *best = NULL;
     uint32_t bestAddr = 0;
@@ -1133,6 +1140,9 @@ module_describeAddr(uint32_t addr, char *out, int cap)
         for (int s = 0; s < m->symCount; ++s) {
             const module_sym_t *sym = &m->syms[s];
             uint32_t a;
+            if (skipLen && strncmp(sym->name, skipPrefix, skipLen) == 0) {
+                continue;
+            }
             if (!module_symAddr(m, sym, &a) || a > addr) {
                 continue;
             }

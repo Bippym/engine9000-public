@@ -56,6 +56,11 @@ module_resolve(const char *text, uint32_t *outAddr);
 int
 module_describeAddr(uint32_t addr, char *out, int cap);
 
+/* As module_describeAddr, ignoring symbols whose names start with skipPrefix
+ * (e.g. "L_" for auto-generated labels), so addresses fold into the nearest named one. */
+int
+module_describeAddrEx(uint32_t addr, char *out, int cap, const char *skipPrefix);
+
 /* Number of loaded modules. */
 int
 module_count(void);

@@ -52,6 +52,11 @@ typedef int remote_socket_t;
 #include "machine.h"
 #include "module.h"
 #include "target.h"
+#include "analyse.h"
+#include "profile.h"
+#if E9K_ENABLE_AMIGA
+#include "amiga_custom_regs.h"
+#endif
 
 #define REMOTE_LOG_CAP        4096u
 #define REMOTE_RECV_CAP       (64u * 1024u)
@@ -561,6 +566,13 @@ remote_cmdHelp(void)
         "syms [filter] [limit]        - symbols of located modules with their current addresses",
         "where <addr|symbol>          - which module symbol an address is in",
         "(addresses may be given as module symbols: Name, Name+0x10, module:Name)",
+        "profile start|stop|reset|status - the sampling profiler",
+        "profile report [top] [group=function|label|pc] [by=samples] [skip=L_] - hotspots, named by module symbols (skip folds auto-labels into named routines)",
+        "checkpoints [reset]          - checkpoint profiler stats (cycles and scanlines per segment)",
+        "custom [filter] [all]        - Amiga custom registers: last value written, by copper or CPU, from where",
+        "copper list [addr] [max=N]   - decode the copper list in memory (default: COP1LC)",
+        "copper debug on|off / copper frame [max=N] [filter] - copper instructions as executed last frame, with beam positions",
+        "customlog on|off / customlog [filter] [source=copper|cpu] [max=N] - every custom register write last frame",
         "log                          - console output since the last log call",
         "quit                         - exit the debugger",
     };
@@ -838,6 +850,595 @@ remote_cmdSyms(int argc, char **argv)
     const char *filter = argc >= 2 && strcmp(argv[1], "*") != 0 ? argv[1] : NULL;
     module_forEachSymbol(filter, remote_symCollect, &c);
     remote_strAppendf(&s, "],\"count\":%d,\"truncated\":%s", c.count, c.count >= (int)limit ? "true" : "false");
+    remote_sendReply(&s);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Profiler                                                                 */
+/* ------------------------------------------------------------------------ */
+
+typedef struct {
+    char name[160];
+    unsigned long long samples;
+    unsigned long long cycles;
+    uint32_t firstPc;
+    int pcCount;
+} remote_profGroup_t;
+
+static int
+remote_profCompareCycles(const void *a, const void *b)
+{
+    const remote_profGroup_t *x = (const remote_profGroup_t *)a;
+    const remote_profGroup_t *y = (const remote_profGroup_t *)b;
+    if (x->cycles != y->cycles) {
+        return x->cycles < y->cycles ? 1 : -1;
+    }
+    return x->samples < y->samples ? 1 : (x->samples > y->samples ? -1 : 0);
+}
+
+static int
+remote_profCompareSamples(const void *a, const void *b)
+{
+    const remote_profGroup_t *x = (const remote_profGroup_t *)a;
+    const remote_profGroup_t *y = (const remote_profGroup_t *)b;
+    if (x->samples != y->samples) {
+        return x->samples < y->samples ? 1 : -1;
+    }
+    return x->cycles < y->cycles ? 1 : (x->cycles > y->cycles ? -1 : 0);
+}
+
+/* group: 0 = function (Name, locals folded in), 1 = label (Name.local kept), 2 = pc */
+static void
+remote_profKey(uint32_t pc, const char *location, int group, const char *skip, char *out, size_t cap)
+{
+    char desc[160];
+    if (group != 2 && module_describeAddrEx(pc, desc, (int)sizeof(desc), skip)) {
+        char *plus = strchr(desc, '+');
+        if (plus) {
+            *plus = '\0';
+        }
+        if (group == 0) {
+            char *dot = strchr(desc, '.');
+            if (dot && dot != desc) {
+                *dot = '\0';
+            }
+        }
+        snprintf(out, cap, "%s", desc);
+        return;
+    }
+    if (group != 2 && location && *location) {
+        snprintf(out, cap, "%s", location);
+        return;
+    }
+    snprintf(out, cap, "$%06X", (unsigned)pc);
+}
+
+static void
+remote_cmdProfileReport(int argc, char **argv)
+{
+    uint32_t top = 30;
+    int group = 0;
+    int bySamples = 0;
+    const char *skip = NULL;
+    for (int i = 2; i < argc; ++i) {
+        if (strncmp(argv[i], "skip=", 5) == 0) {
+            skip = argv[i][5] ? argv[i] + 5 : NULL;
+        } else if (strncmp(argv[i], "group=", 6) == 0) {
+            const char *g = argv[i] + 6;
+            group = strcmp(g, "label") == 0 ? 1 : (strcmp(g, "pc") == 0 ? 2 : 0);
+        } else if (strcmp(argv[i], "by=samples") == 0) {
+            bySamples = 1;
+        } else if (!remote_parseU32(argv[i], &top) || top == 0) {
+            remote_replyError("usage: profile report [top] [group=function|label|pc] [by=samples] [skip=PREFIX]");
+            return;
+        }
+    }
+    profile_drainAll();
+    analyse_profile_sample_entry *entries = NULL;
+    size_t count = 0;
+    if (!analyse_profileSnapshot(&entries, &count)) {
+        count = 0;
+    }
+    remote_profGroup_t *groups = count ? (remote_profGroup_t *)calloc(count, sizeof(*groups)) : NULL;
+    size_t groupCount = 0;
+    unsigned long long totalSamples = 0, totalCycles = 0;
+    for (size_t i = 0; i < count; ++i) {
+        char key[160];
+        remote_profKey(entries[i].pc & 0x00ffffffu, entries[i].location, group, skip, key, sizeof(key));
+        totalSamples += entries[i].samples;
+        totalCycles += entries[i].cycles;
+        size_t g = 0;
+        for (; g < groupCount; ++g) {
+            if (strcmp(groups[g].name, key) == 0) {
+                break;
+            }
+        }
+        if (g == groupCount) {
+            snprintf(groups[g].name, sizeof(groups[g].name), "%s", key);
+            groups[g].firstPc = entries[i].pc & 0x00ffffffu;
+            groupCount++;
+        }
+        groups[g].samples += entries[i].samples;
+        groups[g].cycles += entries[i].cycles;
+        groups[g].pcCount++;
+        if ((entries[i].pc & 0x00ffffffu) < groups[g].firstPc) {
+            groups[g].firstPc = entries[i].pc & 0x00ffffffu;
+        }
+    }
+    if (entries) {
+        analyse_profileSnapshotFree(entries);
+    }
+    if (totalCycles == 0) {
+        bySamples = 1;
+    }
+    if (groups && groupCount > 1) {
+        qsort(groups, groupCount, sizeof(*groups), bySamples ? remote_profCompareSamples : remote_profCompareCycles);
+    }
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"running\":%s,\"total_samples\":%llu,\"total_cycles\":%llu,"
+                          "\"distinct_pcs\":%u,\"groups\":%u,\"sorted_by\":\"%s\",\"entries\":[",
+                      debugger.geo.profilerEnabled ? "true" : "false", totalSamples, totalCycles,
+                      (unsigned)count, (unsigned)groupCount, bySamples ? "samples" : "cycles");
+    for (size_t g = 0; g < groupCount && g < top; ++g) {
+        if (g) {
+            remote_strAppend(&s, ",");
+        }
+        double ps = totalSamples ? 100.0 * (double)groups[g].samples / (double)totalSamples : 0.0;
+        double pcy = totalCycles ? 100.0 * (double)groups[g].cycles / (double)totalCycles : 0.0;
+        remote_strAppend(&s, "{\"name\":");
+        remote_strAppendJsonString(&s, groups[g].name);
+        remote_strAppendf(&s, ",\"samples\":%llu,\"cycles\":%llu,\"pct_samples\":%.2f,\"pct_cycles\":%.2f,"
+                              "\"first_pc\":\"0x%06X\",\"pcs\":%d}",
+                          groups[g].samples, groups[g].cycles, ps, pcy, (unsigned)groups[g].firstPc, groups[g].pcCount);
+    }
+    remote_strAppend(&s, "]");
+    free(groups);
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdProfile(int argc, char **argv)
+{
+    const char *sub = argc >= 2 ? argv[1] : "status";
+    if (!debugger.libretro.enabled) {
+        remote_replyError("no core loaded");
+        return;
+    }
+    if (strcmp(sub, "report") == 0) {
+        remote_cmdProfileReport(argc, argv);
+        return;
+    }
+    if (strcmp(sub, "start") == 0) {
+        if (!debugger.geo.profilerEnabled) {
+            profile_uiToggle(NULL, NULL);   /* starts the core's sampler and resets the aggregator */
+        }
+    } else if (strcmp(sub, "stop") == 0) {
+        if (debugger.geo.profilerEnabled) {
+            profile_drainAll();
+            profile_uiToggle(NULL, NULL);
+            profile_drainAll();
+        }
+    } else if (strcmp(sub, "reset") == 0) {
+        profile_uiReset(NULL, NULL);
+    } else if (strcmp(sub, "status") != 0) {
+        remote_replyError("usage: profile start|stop|reset|status|report [top] [group=function|label|pc] [by=samples]");
+        return;
+    }
+    int enabled = 0;
+    libretro_host_profilerIsEnabled(&enabled);
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"running\":%s,\"packets\":%llu",
+                      debugger.geo.profilerEnabled ? "true" : "false",
+                      (unsigned long long)debugger.geo.streamPacketCount);
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdCheckpoints(int argc, char **argv)
+{
+    if (argc >= 2 && strcmp(argv[1], "reset") == 0) {
+        libretro_host_debugResetCheckpoints();
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true,\"reset\":true");
+        remote_sendReply(&s);
+        return;
+    }
+    e9k_debug_checkpoint_t cps[E9K_CHECKPOINT_COUNT];
+    memset(cps, 0, sizeof(cps));
+    size_t n = libretro_host_debugReadCheckpoints(cps, E9K_CHECKPOINT_COUNT);
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"checkpoints\":[");
+    int first = 1;
+    for (size_t i = 0; i < n && i < E9K_CHECKPOINT_COUNT; ++i) {
+        if (cps[i].count == 0 && !cps[i].name[0]) {
+            continue;
+        }
+        if (!first) {
+            remote_strAppend(&s, ",");
+        }
+        first = 0;
+        char name[E9K_CHECKPOINT_NAME_MAX + 1];
+        memcpy(name, cps[i].name, E9K_CHECKPOINT_NAME_MAX);
+        name[E9K_CHECKPOINT_NAME_MAX] = '\0';
+        remote_strAppendf(&s, "{\"index\":%u,\"name\":", (unsigned)i);
+        remote_strAppendJsonString(&s, name);
+        remote_strAppendf(&s, ",\"count\":%llu,\"cycles_last\":%llu,\"cycles_avg\":%llu,\"cycles_min\":%llu,"
+                              "\"cycles_max\":%llu,\"scanline_last\":%llu,\"scanline_avg\":%llu,"
+                              "\"scanline_min\":%llu,\"scanline_max\":%llu}",
+                          (unsigned long long)cps[i].count, (unsigned long long)cps[i].current,
+                          (unsigned long long)cps[i].average, (unsigned long long)cps[i].minimum,
+                          (unsigned long long)cps[i].maximum, (unsigned long long)cps[i].scanlineLast,
+                          (unsigned long long)cps[i].scanlineAverage, (unsigned long long)cps[i].scanlineMinimum,
+                          (unsigned long long)cps[i].scanlineMaximum);
+    }
+    remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Amiga custom chips: registers, copper, write log                         */
+/* ------------------------------------------------------------------------ */
+
+static const char *
+remote_regName(uint16_t offset)
+{
+#if E9K_ENABLE_AMIGA
+    return amiga_custom_regs_nameForOffset(offset);
+#else
+    (void)offset;
+    return "UNKNOWN";
+#endif
+}
+
+static int
+remote_matchFilter(const char *name, const char *filter)
+{
+    if (!filter || !*filter || strcmp(filter, "*") == 0) {
+        return 1;
+    }
+    /* Comma-separated, case-insensitive substrings. */
+    char buf[256];
+    snprintf(buf, sizeof(buf), "%s", filter);
+    for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
+        size_t tl = strlen(tok);
+        for (const char *p = name; *p; ++p) {
+            if (SDL_strncasecmp(p, tok, tl) == 0) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int
+remote_requireAmiga(void)
+{
+    if (!target || target->coreIndex != TARGET_AMIGA) {
+        remote_replyError("this command needs the Amiga core");
+        return 0;
+    }
+    return 1;
+}
+
+static void
+remote_appendSourceSym(remote_str_t *s, uint32_t addr)
+{
+    char sym[160];
+    if (module_describeAddr(addr, sym, (int)sizeof(sym))) {
+        remote_strAppend(s, ",\"source_sym\":");
+        remote_strAppendJsonString(s, sym);
+    }
+}
+
+static void
+remote_cmdCustom(int argc, char **argv)
+{
+    if (!remote_requireAmiga()) {
+        return;
+    }
+    const e9k_debug_ami_custom_reg_state_t *regs = libretro_host_amiga_getCustomRegs();
+    if (!regs) {
+        remote_replyError("the core does not report custom registers");
+        return;
+    }
+    const char *filter = argc >= 2 ? argv[1] : NULL;
+    int all = argc >= 3 && strcmp(argv[2], "all") == 0;
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"registers\":[");
+    int first = 1;
+    for (int i = 0; i < 256; ++i) {
+        uint16_t offset = (uint16_t)(i * 2);
+        const char *name = remote_regName(offset);
+        if (!all && regs[i].pc == 0) {
+            continue;   /* never written */
+        }
+        if (!remote_matchFilter(name, filter)) {
+            continue;
+        }
+        if (!first) {
+            remote_strAppend(&s, ",");
+        }
+        first = 0;
+        remote_strAppend(&s, "{\"name\":");
+        remote_strAppendJsonString(&s, name);
+        remote_strAppendf(&s, ",\"offset\":\"0x%03X\",\"value\":\"0x%04X\"", (unsigned)offset, (unsigned)regs[i].value);
+        if (regs[i].pc) {
+            uint32_t src = regs[i].pc & 0x00fffffeu;
+            remote_strAppendf(&s, ",\"source\":\"%s\",\"source_addr\":\"0x%06X\"", (regs[i].pc & 1u) ? "copper" : "cpu",
+                              (unsigned)src);
+            remote_appendSourceSym(&s, src);
+        }
+        remote_strAppend(&s, "}");
+    }
+    remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+/* Decode one copper instruction into JSON fields (no braces). */
+static void
+remote_appendCopperInsn(remote_str_t *s, uint16_t w1, uint16_t w2)
+{
+    remote_strAppendf(s, ",\"words\":\"%04X %04X\"", (unsigned)w1, (unsigned)w2);
+    if (!(w1 & 1u)) {
+        uint16_t reg = (uint16_t)(w1 & 0x01feu);
+        remote_strAppendf(s, ",\"op\":\"MOVE\",\"reg\":");
+        remote_strAppendJsonString(s, remote_regName(reg));
+        remote_strAppendf(s, ",\"value\":\"0x%04X\"", (unsigned)w2);
+        return;
+    }
+    if (w1 == 0xFFFFu && w2 == 0xFFFEu) {
+        remote_strAppend(s, ",\"op\":\"END\"");
+        return;
+    }
+    unsigned vp = (w1 >> 8) & 0xffu, hp = w1 & 0xfeu;
+    unsigned ve = (w2 >> 8) & 0x7fu, he = w2 & 0xfeu;
+    remote_strAppendf(s, ",\"op\":\"%s\",\"vpos\":%u,\"hpos\":%u", (w2 & 1u) ? "SKIP" : "WAIT", vp, hp);
+    if (ve != 0x7fu || he != 0xfeu) {
+        remote_strAppendf(s, ",\"vmask\":\"0x%02X\",\"hmask\":\"0x%02X\"", ve, he);
+    }
+    if (!(w2 & 0x8000u)) {
+        remote_strAppend(s, ",\"blitter_wait\":true");
+    }
+}
+
+static void
+remote_cmdCopperList(int argc, char **argv)
+{
+    uint32_t addr = 0, max = 256;
+    int ai = 2;
+    if (argc > ai && strncmp(argv[ai], "max=", 4) != 0) {
+        if (!remote_parseAddr(argv[ai], &addr)) {
+            remote_replyError("usage: copper list [addr] [max=N]");
+            return;
+        }
+        ai++;
+    }
+    if (argc > ai && strncmp(argv[ai], "max=", 4) == 0 && (!remote_parseU32(argv[ai] + 4, &max) || max == 0)) {
+        remote_replyError("usage: copper list [addr] [max=N]");
+        return;
+    }
+    if (max > 4096) {
+        max = 4096;
+    }
+    if (!addr) {
+        const e9k_debug_ami_custom_reg_state_t *regs = libretro_host_amiga_getCustomRegs();
+        if (!regs) {
+            remote_replyError("no custom register state; pass the copper list address");
+            return;
+        }
+        addr = ((uint32_t)regs[0x080 / 2].value << 16) | regs[0x082 / 2].value;   /* COP1LCH:COP1LCL */
+        if (!addr) {
+            remote_replyError("COP1LC has not been written; pass the copper list address");
+            return;
+        }
+    }
+    addr &= 0x00fffffeu;
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"addr\":\"0x%06X\"", (unsigned)addr);
+    remote_appendSourceSym(&s, addr);
+    remote_strAppend(&s, ",\"instructions\":[");
+    int ended = 0;
+    uint32_t i = 0;
+    for (; i < max; ++i) {
+        uint8_t b[4];
+        uint32_t a = addr + i * 4;
+        if (!libretro_host_debugReadMemory(a, b, 4)) {
+            break;
+        }
+        uint16_t w1 = (uint16_t)((b[0] << 8) | b[1]);
+        uint16_t w2 = (uint16_t)((b[2] << 8) | b[3]);
+        if (i) {
+            remote_strAppend(&s, ",");
+        }
+        remote_strAppendf(&s, "{\"addr\":\"0x%06X\"", (unsigned)a);
+        remote_appendCopperInsn(&s, w1, w2);
+        remote_strAppend(&s, "}");
+        if (w1 == 0xFFFFu && w2 == 0xFFFEu) {
+            ended = 1;
+            i++;
+            break;
+        }
+    }
+    remote_strAppendf(&s, "],\"count\":%u,\"ended\":%s", (unsigned)i, ended ? "true" : "false");
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdCopperFrame(int argc, char **argv)
+{
+    uint32_t max = 512;
+    const char *filter = NULL;
+    for (int i = 2; i < argc; ++i) {
+        if (strncmp(argv[i], "max=", 4) == 0) {
+            if (!remote_parseU32(argv[i] + 4, &max) || max == 0) {
+                remote_replyError("usage: copper frame [max=N] [filter]");
+                return;
+            }
+        } else {
+            filter = argv[i];
+        }
+    }
+    int *debugCopper = debugger.amigaDebug.debugCopper;
+    if (!debugCopper || !*debugCopper) {
+        remote_replyError("copper recording is off: 'copper debug on', run a frame, then ask again");
+        return;
+    }
+    const e9k_debug_ami_copper_debug_frame_view_t *view =
+        libretro_host_amiga_getCopperDebugFrameView(E9K_DEBUG_AMI_COPPER_DEBUG_FRAME_LATEST_COMPLETE);
+    if (!view || !view->records) {
+        remote_replyError("no recorded copper frame yet: run a frame");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"frame\":%d,\"recorded\":%u,\"instructions\":[",
+                      (int)view->info.frameNumber, (unsigned)view->info.recordCount);
+    uint32_t shown = 0;
+    for (uint32_t i = 0; i < view->info.recordCount && shown < max; ++i) {
+        const e9k_debug_ami_copper_debug_raw_record_t *r = &view->records[i];
+        if (filter) {
+            const char *name = (r->w1 & 1u) ? ((r->w2 & 1u) ? "SKIP" : "WAIT") : remote_regName((uint16_t)(r->w1 & 0x1feu));
+            if (!remote_matchFilter(name, filter)) {
+                continue;
+            }
+        }
+        if (shown) {
+            remote_strAppend(&s, ",");
+        }
+        remote_strAppendf(&s, "{\"addr\":\"0x%06X\",\"at_vpos\":%d,\"at_hpos\":%d",
+                          (unsigned)(r->addr & 0x00ffffffu), (int)r->vpos, (int)r->hpos);
+        remote_appendCopperInsn(&s, r->w1, r->w2);
+        remote_strAppend(&s, "}");
+        shown++;
+    }
+    remote_strAppendf(&s, "],\"shown\":%u", (unsigned)shown);
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdCopper(int argc, char **argv)
+{
+    if (!remote_requireAmiga()) {
+        return;
+    }
+    const char *sub = argc >= 2 ? argv[1] : "list";
+    if (strcmp(sub, "list") == 0) {
+        remote_cmdCopperList(argc, argv);
+    } else if (strcmp(sub, "frame") == 0) {
+        remote_cmdCopperFrame(argc, argv);
+    } else if (strcmp(sub, "debug") == 0) {
+        int *debugCopper = debugger.amigaDebug.debugCopper;
+        if (!debugCopper) {
+            remote_replyError("the core does not offer copper recording");
+            return;
+        }
+        if (argc >= 3) {
+            *debugCopper = strcmp(argv[2], "on") == 0 ? 1 : 0;
+        }
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"copper_debug\":%s", *debugCopper ? "true" : "false");
+        remote_sendReply(&s);
+    } else {
+        remote_replyError("usage: copper list [addr] [max=N] | copper frame [max=N] [filter] | copper debug on|off");
+    }
+}
+
+/* Latest frame of the custom register write log. */
+static e9k_debug_ami_custom_log_entry_t *remote_customLog;
+static size_t remote_customLogCount;
+static uint32_t remote_customLogDropped;
+static uint64_t remote_customLogFrame;
+static int remote_customLogOn;
+
+void
+remote_onCustomLogFrame(const void *entries, size_t count, uint32_t dropped, uint64_t frameNo)
+{
+    if (!remote_customLogOn) {
+        return;
+    }
+    e9k_debug_ami_custom_log_entry_t *copy = NULL;
+    if (count) {
+        copy = (e9k_debug_ami_custom_log_entry_t *)malloc(count * sizeof(*copy));
+        if (!copy) {
+            return;
+        }
+        memcpy(copy, entries, count * sizeof(*copy));
+    }
+    free(remote_customLog);
+    remote_customLog = copy;
+    remote_customLogCount = count;
+    remote_customLogDropped = dropped;
+    remote_customLogFrame = frameNo;
+}
+
+static void
+remote_cmdCustomLog(int argc, char **argv)
+{
+    if (!remote_requireAmiga()) {
+        return;
+    }
+    if (argc >= 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0)) {
+        int on = strcmp(argv[1], "on") == 0;
+        if (!libretro_host_debugSetDebugOption(E9K_DEBUG_OPTION_AMIGA_CUSTOM_LOGGER, on ? 1u : 0u, NULL)) {
+            remote_replyError("the core does not offer the custom register logger");
+            return;
+        }
+        remote_customLogOn = on;
+        if (!on) {
+            free(remote_customLog);
+            remote_customLog = NULL;
+            remote_customLogCount = 0;
+        }
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"logging\":%s", on ? "true" : "false");
+        remote_sendReply(&s);
+        return;
+    }
+    if (!remote_customLogOn) {
+        remote_replyError("the write log is off: 'customlog on', run a frame, then ask again");
+        return;
+    }
+    const char *filter = NULL;
+    const char *source = NULL;
+    uint32_t max = 500;
+    for (int i = 1; i < argc; ++i) {
+        if (strncmp(argv[i], "max=", 4) == 0) {
+            if (!remote_parseU32(argv[i] + 4, &max) || max == 0) {
+                remote_replyError("usage: customlog [filter] [source=copper|cpu] [max=N]");
+                return;
+            }
+        } else if (strncmp(argv[i], "source=", 7) == 0) {
+            source = argv[i] + 7;
+        } else {
+            filter = argv[i];
+        }
+    }
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"frame\":%llu,\"writes\":%u,\"dropped\":%u,\"entries\":[",
+                      (unsigned long long)remote_customLogFrame, (unsigned)remote_customLogCount,
+                      (unsigned)remote_customLogDropped);
+    uint32_t shown = 0;
+    for (size_t i = 0; i < remote_customLogCount && shown < max; ++i) {
+        const e9k_debug_ami_custom_log_entry_t *e = &remote_customLog[i];
+        const char *name = remote_regName(e->reg);
+        if (!remote_matchFilter(name, filter)) {
+            continue;
+        }
+        if (source && ((strcmp(source, "copper") == 0) != (e->sourceIsCopper != 0))) {
+            continue;
+        }
+        if (shown) {
+            remote_strAppend(&s, ",");
+        }
+        remote_strAppendf(&s, "{\"vpos\":%u,\"hpos\":%u,\"reg\":", (unsigned)e->vpos, (unsigned)e->hpos);
+        remote_strAppendJsonString(&s, name);
+        remote_strAppendf(&s, ",\"value\":\"0x%04X\",\"source\":\"%s\",\"source_addr\":\"0x%06X\"",
+                          (unsigned)e->value, e->sourceIsCopper ? "copper" : "cpu",
+                          (unsigned)(e->sourceAddr & 0x00ffffffu));
+        remote_appendSourceSym(&s, e->sourceAddr & 0x00ffffffu);
+        remote_strAppend(&s, "}");
+        shown++;
+    }
+    remote_strAppendf(&s, "],\"shown\":%u", (unsigned)shown);
     remote_sendReply(&s);
 }
 
@@ -1329,6 +1930,16 @@ remote_handleLine(char *line)
         remote_cmdSaveState(argc, argv);
     } else if (strcmp(cmd, "loadstate") == 0) {
         remote_cmdLoadState(argc, argv);
+    } else if (strcmp(cmd, "profile") == 0) {
+        remote_cmdProfile(argc, argv);
+    } else if (strcmp(cmd, "checkpoints") == 0) {
+        remote_cmdCheckpoints(argc, argv);
+    } else if (strcmp(cmd, "custom") == 0) {
+        remote_cmdCustom(argc, argv);
+    } else if (strcmp(cmd, "copper") == 0) {
+        remote_cmdCopper(argc, argv);
+    } else if (strcmp(cmd, "customlog") == 0) {
+        remote_cmdCustomLog(argc, argv);
     } else if (strcmp(cmd, "modules") == 0) {
         remote_cmdModules();
     } else if (strcmp(cmd, "syms") == 0) {

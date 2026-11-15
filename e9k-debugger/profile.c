@@ -293,3 +293,9 @@ profile_drainStream(void)
     }
     profile_drainStreamBudget(2, 8);
 }
+
+void
+profile_drainAll(void)
+{
+    profile_drainStreamBudget(0, 0);
+}
