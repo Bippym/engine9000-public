@@ -1,66 +1,88 @@
 #!/usr/bin/env python3
-"""e9k-ctl - send commands to a running e9k-debugger started with --remote-port.
+"""e9k-ctl - start, drive and stop e9k-debugger through its remote-control port.
 
 Usage:
+  e9k-ctl.py [--port N] launch [launch options] -- <debugger args...>
+  e9k-ctl.py [--port N] stop
   e9k-ctl.py [--port N] [--timeout S] <command> [args...]   one command
   e9k-ctl.py [--port N] -                                   commands from stdin, one per line
-  e9k-ctl.py [--port N] --wait-ready [--timeout S]           wait until the debugger accepts connections
+  e9k-ctl.py [--port N] --wait-ready [--timeout S]          wait until the debugger answers
 
-Each command prints the debugger's JSON reply on one line. Exit status is 0 when
-every reply had "ok": true, 1 if any reply reported an error, 2 on connection errors.
+launch starts the debugger in the background with --remote-port, waits until it answers,
+and prints a JSON description of the session. By default it:
+  - gives the run its own settings file, so the user's %APPDATA%\\e9k-debugger.cfg is untouched
+  - runs from copies of the disk images named in a --uae config
+  - adds the MSYS2 DLL folder to PATH, and puts saves in the session folder
+Launch options (before --):
+  --system-dir DIR     BIOS/Kickstart folder (default $E9K_SYSTEM_DIR)
+  --shared-config      use the user's real settings file
+  --original-disks     run from the original disk images (the game may write to them)
+  --headless           no window
+  --start-timeout S    seconds to wait for the port (default 60)
+
+Each command prints the debugger's JSON reply on one line. Exit status: 0 when every reply
+had "ok": true, 1 if any reply reported an error, 2 on connection or launch errors.
 
 Examples:
-  e9k-ctl.py status
-  e9k-ctl.py console break main
-  e9k-ctl.py resume
-  e9k-ctl.py wait 5000
-  e9k-ctl.py read 0x100000 64
+  e9k-ctl.py launch --system-dir D:\\WinUAE\\system -- --amiga --uae D:\\WinUAE\\config\\CaptiveAGA.uae
+  e9k-ctl.py frames 250
   e9k-ctl.py screenshot shot.png
-  e9k-ctl.py press start 10
+  e9k-ctl.py click left
+  e9k-ctl.py console break 0x206
+  e9k-ctl.py stop
 
 The port defaults to $E9K_REMOTE_PORT, or 9000.
 """
 
 import json
 import os
-import socket
 import sys
-import time
 
-DEFAULT_PORT = int(os.environ.get("E9K_REMOTE_PORT", "9000"))
-
-
-def connect(port, timeout):
-    sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
-    sock.settimeout(timeout)
-    return sock
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import e9k_remote  # noqa: E402
 
 
-def send_command(sock, reader, line):
-    sock.sendall((line.strip() + "\n").encode("utf-8"))
-    reply = reader.readline()
-    if not reply:
-        raise ConnectionError("debugger closed the connection")
-    return reply.decode("utf-8", errors="replace").rstrip("\r\n")
+def print_json(obj):
+    print(json.dumps(obj), flush=True)
 
 
-def wait_ready(port, timeout):
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            with connect(port, 2.0) as sock:
-                reader = sock.makefile("rb")
-                print(send_command(sock, reader, "ping"))
-                return 0
-        except OSError:
-            if time.monotonic() >= deadline:
-                print(json.dumps({"ok": False, "error": f"no debugger on 127.0.0.1:{port}"}))
-                return 2
-            time.sleep(0.25)
+def cmd_launch(args, port):
+    opts = {"system_dir": None, "isolate_config": True, "isolate_disks": True,
+            "headless": False, "timeout": 60.0}
+    debugger_args = []
+    while args:
+        a = args.pop(0)
+        if a == "--":
+            debugger_args = args
+            break
+        if a == "--system-dir" and args:
+            opts["system_dir"] = args.pop(0)
+        elif a == "--shared-config":
+            opts["isolate_config"] = False
+        elif a == "--original-disks":
+            opts["isolate_disks"] = False
+        elif a == "--headless":
+            opts["headless"] = True
+        elif a == "--start-timeout" and args:
+            opts["timeout"] = float(args.pop(0))
+        else:
+            # No "--": treat everything from here on as debugger arguments.
+            debugger_args = [a] + args
+            break
+    if not debugger_args:
+        print_json({"ok": False, "error": "launch needs debugger arguments, e.g. -- --amiga --uae game.uae"})
+        return 2
+    try:
+        info = e9k_remote.launch(debugger_args, port=port, **opts)
+    except e9k_remote.RemoteError as exc:
+        print_json({"ok": False, "error": str(exc)})
+        return 2
+    print_json(dict(ok=True, **info))
+    return 0
 
 
 def main(argv):
-    port = DEFAULT_PORT
+    port = e9k_remote.DEFAULT_PORT
     timeout = 120.0
     wait = False
     args = list(argv)
@@ -72,7 +94,7 @@ def main(argv):
             timeout = float(args.pop(0))
         elif opt == "--wait-ready":
             wait = True
-        elif opt in ("--help",):
+        elif opt == "--help":
             print(__doc__)
             return 0
         else:
@@ -80,39 +102,38 @@ def main(argv):
             return 2
 
     if wait:
-        return wait_ready(port, timeout if timeout != 120.0 else 30.0)
+        ok = e9k_remote.wait_ready(port, timeout=timeout if timeout != 120.0 else 30.0)
+        print_json({"ok": ok} if ok else {"ok": False, "error": f"no debugger on 127.0.0.1:{port}"})
+        return 0 if ok else 2
 
     if not args:
         print(__doc__)
         return 2
 
+    if args[0] == "launch":
+        return cmd_launch(args[1:], port)
+    if args[0] == "stop" and len(args) == 1:
+        result = e9k_remote.stop(port)
+        print_json(result)
+        return 0 if result["ok"] else 1
+
     if args == ["-"]:
         lines = [l for l in sys.stdin.read().splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    elif args[0] == "console":
+        lines = [" ".join(args)]
     else:
-        # Re-quote arguments that contain spaces so paths survive tokenizing.
-        lines = [" ".join(f'"{a}"' if (" " in a and args[0] != "console") else a for a in args)]
+        lines = [" ".join(e9k_remote.quote_arg(a) for a in args)]
 
     try:
-        sock = connect(port, timeout)
-    except OSError as exc:
-        print(json.dumps({"ok": False, "error": f"cannot connect to 127.0.0.1:{port}: {exc}"}))
+        replies = e9k_remote.send(lines, port=port, timeout=timeout)
+    except (e9k_remote.RemoteError, OSError) as exc:
+        print_json({"ok": False, "error": str(exc)})
         return 2
-
     status = 0
-    with sock:
-        reader = sock.makefile("rb")
-        for line in lines:
-            try:
-                reply = send_command(sock, reader, line)
-            except (OSError, ConnectionError) as exc:
-                print(json.dumps({"ok": False, "error": str(exc)}))
-                return 2
-            print(reply, flush=True)
-            try:
-                if not json.loads(reply).get("ok", False):
-                    status = 1
-            except json.JSONDecodeError:
-                status = 1
+    for reply in replies:
+        print_json(reply)
+        if not reply.get("ok", False):
+            status = 1
     return status
 
 

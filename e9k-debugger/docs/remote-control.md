@@ -61,6 +61,19 @@ or a numeric id from 0 to 15. Which console button each one maps to depends on t
 `tools/e9k-ctl.py` sends one command per invocation and prints the reply. It exits
 with 0 if the reply was ok, 1 on an error reply and 2 if it cannot connect.
 
+`launch` starts the debugger in the background and waits until it answers. It gives the run
+its own settings file (so `%APPDATA%\e9k-debugger.cfg` is untouched), runs from copies of the
+disk images named in a `--uae` config, adds the MSYS2 DLL folder to PATH, and keeps saves and
+logs in `%TEMP%\e9k-sessions\<port>`. `stop` quits it, and kills it if it doesn't exit.
+
+```
+python tools/e9k-ctl.py launch --system-dir D:\WinUAE\system -- --amiga --uae game.uae
+python tools/e9k-ctl.py launch -- --megadrive --rom game.bin
+python tools/e9k-ctl.py stop
+```
+
+Other commands:
+
 ```
 python tools/e9k-ctl.py --wait-ready          # wait for the debugger to start listening
 python tools/e9k-ctl.py console break main
@@ -71,6 +84,22 @@ printf 'pause\nread 0xFF0000 16\n' | python tools/e9k-ctl.py -    # batch mode
 ```
 
 The port defaults to `$E9K_REMOTE_PORT`, or 9000 if that is unset.
+
+## MCP server
+
+`tools/e9k_mcp.py` exposes the same functionality as MCP tools for Claude Code and other MCP
+clients. It uses only the standard library and speaks stdio. Register it once for all projects:
+
+```
+claude mcp add --scope user e9k -e E9K_SYSTEM_DIR=D:\WinUAE\system -- python D:\path\to\engine9000-public\tools\e9k_mcp.py
+```
+
+Tools: `e9k_launch`, `e9k_stop`, `e9k_status`, `e9k_screenshot` (returns the frame as an image),
+`e9k_run` (frames/wait/pause/resume), `e9k_input` (click, mouse, key, joypad), `e9k_read`
+(hex dump), `e9k_write`, `e9k_regs`, `e9k_disasm`, `e9k_breakpoint`, `e9k_state`, `e9k_console`,
+`e9k_log`, and `e9k_command` (raw protocol line). Every tool takes an optional `port`.
+
+`tools/e9k_remote.py` is the shared library behind both the CLI and the MCP server.
 
 ## Test ROM
 

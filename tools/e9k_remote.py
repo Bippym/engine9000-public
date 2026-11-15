@@ -1,0 +1,294 @@
+"""Shared helpers for driving e9k-debugger's remote-control port.
+
+Used by e9k-ctl.py (command line) and e9k_mcp.py (MCP server). Standard library only.
+
+    send(["status"], port=9000)            -> list of reply dicts
+    launch(["--amiga", "--uae", "x.uae"])  -> dict describing the started session
+    stop(port=9000)                        -> dict
+"""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.dirname(TOOLS_DIR)
+DEBUGGER_DIR = os.path.join(REPO_DIR, "e9k-debugger")
+DEFAULT_PORT = int(os.environ.get("E9K_REMOTE_PORT", "9000"))
+SESSIONS_DIR = os.environ.get("E9K_SESSIONS_DIR") or os.path.join(tempfile.gettempdir(), "e9k-sessions")
+
+
+class RemoteError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------
+# Talking to a running debugger
+# --------------------------------------------------------------------------
+
+def quote_arg(arg):
+    """Quote an argument for the server's tokenizer if it contains spaces."""
+    return f'"{arg}"' if (" " in arg or "\t" in arg) else arg
+
+
+def send(lines, port=DEFAULT_PORT, timeout=120.0):
+    """Send command lines over one connection; return the parsed replies in order."""
+    if isinstance(lines, str):
+        lines = [lines]
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    except OSError as exc:
+        raise RemoteError(f"no debugger listening on 127.0.0.1:{port} ({exc}). Launch one first.") from exc
+    replies = []
+    with sock:
+        sock.settimeout(timeout)
+        reader = sock.makefile("rb")
+        for line in lines:
+            sock.sendall((line.strip() + "\n").encode("utf-8"))
+            raw = reader.readline()
+            if not raw:
+                raise RemoteError("the debugger closed the connection")
+            text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            try:
+                replies.append(json.loads(text))
+            except json.JSONDecodeError:
+                replies.append({"ok": False, "error": "unparseable reply", "raw": text})
+    return replies
+
+
+def command(line, port=DEFAULT_PORT, timeout=120.0):
+    """Send one command line and return its reply dict."""
+    return send([line], port=port, timeout=timeout)[0]
+
+
+def is_listening(port=DEFAULT_PORT):
+    try:
+        return command("ping", port=port, timeout=2.0).get("ok", False)
+    except (RemoteError, OSError):
+        return False
+
+
+def wait_ready(port=DEFAULT_PORT, timeout=30.0, proc=None):
+    """Poll until the debugger answers ping. Returns True, or False on timeout/exit."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc is not None and proc.poll() is not None:
+            return False
+        if is_listening(port):
+            return True
+        time.sleep(0.25)
+    return False
+
+
+# --------------------------------------------------------------------------
+# Launching and stopping
+# --------------------------------------------------------------------------
+
+def _debugger_exe():
+    exe = os.environ.get("E9K_DEBUGGER_EXE")
+    if exe:
+        return exe
+    name = "e9k-debugger.exe" if os.name == "nt" else "e9k-debugger"
+    return os.path.join(DEBUGGER_DIR, name)
+
+
+def _session_dir(port):
+    return os.path.join(SESSIONS_DIR, str(port))
+
+
+def _arg_value(args, name):
+    """Return the value of --name VALUE or --name=VALUE in args, or None."""
+    for i, a in enumerate(args):
+        if a == name and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith(name + "="):
+            return a[len(name) + 1:]
+    return None
+
+
+def _set_arg(args, name, value):
+    """Replace --name's value in args (either form), or append it."""
+    out, i, done = [], 0, False
+    while i < len(args):
+        a = args[i]
+        if a == name and i + 1 < len(args):
+            out += [name, value]
+            i += 2
+            done = True
+            continue
+        if a.startswith(name + "="):
+            out.append(f"{name}={value}")
+            done = True
+        else:
+            out.append(a)
+        i += 1
+    if not done:
+        out += [name, value]
+    return out
+
+
+def _isolate_uae(uae_path, session_dir):
+    """Copy a .uae config and the disk images it names into the session folder.
+
+    Returns (new_uae_path, list of copied disks). Hard drive folders (filesystem2=)
+    are left as they are.
+    """
+    disks_dir = os.path.join(session_dir, "disks")
+    os.makedirs(disks_dir, exist_ok=True)
+    out_lines, copied = [], []
+    with open(uae_path, "r", encoding="utf-8", errors="replace") as f:
+        lines = f.read().splitlines()
+    for line in lines:
+        key, sep, value = line.partition("=")
+        k = key.strip().lower()
+        is_disk = sep and value.strip() and (
+            (k.startswith("floppy") and k[6:].isdigit()) or k in ("cdimage0", "diskimage0"))
+        if is_disk and os.path.isfile(value.strip()):
+            src = value.strip()
+            dst = os.path.join(disks_dir, os.path.basename(src))
+            shutil.copy2(src, dst)
+            copied.append({"from": src, "to": dst})
+            line = f"{key}={dst}"
+        out_lines.append(line)
+    new_uae = os.path.join(session_dir, os.path.basename(uae_path))
+    with open(new_uae, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out_lines) + "\n")
+    return new_uae, copied
+
+
+def launch(args, port=DEFAULT_PORT, isolate_config=True, isolate_disks=True,
+           system_dir=None, timeout=60.0, headless=False):
+    """Start e9k-debugger with --remote-port and wait until it answers.
+
+    args: debugger arguments, e.g. ["--amiga", "--uae", "game.uae"] or
+          ["--megadrive", "--rom", "game.bin"].
+    isolate_config: give the run its own settings file (sets APPDATA) so the user's
+          %APPDATA%\\e9k-debugger.cfg is neither read nor overwritten.
+    isolate_disks: run from copies of the disk images named in a --uae config.
+    system_dir: BIOS/Kickstart folder (else $E9K_SYSTEM_DIR, else the debugger's ./system).
+    """
+    args = list(args)
+    if is_listening(port):
+        raise RemoteError(f"a debugger is already listening on port {port}; stop it first or pick another port")
+
+    exe = _debugger_exe()
+    if not os.path.isfile(exe):
+        raise RemoteError(f"debugger not built: {exe} is missing (see CLAUDE.md, Build)")
+
+    session = _session_dir(port)
+    shutil.rmtree(session, ignore_errors=True)
+    os.makedirs(session, exist_ok=True)
+
+    copied = []
+    uae = _arg_value(args, "--uae")
+    if uae and isolate_disks:
+        if not os.path.isfile(uae):
+            raise RemoteError(f"uae config not found: {uae}")
+        new_uae, copied = _isolate_uae(uae, session)
+        args = _set_arg(args, "--uae", new_uae)
+
+    system_dir = system_dir or os.environ.get("E9K_SYSTEM_DIR")
+    if system_dir and _arg_value(args, "--system-dir") is None:
+        args = _set_arg(args, "--system-dir", system_dir)
+    if _arg_value(args, "--save-dir") is None:
+        saves = os.path.join(session, "saves")
+        os.makedirs(saves, exist_ok=True)
+        args = _set_arg(args, "--save-dir", saves)
+    if headless and "--headless" not in args:
+        args.append("--headless")
+    if _arg_value(args, "--volume") is None:
+        args = _set_arg(args, "--volume", "0")
+    args = _set_arg(args, "--remote-port", str(port))
+
+    env = dict(os.environ)
+    msys_bin = os.environ.get("E9K_MSYS_BIN", r"C:\msys64\mingw64\bin")
+    if os.name == "nt" and os.path.isdir(msys_bin):
+        env["PATH"] = msys_bin + os.pathsep + env.get("PATH", "")
+    if isolate_config:
+        appdata = os.path.join(session, "appdata")
+        os.makedirs(appdata, exist_ok=True)
+        env["APPDATA"] = appdata
+        env["HOME"] = appdata
+
+    log_path = os.path.join(session, "run.log")
+    log = open(log_path, "wb")
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | 0x00000008  # DETACHED_PROCESS
+    else:
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen([exe] + args, cwd=os.path.dirname(exe), env=env,
+                            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **kwargs)
+    log.close()
+
+    info = {"pid": proc.pid, "port": port, "session_dir": session, "log": log_path,
+            "args": args, "copied_disks": copied, "isolated_config": isolate_config}
+    with open(os.path.join(session, "session.json"), "w", encoding="utf-8") as f:
+        json.dump(info, f, indent=2)
+
+    if not wait_ready(port, timeout=timeout, proc=proc):
+        tail = read_log_tail(log_path)
+        if proc.poll() is None:
+            proc.kill()
+        raise RemoteError(f"debugger did not start listening on port {port} within {timeout:.0f}s.\n"
+                          f"log ({log_path}):\n{tail}")
+    status = command("status", port=port, timeout=10.0)
+    info["status"] = status
+    if not status.get("core_loaded"):
+        info["warning"] = "the debugger is running but no core/game loaded: check the log"
+        info["log_tail"] = read_log_tail(log_path)
+    return info
+
+
+def read_log_tail(path, lines=30):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return "\n".join(f.read().splitlines()[-lines:])
+    except OSError:
+        return ""
+
+
+def _pid_alive(pid):
+    if os.name == "nt":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
+        return str(pid) in out.stdout
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def stop(port=DEFAULT_PORT, timeout=10.0):
+    """Ask the debugger on port to quit; kill the launched process if it doesn't."""
+    session_file = os.path.join(_session_dir(port), "session.json")
+    pid = None
+    if os.path.isfile(session_file):
+        try:
+            with open(session_file, encoding="utf-8") as f:
+                pid = json.load(f).get("pid")
+        except (OSError, json.JSONDecodeError):
+            pid = None
+    quit_sent = False
+    try:
+        command("quit", port=port, timeout=5.0)
+        quit_sent = True
+    except RemoteError:
+        pass
+    killed = False
+    if pid:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and _pid_alive(pid):
+            time.sleep(0.25)
+        if _pid_alive(pid):
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+            else:
+                os.kill(pid, 9)
+            killed = True
+    return {"ok": quit_sent or killed or not pid, "quit_sent": quit_sent, "killed": killed, "pid": pid}

@@ -1,0 +1,397 @@
+#!/usr/bin/env python3
+"""MCP server for e9k-debugger (Amiga / Neo Geo / Mega Drive 68k debugger with built-in emulators).
+
+Exposes the debugger's remote-control port as MCP tools: launch a game, run frames, take
+screenshots (returned as images), click/press keys, read/write memory, registers,
+disassembly, breakpoints, save states, and any debugger console command.
+
+Standard library only. Speaks MCP over stdio (newline-delimited JSON-RPC 2.0).
+Register with:  claude mcp add --scope user e9k -- python <path>/tools/e9k_mcp.py
+
+Environment:
+  E9K_REMOTE_PORT  default port (9000)
+  E9K_SYSTEM_DIR   default BIOS/Kickstart folder for e9k_launch
+"""
+
+import base64
+import json
+import os
+import sys
+import time
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import e9k_remote  # noqa: E402
+
+SERVER_INFO = {"name": "e9k", "version": "1.0.0"}
+SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
+
+PORT_PROP = {"type": "integer", "description": "Remote-control port (default 9000)."}
+ADDR_DESC = "Address: decimal, 0x hex or $ hex."
+
+
+def _tool(name, description, properties=None, required=None):
+    props = dict(properties or {})
+    props["port"] = PORT_PROP
+    return {"name": name, "description": description,
+            "inputSchema": {"type": "object", "properties": props, "required": required or []}}
+
+
+TOOLS = [
+    _tool("e9k_launch",
+          "Start e9k-debugger with a game and wait until it is ready. Runs in the background with "
+          "its own settings file (the user's e9k config is untouched) and, for Amiga, from copies of "
+          "the disk images named in the .uae config. Amiga: pass uae (a .uae config naming "
+          "puae_kickstart and floppy0/floppy1) and optionally hunk; Neo Geo: rom (+ elf, source_dir); "
+          "Mega Drive: rom. Emulation starts running; use e9k_run to control it.",
+          {"system": {"type": "string", "enum": ["amiga", "neogeo", "megadrive"]},
+           "uae": {"type": "string", "description": "Amiga .uae config path."},
+           "rom": {"type": "string", "description": "ROM path (Neo Geo .neo/.zip, Mega Drive .bin/.md)."},
+           "hunk": {"type": "string", "description": "Amiga hunk executable with debug info (optional)."},
+           "elf": {"type": "string", "description": "ELF with DWARF info for source debugging (optional)."},
+           "source_dir": {"type": "string", "description": "Source folder for source-level debugging."},
+           "system_dir": {"type": "string", "description": "BIOS/Kickstart folder (default $E9K_SYSTEM_DIR)."},
+           "headless": {"type": "boolean", "description": "Hide the window (default false)."},
+           "extra_args": {"type": "array", "items": {"type": "string"},
+                          "description": "More e9k-debugger command-line arguments, e.g. [\"--warp\"]."},
+           "shared_config": {"type": "boolean", "description": "Use the user's real e9k settings file (default false)."},
+           "original_disks": {"type": "boolean", "description": "Run from the original disk images, not copies (default false)."}},
+          ["system"]),
+    _tool("e9k_stop", "Quit the debugger (kills it if it does not exit)."),
+    _tool("e9k_status", "Current state: whether a game is loaded, paused, frame number, PC, ROM/config, screen size."),
+    _tool("e9k_screenshot",
+          "Capture the current emulated frame and return it as an image. Run frames first if "
+          "emulation is paused and you expect the picture to have changed.",
+          {"path": {"type": "string", "description": "Also keep the PNG at this path (optional)."}}),
+    _tool("e9k_run",
+          "Control emulation. action=frames runs N frames then pauses (stops early at a breakpoint: "
+          "reason 'break'). action=wait blocks until emulation pauses (after a breakpoint, step or "
+          "continue). pause/resume as named. Replies include console output printed meanwhile.",
+          {"action": {"type": "string", "enum": ["frames", "wait", "pause", "resume"]},
+           "frames": {"type": "integer", "description": "For action=frames (50 = 1 PAL second)."},
+           "timeout_ms": {"type": "integer", "description": "For frames/wait (default 60000/10000)."}},
+          ["action"]),
+    _tool("e9k_input",
+          "Send input to the game. type=click (mouse button for N frames), mouse_move (relative "
+          "dx/dy), mouse_button (hold/release), key (a-z 0-9 f1-f12 space return escape tab "
+          "backspace del help up down left right kp0-kp9 kpenter lshift rshift ctrl lalt ralt "
+          "lamiga ramiga), joypad (RetroPad: up down left right a b x y l r start select). "
+          "click/key/joypad hold for `frames` then release, resuming emulation if paused.",
+          {"type": {"type": "string", "enum": ["click", "mouse_move", "mouse_button", "key", "joypad"]},
+           "button": {"type": "string", "description": "Mouse: left/right/middle. Joypad: RetroPad name."},
+           "key": {"type": "string", "description": "Key name for type=key."},
+           "frames": {"type": "integer", "description": "How long to hold (click 3, key 3, joypad 6 by default)."},
+           "dx": {"type": "integer"}, "dy": {"type": "integer"},
+           "pressed": {"type": "boolean", "description": "For mouse_button: true = hold, false = release."},
+           "joypad_port": {"type": "integer", "description": "Joypad port (default 0)."}},
+          ["type"]),
+    _tool("e9k_read",
+          "Read memory and return a hex dump (16 bytes a row, with ASCII).",
+          {"addr": {"type": "string", "description": ADDR_DESC},
+           "length": {"type": "integer", "description": "Bytes, 1..65536 (default 64)."}},
+          ["addr"]),
+    _tool("e9k_write",
+          "Write bytes to memory.",
+          {"addr": {"type": "string", "description": ADDR_DESC},
+           "hex": {"type": "string", "description": "Bytes as hex digits, e.g. 0000002A."}},
+          ["addr", "hex"]),
+    _tool("e9k_regs", "CPU registers for every processor (68000, and Z80 where present)."),
+    _tool("e9k_disasm",
+          "Disassemble instructions (from the current PC if addr is omitted).",
+          {"addr": {"type": "string", "description": ADDR_DESC},
+           "count": {"type": "integer", "description": "Instructions, default 16."}}),
+    _tool("e9k_breakpoint",
+          "Manage breakpoints. add takes an address, symbol or file:line (symbols need debug info). "
+          "After adding, resume with e9k_run action=resume and then action=wait.",
+          {"action": {"type": "string", "enum": ["add", "remove", "list", "clear"]},
+           "location": {"type": "string", "description": "For add/remove: address (or symbol/file:line for add)."}},
+          ["action"]),
+    _tool("e9k_state",
+          "Save or load the full emulator state to a file.",
+          {"action": {"type": "string", "enum": ["save", "load"]},
+           "path": {"type": "string"}},
+          ["action", "path"]),
+    _tool("e9k_console",
+          "Run a debugger console command and return its output. Commands: break, step, next, "
+          "finish, stepi, continue, print <expr>, watch, protect, write, symbols, base, train, "
+          "diff, loop, help.",
+          {"command": {"type": "string"}},
+          ["command"]),
+    _tool("e9k_log", "Debugger console output since the last e9k_log call (including the game's debug-port output)."),
+    _tool("e9k_command",
+          "Send a raw remote-control protocol line (see e9k-debugger/docs/remote-control.md) and "
+          "return the JSON reply. For anything the other tools don't cover.",
+          {"line": {"type": "string"}},
+          ["line"]),
+]
+
+
+# --------------------------------------------------------------------------
+# Tool implementations
+# --------------------------------------------------------------------------
+
+def _q(value):
+    return e9k_remote.quote_arg(str(value))
+
+
+def _cmd(line, port, timeout=120.0):
+    reply = e9k_remote.command(line, port=port, timeout=timeout)
+    if not reply.get("ok", False):
+        raise ToolError(reply.get("error", "command failed"))
+    return reply
+
+
+class ToolError(Exception):
+    pass
+
+
+def _text(obj):
+    if isinstance(obj, str):
+        return [{"type": "text", "text": obj}]
+    return [{"type": "text", "text": json.dumps(obj, indent=1)}]
+
+
+def _hexdump(addr, data):
+    rows = []
+    for off in range(0, len(data), 16):
+        chunk = data[off:off + 16]
+        hexpart = " ".join(f"{b:02X}" for b in chunk)
+        asc = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
+        rows.append(f"{addr + off:08X}  {hexpart:<47}  {asc}")
+    return "\n".join(rows)
+
+
+def _parse_addr(text):
+    text = str(text).strip()
+    if text.startswith("$"):
+        return int(text[1:], 16)
+    return int(text, 0)
+
+
+def t_launch(a, port):
+    system = a["system"]
+    args = ["--" + system]
+    for key, flag in (("uae", "--uae"), ("rom", "--rom"), ("hunk", "--hunk"),
+                      ("elf", "--elf"), ("source_dir", "--source-dir")):
+        if a.get(key):
+            args += [flag, a[key]]
+    args += list(a.get("extra_args") or [])
+    info = e9k_remote.launch(args, port=port,
+                             isolate_config=not a.get("shared_config", False),
+                             isolate_disks=not a.get("original_disks", False),
+                             system_dir=a.get("system_dir"),
+                             headless=bool(a.get("headless", False)))
+    return _text(info)
+
+
+def t_stop(a, port):
+    return _text(e9k_remote.stop(port))
+
+
+def t_status(a, port):
+    return _text(_cmd("status", port))
+
+
+def t_screenshot(a, port):
+    path = a.get("path")
+    keep = bool(path)
+    if not path:
+        shots = os.path.join(e9k_remote.SESSIONS_DIR, str(port), "shots")
+        os.makedirs(shots, exist_ok=True)
+        path = os.path.join(shots, f"shot_{int(time.time() * 1000)}.png")
+    reply = _cmd(f"screenshot {_q(os.path.abspath(path))}", port)
+    with open(path, "rb") as f:
+        data = base64.b64encode(f.read()).decode("ascii")
+    note = f"frame {reply.get('frame')}, {reply.get('width')}x{reply.get('height')}"
+    note += f", saved to {path}" if keep else f" (temp file {path})"
+    return [{"type": "image", "data": data, "mimeType": "image/png"}, {"type": "text", "text": note}]
+
+
+def t_run(a, port):
+    action = a["action"]
+    if action == "frames":
+        n = int(a.get("frames") or 1)
+        timeout_ms = int(a.get("timeout_ms") or max(60000, n * 40))
+        return _text(_cmd(f"frames {n} {timeout_ms}", port, timeout=timeout_ms / 1000 + 30))
+    if action == "wait":
+        timeout_ms = int(a.get("timeout_ms") or 10000)
+        return _text(_cmd(f"wait {timeout_ms}", port, timeout=timeout_ms / 1000 + 30))
+    if action in ("pause", "resume"):
+        return _text(_cmd(action, port))
+    raise ToolError(f"unknown action {action}")
+
+
+def t_input(a, port):
+    kind = a["type"]
+    frames = a.get("frames")
+    if kind == "click":
+        line = f"click {a.get('button') or 'left'}" + (f" {int(frames)}" if frames else "")
+    elif kind == "mouse_move":
+        line = f"mouse move {int(a.get('dx', 0))} {int(a.get('dy', 0))}"
+    elif kind == "mouse_button":
+        line = f"mouse {a.get('button') or 'left'} {1 if a.get('pressed', True) else 0}"
+    elif kind == "key":
+        if not a.get("key"):
+            raise ToolError("type=key needs key")
+        line = f"key {a['key']}" + (f" {int(frames)}" if frames else "")
+    elif kind == "joypad":
+        if not a.get("button"):
+            raise ToolError("type=joypad needs button")
+        line = f"press {a['button']} {int(frames or 6)} {int(a.get('joypad_port') or 0)}"
+    else:
+        raise ToolError(f"unknown input type {kind}")
+    return _text(_cmd(line, port))
+
+
+def t_read(a, port):
+    length = int(a.get("length") or 64)
+    reply = _cmd(f"read {a['addr']} {length}", port)
+    data = bytes.fromhex(reply["hex"])
+    return _text(_hexdump(_parse_addr(a["addr"]), data))
+
+
+def t_write(a, port):
+    return _text(_cmd(f"write {a['addr']} {a['hex']}", port))
+
+
+def t_regs(a, port):
+    reply = _cmd("regs", port)
+    lines = []
+    for p in reply.get("processors", []):
+        regs = p.get("regs", {})
+        lines.append(f"{p.get('name')} ({p.get('role')}):")
+        items = [f"{k}={v}" for k, v in regs.items()]
+        for i in range(0, len(items), 6):
+            lines.append("  " + "  ".join(items[i:i + 6]))
+    return _text("\n".join(lines))
+
+
+def t_disasm(a, port):
+    addr = a.get("addr")
+    if not addr:
+        addr = _cmd("status", port).get("pc")
+        if not addr:
+            raise ToolError("no PC available; pass addr")
+    count = int(a.get("count") or 16)
+    reply = _cmd(f"disasm {addr} {count}", port)
+    return _text("\n".join(f"{l['addr']}  {l['text']}" for l in reply.get("lines", [])))
+
+
+def t_breakpoint(a, port):
+    action = a["action"]
+    loc = a.get("location")
+    if action == "add":
+        if not loc:
+            raise ToolError("add needs location")
+        return _text(_cmd(f"console break {loc}", port))
+    if action == "remove":
+        if not loc:
+            raise ToolError("remove needs location (an address)")
+        return _text(_cmd(f"unbreak {loc}", port))
+    if action == "clear":
+        return _text(_cmd("unbreak all", port))
+    return _text(_cmd("breakpoints", port))
+
+
+def t_state(a, port):
+    verb = "savestate" if a["action"] == "save" else "loadstate"
+    return _text(_cmd(f"{verb} {_q(os.path.abspath(a['path']))}", port))
+
+
+def t_console(a, port):
+    return _text(_cmd(f"console {a['command']}", port))
+
+
+def t_log(a, port):
+    return _text(_cmd("log", port))
+
+
+def t_command(a, port):
+    return _text(e9k_remote.command(a["line"], port=port))
+
+
+HANDLERS = {
+    "e9k_launch": t_launch, "e9k_stop": t_stop, "e9k_status": t_status,
+    "e9k_screenshot": t_screenshot, "e9k_run": t_run, "e9k_input": t_input,
+    "e9k_read": t_read, "e9k_write": t_write, "e9k_regs": t_regs, "e9k_disasm": t_disasm,
+    "e9k_breakpoint": t_breakpoint, "e9k_state": t_state, "e9k_console": t_console,
+    "e9k_log": t_log, "e9k_command": t_command,
+}
+
+
+# --------------------------------------------------------------------------
+# MCP / JSON-RPC plumbing
+# --------------------------------------------------------------------------
+
+def _write(msg):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+
+def _result(req_id, result):
+    _write({"jsonrpc": "2.0", "id": req_id, "result": result})
+
+
+def _error(req_id, code, message):
+    _write({"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}})
+
+
+def handle(msg):
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    is_request = "id" in msg
+
+    if method == "initialize":
+        wanted = params.get("protocolVersion")
+        version = wanted if wanted in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0]
+        _result(req_id, {"protocolVersion": version,
+                         "capabilities": {"tools": {"listChanged": False}},
+                         "serverInfo": SERVER_INFO,
+                         "instructions": "Drive e9k-debugger: e9k_launch a game, e9k_run frames, "
+                                         "e9k_screenshot to look, e9k_input to play, e9k_read/e9k_regs/"
+                                         "e9k_disasm/e9k_breakpoint to debug, e9k_stop when done."})
+    elif method == "ping":
+        _result(req_id, {})
+    elif method == "tools/list":
+        _result(req_id, {"tools": TOOLS})
+    elif method == "tools/call":
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        handler = HANDLERS.get(name)
+        if not handler:
+            _error(req_id, -32602, f"unknown tool {name}")
+            return
+        port = int(args.get("port") or e9k_remote.DEFAULT_PORT)
+        try:
+            content = handler(args, port)
+            _result(req_id, {"content": content, "isError": False})
+        except (ToolError, e9k_remote.RemoteError, KeyError, ValueError, OSError) as exc:
+            msg_text = str(exc) if not isinstance(exc, KeyError) else f"missing argument {exc}"
+            _result(req_id, {"content": _text(msg_text), "isError": True})
+        except Exception:  # keep the server alive
+            _result(req_id, {"content": _text(traceback.format_exc()), "isError": True})
+    elif is_request:
+        _error(req_id, -32601, f"method not found: {method}")
+    # notifications (initialized, cancelled, ...) need no reply
+
+
+def main():
+    for raw in sys.stdin.buffer:
+        line = raw.decode("utf-8", errors="replace").strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            _error(None, -32700, "parse error")
+            continue
+        try:
+            handle(msg)
+        except Exception:
+            if "id" in msg:
+                _error(msg.get("id"), -32603, traceback.format_exc())
+
+
+if __name__ == "__main__":
+    main()

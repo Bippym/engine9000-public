@@ -41,10 +41,14 @@ cd e9k-debugger && ./e9k-debugger.exe --megadrive --rom=game.bin --remote-port 9
 
 ## Driving it (remote control)
 
-`e9k-debugger/remote.c` is a localhost TCP server enabled by `--remote-port`. Use the client:
+`e9k-debugger/remote.c` is a localhost TCP server enabled by `--remote-port`. The `e9k` MCP
+server (`tools/e9k_mcp.py`, registered at user scope) wraps it as `e9k_*` tools: prefer those.
+From a shell, `tools/e9k-ctl.py launch` does the isolation above for you:
 
 ```bash
-python tools/e9k-ctl.py --wait-ready        # after launching
+python tools/e9k-ctl.py launch --system-dir 'D:\WinUAE\system' -- --amiga --uae 'D:\Development\Projects\CaptiveAGA\Source\e9k_CaptiveAGA.uae'
+python tools/e9k-ctl.py stop
+python tools/e9k-ctl.py --wait-ready        # after launching by hand
 python tools/e9k-ctl.py status
 python tools/e9k-ctl.py console break 0x206 # any console command
 python tools/e9k-ctl.py resume && python tools/e9k-ctl.py wait 5000
@@ -57,7 +61,10 @@ python tools/e9k-ctl.py savestate s.state | loadstate s.state | log | quit
 The full protocol is in `e9k-debugger/docs/remote-control.md`. `tools/make-md-test-rom.py out.bin` writes a
 BIOS-free Mega Drive test ROM (a counter at `$FF0000`) for checking the interface.
 
-When you add a remote command, update the `help` list in `remote.c`, the docs table, and this file.
+When you add a remote command, update the `help` list in `remote.c`, the docs table, the MCP
+tools in `tools/e9k_mcp.py` if it should be one, and this file. `tools/e9k_remote.py` is the
+shared Python library (send, launch, stop). After changing the MCP server, sessions need a
+restart (or `/mcp` reconnect) to pick it up.
 
 ## Code map
 
