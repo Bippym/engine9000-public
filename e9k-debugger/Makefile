@@ -92,7 +92,7 @@ W64_CFLAGS += -DE9K_ENABLE_GL_COMPOSITE=$(E9K_ENABLE_GL_COMPOSITE)
 W64_CFLAGS += -DE9UI_ENABLE_GAMEPAD -DE9UI_ENABLE_DEBUG_FONT
 W64_CFLAGS += $(W64_EXTRA_CFLAGS)
 W64_CFLAGS += -I../ami9000/libretro-common/include/compat/zlib
-W64_LIBS    = -lmingw32 -lSDL2main -lSDL2 -lSDL2_ttf -lSDL2_image -lreadline -lole32 -lcomdlg32 -lpng -lz -lopengl32
+W64_LIBS    = -lmingw32 -lSDL2main -lSDL2 -lSDL2_ttf -lSDL2_image -lreadline -lole32 -lcomdlg32 -lpng -lz -lopengl32 -lws2_32
 W64_LIBS   += $(W64_EXTRA_LIBS)
 W64_LDFLAGS = -s $(LTO_FLAGS) -mconsole
 
@@ -152,6 +152,7 @@ else
 SRCS += $(PLATFORM_POSIX_SRCS) $(PLATFORM_LINUX_SRCS)
 endif
 SRCS += syntax_highlight.c syntax_highlight_asm.c
+SRCS += remote.c
 
 TREE_SITTER_CORE_DIR = deps/tree-sitter/lib
 TREE_SITTER_C_DIR = deps/tree-sitter-c
@@ -187,6 +188,7 @@ $(TARGET): $(OBJS)
 $(W64_TARGET): $(W64_OBJS)
 	@mkdir -p $(dir $@)
 	$(W64_CC) $(W64_CFLAGS) $(W64_LDFLAGS) -o $@ $(W64_OBJS) $(W64_LIBS)
+	@mkdir -p $(dir $(W64_ADDITIONAL_TARGET))
 	@cp $(W64_TARGET) $(W64_ADDITIONAL_TARGET)
 	@rm -rf dist/e9kd/tools/profileui
 	@mkdir -p dist/e9kd/tools

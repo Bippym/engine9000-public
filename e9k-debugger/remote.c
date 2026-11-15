@@ -1,0 +1,1211 @@
+/*
+ * Remote control server for e9k-debugger.
+ *
+ * Single-client, line-based TCP server bound to 127.0.0.1. Requests are plain
+ * text ("cmd arg arg..."), replies are one JSON object per line. Commands that
+ * need emulated time to pass (wait, frames, press) are completed from
+ * remote_poll() on later loop iterations, so the UI never blocks.
+ *
+ * See COPYING for license details
+ */
+
+#if !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <stdarg.h>
+
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+typedef SOCKET remote_socket_t;
+#define REMOTE_INVALID_SOCKET INVALID_SOCKET
+#define remote_closeSocket closesocket
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+typedef int remote_socket_t;
+#define REMOTE_INVALID_SOCKET (-1)
+#define remote_closeSocket close
+#endif
+
+#include <SDL.h>
+#include <SDL_image.h>
+
+#include "remote.h"
+#include "breakpoints.h"
+#include "console_cmd.h"
+#include "debug.h"
+#include "debugger.h"
+#include "libretro.h"
+#include "libretro_host.h"
+#include "machine.h"
+
+#define REMOTE_LOG_CAP        4096u
+#define REMOTE_RECV_CAP       (64u * 1024u)
+#define REMOTE_MAX_READ       (64u * 1024u)
+#define REMOTE_DEFAULT_WAIT_MS 10000u
+#define REMOTE_MAX_PROCESSORS 8
+#define REMOTE_MAX_REGS       64
+
+typedef enum {
+    REMOTE_PENDING_NONE = 0,
+    REMOTE_PENDING_WAIT,     /* until the core is paused */
+    REMOTE_PENDING_FRAMES,   /* until frameCounter reaches target (or a break) */
+    REMOTE_PENDING_PRESS     /* hold a button until frameCounter reaches target */
+} remote_pending_kind_t;
+
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+} remote_str_t;
+
+typedef struct {
+    int isError;
+    char *text;
+} remote_log_line_t;
+
+static struct {
+    int active;
+    int port;
+    int wsaStarted;
+    remote_socket_t listenSock;
+    remote_socket_t clientSock;
+    char recvBuf[REMOTE_RECV_CAP];
+    size_t recvLen;
+
+    remote_log_line_t log[REMOTE_LOG_CAP];
+    uint64_t logSeq;        /* sequence number of the next line to be added */
+    uint64_t logReadSeq;    /* next line the client has not read via "log" */
+
+    remote_pending_kind_t pending;
+    uint64_t pendingLogStart;
+    uint32_t pendingDeadline;
+    uint64_t pendingTargetFrame;
+    unsigned pendingPort;
+    unsigned pendingButton;
+} remote;
+
+/* ------------------------------------------------------------------------ */
+/* String building                                                          */
+/* ------------------------------------------------------------------------ */
+
+static void
+remote_strReserve(remote_str_t *s, size_t extra)
+{
+    if (s->len + extra + 1 <= s->cap) {
+        return;
+    }
+    size_t cap = s->cap ? s->cap : 256;
+    while (cap < s->len + extra + 1) {
+        cap *= 2;
+    }
+    char *next = (char *)realloc(s->buf, cap);
+    if (!next) {
+        return;
+    }
+    s->buf = next;
+    s->cap = cap;
+}
+
+static void
+remote_strAppendN(remote_str_t *s, const char *text, size_t n)
+{
+    remote_strReserve(s, n);
+    if (s->len + n + 1 > s->cap) {
+        return;
+    }
+    memcpy(s->buf + s->len, text, n);
+    s->len += n;
+    s->buf[s->len] = '\0';
+}
+
+static void
+remote_strAppend(remote_str_t *s, const char *text)
+{
+    remote_strAppendN(s, text, strlen(text));
+}
+
+static void
+remote_strAppendf(remote_str_t *s, const char *fmt, ...)
+{
+    char tmp[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    if (n < 0) {
+        return;
+    }
+    if ((size_t)n < sizeof(tmp)) {
+        remote_strAppendN(s, tmp, (size_t)n);
+        return;
+    }
+    char *big = (char *)malloc((size_t)n + 1);
+    if (!big) {
+        return;
+    }
+    va_start(ap, fmt);
+    vsnprintf(big, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    remote_strAppendN(s, big, (size_t)n);
+    free(big);
+}
+
+static void
+remote_strAppendJsonString(remote_str_t *s, const char *text)
+{
+    remote_strAppend(s, "\"");
+    for (const unsigned char *p = (const unsigned char *)(text ? text : ""); *p; ++p) {
+        switch (*p) {
+        case '"':  remote_strAppend(s, "\\\""); break;
+        case '\\': remote_strAppend(s, "\\\\"); break;
+        case '\n': remote_strAppend(s, "\\n"); break;
+        case '\r': remote_strAppend(s, "\\r"); break;
+        case '\t': remote_strAppend(s, "\\t"); break;
+        default:
+            if (*p < 0x20) {
+                remote_strAppendf(s, "\\u%04x", (unsigned)*p);
+            } else {
+                remote_strAppendN(s, (const char *)p, 1);
+            }
+            break;
+        }
+    }
+    remote_strAppend(s, "\"");
+}
+
+/* ------------------------------------------------------------------------ */
+/* Console output log                                                       */
+/* ------------------------------------------------------------------------ */
+
+void
+remote_onDebugOutput(int isError, const char *text)
+{
+    if (!remote.active || !text) {
+        return;
+    }
+    size_t len = strlen(text);
+    while (len > 0 && (text[len - 1] == '\n' || text[len - 1] == '\r')) {
+        len--;
+    }
+    char *copy = (char *)malloc(len + 1);
+    if (!copy) {
+        return;
+    }
+    memcpy(copy, text, len);
+    copy[len] = '\0';
+    remote_log_line_t *slot = &remote.log[remote.logSeq % REMOTE_LOG_CAP];
+    free(slot->text);
+    slot->text = copy;
+    slot->isError = isError;
+    remote.logSeq++;
+}
+
+static uint64_t
+remote_logOldestSeq(void)
+{
+    return remote.logSeq > REMOTE_LOG_CAP ? remote.logSeq - REMOTE_LOG_CAP : 0;
+}
+
+/* Appends ,"output":[...],"errors":[...] for lines in [fromSeq, logSeq). */
+static void
+remote_appendOutput(remote_str_t *s, uint64_t fromSeq)
+{
+    uint64_t oldest = remote_logOldestSeq();
+    if (fromSeq < oldest) {
+        fromSeq = oldest;
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        remote_strAppend(s, pass == 0 ? ",\"output\":[" : ",\"errors\":[");
+        int first = 1;
+        for (uint64_t seq = fromSeq; seq < remote.logSeq; ++seq) {
+            remote_log_line_t *line = &remote.log[seq % REMOTE_LOG_CAP];
+            if (line->isError != pass || !line->text) {
+                continue;
+            }
+            if (!first) {
+                remote_strAppend(s, ",");
+            }
+            first = 0;
+            remote_strAppendJsonString(s, line->text);
+        }
+        remote_strAppend(s, "]");
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Socket helpers                                                           */
+/* ------------------------------------------------------------------------ */
+
+static void
+remote_setNonBlocking(remote_socket_t sock)
+{
+#if defined(_WIN32)
+    u_long mode = 1;
+    ioctlsocket(sock, FIONBIO, &mode);
+#else
+    int flags = fcntl(sock, F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(sock, F_SETFL, flags | O_NONBLOCK);
+    }
+#endif
+}
+
+static int
+remote_wouldBlock(void)
+{
+#if defined(_WIN32)
+    int err = WSAGetLastError();
+    return err == WSAEWOULDBLOCK;
+#else
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+}
+
+static void
+remote_dropClient(void)
+{
+    if (remote.clientSock != REMOTE_INVALID_SOCKET) {
+        remote_closeSocket(remote.clientSock);
+    }
+    remote.clientSock = REMOTE_INVALID_SOCKET;
+    remote.recvLen = 0;
+    if (remote.pending == REMOTE_PENDING_PRESS) {
+        libretro_host_setJoypadState(remote.pendingPort, remote.pendingButton, 0);
+    }
+    remote.pending = REMOTE_PENDING_NONE;
+}
+
+static void
+remote_sendAll(const char *data, size_t len)
+{
+    if (remote.clientSock == REMOTE_INVALID_SOCKET) {
+        return;
+    }
+    size_t sent = 0;
+    uint32_t start = SDL_GetTicks();
+    while (sent < len) {
+        int n = (int)send(remote.clientSock, data + sent, (int)(len - sent), 0);
+        if (n > 0) {
+            sent += (size_t)n;
+            continue;
+        }
+        if (n < 0 && remote_wouldBlock() && SDL_GetTicks() - start < 5000u) {
+            SDL_Delay(1);
+            continue;
+        }
+        remote_dropClient();
+        return;
+    }
+}
+
+static void
+remote_sendReply(remote_str_t *s)
+{
+    remote_strAppend(s, "}\n");
+    if (s->buf) {
+        remote_sendAll(s->buf, s->len);
+    }
+    free(s->buf);
+    s->buf = NULL;
+    s->len = s->cap = 0;
+}
+
+static void
+remote_replyError(const char *message)
+{
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":false,\"error\":");
+    remote_strAppendJsonString(&s, message);
+    remote_sendReply(&s);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Parsing helpers                                                          */
+/* ------------------------------------------------------------------------ */
+
+static int
+remote_tokenize(char *line, char **argv, int cap)
+{
+    int argc = 0;
+    char *p = line;
+    while (*p && argc < cap) {
+        while (*p && isspace((unsigned char)*p)) {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
+        if (*p == '"') {
+            p++;
+            argv[argc++] = p;
+            while (*p && *p != '"') {
+                p++;
+            }
+        } else {
+            argv[argc++] = p;
+            while (*p && !isspace((unsigned char)*p)) {
+                p++;
+            }
+        }
+        if (*p) {
+            *p++ = '\0';
+        }
+    }
+    return argc;
+}
+
+static int
+remote_parseU32(const char *text, uint32_t *out)
+{
+    if (!text || !*text) {
+        return 0;
+    }
+    int base = 0;
+    if (text[0] == '$') {
+        text++;
+        base = 16;
+    }
+    char *end = NULL;
+    unsigned long long v = strtoull(text, &end, base);
+    if (!end || *end != '\0' || v > 0xffffffffull) {
+        return 0;
+    }
+    *out = (uint32_t)v;
+    return 1;
+}
+
+static int
+remote_parseButton(const char *name, unsigned *out)
+{
+    static const struct { const char *name; unsigned id; } map[] = {
+        { "b", RETRO_DEVICE_ID_JOYPAD_B },         { "y", RETRO_DEVICE_ID_JOYPAD_Y },
+        { "select", RETRO_DEVICE_ID_JOYPAD_SELECT }, { "start", RETRO_DEVICE_ID_JOYPAD_START },
+        { "up", RETRO_DEVICE_ID_JOYPAD_UP },       { "down", RETRO_DEVICE_ID_JOYPAD_DOWN },
+        { "left", RETRO_DEVICE_ID_JOYPAD_LEFT },   { "right", RETRO_DEVICE_ID_JOYPAD_RIGHT },
+        { "a", RETRO_DEVICE_ID_JOYPAD_A },         { "x", RETRO_DEVICE_ID_JOYPAD_X },
+        { "l", RETRO_DEVICE_ID_JOYPAD_L },         { "r", RETRO_DEVICE_ID_JOYPAD_R },
+        { "l2", RETRO_DEVICE_ID_JOYPAD_L2 },       { "r2", RETRO_DEVICE_ID_JOYPAD_R2 },
+        { "l3", RETRO_DEVICE_ID_JOYPAD_L3 },       { "r3", RETRO_DEVICE_ID_JOYPAD_R3 },
+    };
+    if (!name) {
+        return 0;
+    }
+    char lower[16];
+    size_t i = 0;
+    for (; name[i] && i + 1 < sizeof(lower); ++i) {
+        lower[i] = (char)tolower((unsigned char)name[i]);
+    }
+    lower[i] = '\0';
+    for (size_t k = 0; k < sizeof(map) / sizeof(map[0]); ++k) {
+        if (strcmp(lower, map[k].name) == 0) {
+            *out = map[k].id;
+            return 1;
+        }
+    }
+    uint32_t id = 0;
+    if (remote_parseU32(name, &id) && id < 16) {
+        *out = id;
+        return 1;
+    }
+    return 0;
+}
+
+static int
+remote_isPaused(void)
+{
+    int paused = 0;
+    if (libretro_host_debugIsPaused(&paused)) {
+        return paused;
+    }
+    return machine_getRunning(debugger.machine) ? 0 : 1;
+}
+
+static int
+remote_readPc(uint32_t *outPc)
+{
+    e9k_debug_processor_reg_t regs[REMOTE_MAX_REGS];
+    size_t count = 0;
+    if (!libretro_host_debugReadProcessorRegs(0, regs, REMOTE_MAX_REGS, &count)) {
+        return 0;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (SDL_strcasecmp(regs[i].name, "PC") == 0) {
+            *outPc = (uint32_t)regs[i].value;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Appends "paused":..,"frame":..,"pc":.. fields (with leading comma). */
+static void
+remote_appendState(remote_str_t *s)
+{
+    remote_strAppendf(s, ",\"paused\":%s,\"frame\":%llu",
+                      remote_isPaused() ? "true" : "false",
+                      (unsigned long long)debugger.frameCounter);
+    uint32_t pc = 0;
+    if (remote_readPc(&pc)) {
+        remote_strAppendf(s, ",\"pc\":\"0x%06X\"", (unsigned)pc);
+    }
+}
+
+static void
+remote_resume(void)
+{
+    debugger_clearFrameStep();
+    if (libretro_host_debugResume()) {
+        machine_setRunning(&debugger.machine, 1);
+    }
+}
+
+static void
+remote_pause(void)
+{
+    if (libretro_host_debugPause()) {
+        machine_setRunning(&debugger.machine, 0);
+        debugger_clearFrameStep();
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Commands                                                                 */
+/* ------------------------------------------------------------------------ */
+
+static void
+remote_cmdHelp(void)
+{
+    static const char *lines[] = {
+        "ping                         - check the connection",
+        "status                       - paused/frame/pc/system/rom",
+        "console <line>               - run any debugger console command (break, step, print, watch...)",
+        "pause | resume               - pause or resume emulation",
+        "wait [timeoutMs]             - block until emulation is paused (e.g. a breakpoint hits)",
+        "frames <n> [timeoutMs]       - run n frames then pause (stops early on a breakpoint)",
+        "regs                         - all CPU registers for every processor",
+        "read <addr> <len>            - read memory, returns hex (len <= 65536)",
+        "write <addr> <hexbytes>      - write bytes to memory",
+        "disasm <addr> [count]        - disassemble instructions",
+        "screenshot <path.png>        - save the current frame as PNG",
+        "input <button> <0|1> [port]  - hold or release a RetroPad button",
+        "press <button> [frames] [port] - press a button for n frames (default 6), then release",
+        "savestate <path> | loadstate <path> - save/load the emulator state to a file",
+        "breakpoints                  - list breakpoints (add them with: console break <addr|symbol|file:line>)",
+        "unbreak <addr|all>           - remove one breakpoint or all of them",
+        "log                          - console output since the last log call",
+        "quit                         - exit the debugger",
+    };
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"commands\":[");
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); ++i) {
+        if (i) {
+            remote_strAppend(&s, ",");
+        }
+        remote_strAppendJsonString(&s, lines[i]);
+    }
+    remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdStatus(void)
+{
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true");
+    remote_strAppendf(&s, ",\"core_loaded\":%s", debugger.libretro.enabled ? "true" : "false");
+    remote_appendState(&s);
+    remote_strAppend(&s, ",\"rom\":");
+    remote_strAppendJsonString(&s, libretro_host_getRomPath());
+    remote_strAppend(&s, ",\"core\":");
+    remote_strAppendJsonString(&s, libretro_host_getCorePath());
+    const uint8_t *data = NULL;
+    int w = 0, h = 0;
+    size_t pitch = 0;
+    if (libretro_host_getFrame(&data, &w, &h, &pitch)) {
+        remote_strAppendf(&s, ",\"width\":%d,\"height\":%d", w, h);
+    }
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdConsole(const char *line)
+{
+    uint64_t start = remote.logSeq;
+    console_cmd_sendLine(line);
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true");
+    remote_appendState(&s);
+    remote_appendOutput(&s, start);
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdRegs(void)
+{
+    e9k_debug_processor_info_t procs[REMOTE_MAX_PROCESSORS];
+    size_t procCount = 0;
+    if (!libretro_host_debugReadProcessors(procs, REMOTE_MAX_PROCESSORS, &procCount) || procCount == 0) {
+        remote_replyError("no processor info available (is a core loaded?)");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"processors\":[");
+    for (size_t p = 0; p < procCount; ++p) {
+        if (p) {
+            remote_strAppend(&s, ",");
+        }
+        remote_strAppendf(&s, "{\"id\":%u,\"name\":", (unsigned)procs[p].id);
+        remote_strAppendJsonString(&s, procs[p].name);
+        remote_strAppend(&s, ",\"role\":");
+        remote_strAppendJsonString(&s, procs[p].role);
+        remote_strAppend(&s, ",\"regs\":{");
+        e9k_debug_processor_reg_t regs[REMOTE_MAX_REGS];
+        size_t regCount = 0;
+        libretro_host_debugReadProcessorRegs(procs[p].id, regs, REMOTE_MAX_REGS, &regCount);
+        for (size_t r = 0; r < regCount; ++r) {
+            if (r) {
+                remote_strAppend(&s, ",");
+            }
+            char name[sizeof(regs[r].name) + 1];
+            memcpy(name, regs[r].name, sizeof(regs[r].name));
+            name[sizeof(regs[r].name)] = '\0';
+            remote_strAppendJsonString(&s, name);
+            int digits = regs[r].bits ? (regs[r].bits + 3) / 4 : 8;
+            remote_strAppendf(&s, ":\"0x%0*llX\"", digits, (unsigned long long)regs[r].value);
+        }
+        remote_strAppend(&s, "}}");
+    }
+    remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdRead(int argc, char **argv)
+{
+    uint32_t addr = 0, len = 0;
+    if (argc < 3 || !remote_parseU32(argv[1], &addr) || !remote_parseU32(argv[2], &len) ||
+        len == 0 || len > REMOTE_MAX_READ) {
+        remote_replyError("usage: read <addr> <len>  (len 1..65536)");
+        return;
+    }
+    uint8_t *buf = (uint8_t *)malloc(len);
+    if (!buf) {
+        remote_replyError("out of memory");
+        return;
+    }
+    if (!libretro_host_debugReadMemory(addr, buf, len)) {
+        free(buf);
+        remote_replyError("memory read failed");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"addr\":\"0x%06X\",\"len\":%u,\"hex\":\"", (unsigned)addr, (unsigned)len);
+    static const char hex[] = "0123456789abcdef";
+    remote_strReserve(&s, (size_t)len * 2 + 8);
+    for (uint32_t i = 0; i < len; ++i) {
+        char pair[2] = { hex[buf[i] >> 4], hex[buf[i] & 15] };
+        remote_strAppendN(&s, pair, 2);
+    }
+    remote_strAppend(&s, "\"");
+    free(buf);
+    remote_sendReply(&s);
+}
+
+static int
+remote_hexNibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void
+remote_cmdWrite(int argc, char **argv)
+{
+    uint32_t addr = 0;
+    if (argc < 3 || !remote_parseU32(argv[1], &addr)) {
+        remote_replyError("usage: write <addr> <hexbytes>");
+        return;
+    }
+    const char *hex = argv[2];
+    if (hex[0] == '0' && (hex[1] == 'x' || hex[1] == 'X')) {
+        hex += 2;
+    }
+    size_t n = strlen(hex);
+    if (n == 0 || (n & 1)) {
+        remote_replyError("hexbytes must be an even number of hex digits");
+        return;
+    }
+    for (size_t i = 0; i < n; i += 2) {
+        int hi = remote_hexNibble(hex[i]);
+        int lo = remote_hexNibble(hex[i + 1]);
+        if (hi < 0 || lo < 0) {
+            remote_replyError("hexbytes contains a non-hex character");
+            return;
+        }
+        if (!libretro_host_debugWriteMemory(addr + (uint32_t)(i / 2), (uint32_t)((hi << 4) | lo), 1)) {
+            remote_replyError("memory write failed");
+            return;
+        }
+    }
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"written\":%u", (unsigned)(n / 2));
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdDisasm(int argc, char **argv)
+{
+    uint32_t addr = 0, count = 16;
+    if (argc < 2 || !remote_parseU32(argv[1], &addr) ||
+        (argc >= 3 && !remote_parseU32(argv[2], &count)) || count == 0 || count > 1024) {
+        remote_replyError("usage: disasm <addr> [count 1..1024]");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"lines\":[");
+    for (uint32_t i = 0; i < count; ++i) {
+        char text[256];
+        size_t len = 0;
+        if (!libretro_host_debugDisassembleQuick(addr, text, sizeof(text), &len) || len == 0) {
+            break;
+        }
+        if (i) {
+            remote_strAppend(&s, ",");
+        }
+        remote_strAppendf(&s, "{\"addr\":\"0x%06X\",\"len\":%u,\"text\":", (unsigned)addr, (unsigned)len);
+        remote_strAppendJsonString(&s, text);
+        remote_strAppend(&s, "}");
+        addr += (uint32_t)len;
+    }
+    remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdScreenshot(int argc, char **argv)
+{
+    if (argc < 2) {
+        remote_replyError("usage: screenshot <path.png>");
+        return;
+    }
+    const uint8_t *data = NULL;
+    int w = 0, h = 0;
+    size_t pitch = 0;
+    if (!libretro_host_getFrame(&data, &w, &h, &pitch)) {
+        remote_replyError("no video frame available yet");
+        return;
+    }
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormatFrom((void *)data, w, h, 32, (int)pitch,
+                                                              SDL_PIXELFORMAT_XRGB8888);
+    if (!surface) {
+        remote_replyError(SDL_GetError());
+        return;
+    }
+    int rc = IMG_SavePNG(surface, argv[1]);
+    SDL_FreeSurface(surface);
+    if (rc != 0) {
+        remote_replyError(IMG_GetError());
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"path\":");
+    remote_strAppendJsonString(&s, argv[1]);
+    remote_strAppendf(&s, ",\"width\":%d,\"height\":%d,\"frame\":%llu", w, h,
+                      (unsigned long long)debugger.frameCounter);
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdSaveState(int argc, char **argv)
+{
+    size_t size = 0;
+    if (argc < 2) {
+        remote_replyError("usage: savestate <path>");
+        return;
+    }
+    if (!libretro_host_getSerializeSize(&size) || size == 0) {
+        remote_replyError("core does not support save states");
+        return;
+    }
+    void *buf = malloc(size);
+    if (!buf) {
+        remote_replyError("out of memory");
+        return;
+    }
+    if (!libretro_host_serializeTo(buf, size)) {
+        free(buf);
+        remote_replyError("serialize failed");
+        return;
+    }
+    FILE *f = fopen(argv[1], "wb");
+    size_t wrote = f ? fwrite(buf, 1, size, f) : 0;
+    if (f) {
+        fclose(f);
+    }
+    free(buf);
+    if (wrote != size) {
+        remote_replyError("could not write state file");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"bytes\":%llu,\"frame\":%llu", (unsigned long long)size,
+                      (unsigned long long)debugger.frameCounter);
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdLoadState(int argc, char **argv)
+{
+    if (argc < 2) {
+        remote_replyError("usage: loadstate <path>");
+        return;
+    }
+    FILE *f = fopen(argv[1], "rb");
+    if (!f) {
+        remote_replyError("could not open state file");
+        return;
+    }
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (len <= 0) {
+        fclose(f);
+        remote_replyError("state file is empty");
+        return;
+    }
+    void *buf = malloc((size_t)len);
+    size_t got = buf ? fread(buf, 1, (size_t)len, f) : 0;
+    fclose(f);
+    if (!buf || got != (size_t)len) {
+        free(buf);
+        remote_replyError("could not read state file");
+        return;
+    }
+    int ok = libretro_host_unserializeFrom(buf, (size_t)len) ? 1 : 0;
+    free(buf);
+    if (!ok) {
+        remote_replyError("core rejected the state (wrong core or version?)");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true");
+    remote_appendState(&s);
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdBreakpoints(void)
+{
+    const machine_breakpoint_t *bps = NULL;
+    int count = 0;
+    machine_getBreakpoints(&debugger.machine, &bps, &count);
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"breakpoints\":[");
+    for (int i = 0; bps && i < count; ++i) {
+        if (i) {
+            remote_strAppend(&s, ",");
+        }
+        remote_strAppendf(&s, "{\"number\":%d,\"processor\":%u,\"addr\":\"0x%06llX\",\"enabled\":%s",
+                          bps[i].number, (unsigned)bps[i].processorId, bps[i].addr,
+                          bps[i].enabled ? "true" : "false");
+        if (bps[i].func[0]) {
+            remote_strAppend(&s, ",\"func\":");
+            remote_strAppendJsonString(&s, bps[i].func);
+        }
+        if (bps[i].file[0]) {
+            remote_strAppend(&s, ",\"file\":");
+            remote_strAppendJsonString(&s, bps[i].file);
+            remote_strAppendf(&s, ",\"line\":%d", bps[i].line);
+        }
+        remote_strAppend(&s, "}");
+    }
+    remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdUnbreak(int argc, char **argv)
+{
+    if (argc < 2) {
+        remote_replyError("usage: unbreak <addr|all>");
+        return;
+    }
+    int removed = 0;
+    if (strcmp(argv[1], "all") == 0) {
+        const machine_breakpoint_t *bps = NULL;
+        int count = 0;
+        machine_getBreakpoints(&debugger.machine, &bps, &count);
+        for (int i = 0; bps && i < count; ++i) {
+            uint32_t addr = bps[i].processorId == MACHINE_PROCESSOR_PRIMARY
+                ? (uint32_t)(bps[i].addr & 0x00ffffffu)
+                : (uint32_t)(bps[i].addr & 0x0000ffffu);
+            libretro_host_debugRemoveProcessorBreakpoint(bps[i].processorId, addr);
+        }
+        removed = count;
+        machine_clearBreakpoints(&debugger.machine);
+    } else {
+        uint32_t addr = 0;
+        if (!remote_parseU32(argv[1], &addr)) {
+            remote_replyError("usage: unbreak <addr|all>");
+            return;
+        }
+        addr &= 0x00ffffffu;
+        if (machine_removeBreakpointByAddr(&debugger.machine, addr)) {
+            libretro_host_debugRemoveBreakpoint(addr);
+            removed = 1;
+        }
+    }
+    breakpoints_markDirty();
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"removed\":%d", removed);
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdLog(void)
+{
+    remote_str_t s = {0};
+    uint64_t oldest = remote_logOldestSeq();
+    int dropped = remote.logReadSeq < oldest;
+    remote_strAppendf(&s, "{\"ok\":true,\"truncated\":%s", dropped ? "true" : "false");
+    remote_appendOutput(&s, remote.logReadSeq);
+    remote.logReadSeq = remote.logSeq;
+    remote_sendReply(&s);
+}
+
+static void
+remote_finishPending(const char *reason)
+{
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"reason\":");
+    remote_strAppendJsonString(&s, reason);
+    remote_appendState(&s);
+    remote_appendOutput(&s, remote.pendingLogStart);
+    remote.pending = REMOTE_PENDING_NONE;
+    remote_sendReply(&s);
+}
+
+static void
+remote_startPending(remote_pending_kind_t kind, uint32_t timeoutMs)
+{
+    remote.pending = kind;
+    remote.pendingLogStart = remote.logSeq;
+    remote.pendingDeadline = SDL_GetTicks() + timeoutMs;
+}
+
+static void
+remote_handleLine(char *line)
+{
+    while (*line && isspace((unsigned char)*line)) {
+        line++;
+    }
+    size_t len = strlen(line);
+    while (len > 0 && isspace((unsigned char)line[len - 1])) {
+        line[--len] = '\0';
+    }
+    if (len == 0) {
+        return;
+    }
+
+    /* "console" takes the rest of the line verbatim. */
+    if (strncmp(line, "console", 7) == 0 && (line[7] == '\0' || isspace((unsigned char)line[7]))) {
+        const char *rest = line + 7;
+        while (*rest && isspace((unsigned char)*rest)) {
+            rest++;
+        }
+        if (!*rest) {
+            remote_replyError("usage: console <command line>");
+            return;
+        }
+        remote_cmdConsole(rest);
+        return;
+    }
+
+    char *argv[16];
+    int argc = remote_tokenize(line, argv, 16);
+    if (argc == 0) {
+        return;
+    }
+    const char *cmd = argv[0];
+
+    if (strcmp(cmd, "ping") == 0) {
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true,\"pong\":true");
+        remote_sendReply(&s);
+    } else if (strcmp(cmd, "help") == 0) {
+        remote_cmdHelp();
+    } else if (strcmp(cmd, "status") == 0) {
+        remote_cmdStatus();
+    } else if (strcmp(cmd, "pause") == 0) {
+        remote_pause();
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true");
+        remote_appendState(&s);
+        remote_sendReply(&s);
+    } else if (strcmp(cmd, "resume") == 0 || strcmp(cmd, "continue") == 0) {
+        remote_resume();
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true");
+        remote_appendState(&s);
+        remote_sendReply(&s);
+    } else if (strcmp(cmd, "wait") == 0) {
+        uint32_t timeoutMs = REMOTE_DEFAULT_WAIT_MS;
+        if (argc >= 2 && !remote_parseU32(argv[1], &timeoutMs)) {
+            remote_replyError("usage: wait [timeoutMs]");
+            return;
+        }
+        remote_startPending(REMOTE_PENDING_WAIT, timeoutMs);
+    } else if (strcmp(cmd, "frames") == 0) {
+        uint32_t n = 0;
+        uint32_t timeoutMs = 60000u;
+        if (argc < 2 || !remote_parseU32(argv[1], &n) || n == 0 ||
+            (argc >= 3 && !remote_parseU32(argv[2], &timeoutMs))) {
+            remote_replyError("usage: frames <n> [timeoutMs]");
+            return;
+        }
+        remote_startPending(REMOTE_PENDING_FRAMES, timeoutMs);
+        remote.pendingTargetFrame = debugger.frameCounter + n;
+        remote_resume();
+    } else if (strcmp(cmd, "regs") == 0) {
+        remote_cmdRegs();
+    } else if (strcmp(cmd, "read") == 0) {
+        remote_cmdRead(argc, argv);
+    } else if (strcmp(cmd, "write") == 0) {
+        remote_cmdWrite(argc, argv);
+    } else if (strcmp(cmd, "disasm") == 0) {
+        remote_cmdDisasm(argc, argv);
+    } else if (strcmp(cmd, "screenshot") == 0) {
+        remote_cmdScreenshot(argc, argv);
+    } else if (strcmp(cmd, "input") == 0) {
+        unsigned button = 0;
+        uint32_t pressed = 0, port = 0;
+        if (argc < 3 || !remote_parseButton(argv[1], &button) || !remote_parseU32(argv[2], &pressed) ||
+            (argc >= 4 && !remote_parseU32(argv[3], &port))) {
+            remote_replyError("usage: input <button> <0|1> [port]");
+            return;
+        }
+        libretro_host_setJoypadState(port, button, pressed ? 1 : 0);
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true");
+        remote_sendReply(&s);
+    } else if (strcmp(cmd, "press") == 0) {
+        unsigned button = 0;
+        uint32_t frames = 6, port = 0;
+        if (argc < 2 || !remote_parseButton(argv[1], &button) ||
+            (argc >= 3 && !remote_parseU32(argv[2], &frames)) ||
+            (argc >= 4 && !remote_parseU32(argv[3], &port)) || frames == 0) {
+            remote_replyError("usage: press <button> [frames] [port]");
+            return;
+        }
+        remote_startPending(REMOTE_PENDING_PRESS, 60000u);
+        remote.pendingTargetFrame = debugger.frameCounter + frames;
+        remote.pendingPort = port;
+        remote.pendingButton = button;
+        libretro_host_setJoypadState(port, button, 1);
+        if (remote_isPaused()) {
+            remote_resume();
+        }
+    } else if (strcmp(cmd, "savestate") == 0) {
+        remote_cmdSaveState(argc, argv);
+    } else if (strcmp(cmd, "loadstate") == 0) {
+        remote_cmdLoadState(argc, argv);
+    } else if (strcmp(cmd, "breakpoints") == 0) {
+        remote_cmdBreakpoints();
+    } else if (strcmp(cmd, "unbreak") == 0) {
+        remote_cmdUnbreak(argc, argv);
+    } else if (strcmp(cmd, "log") == 0) {
+        remote_cmdLog();
+    } else if (strcmp(cmd, "quit") == 0 || strcmp(cmd, "exit") == 0) {
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true");
+        remote_sendReply(&s);
+        debugger.exitRequested = 1;
+    } else {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "unknown command '%s' (try 'help')", cmd);
+        remote_replyError(msg);
+    }
+}
+
+static void
+remote_servicePending(void)
+{
+    if (remote.pending == REMOTE_PENDING_NONE) {
+        return;
+    }
+    int timedOut = (int32_t)(SDL_GetTicks() - remote.pendingDeadline) >= 0;
+    switch (remote.pending) {
+    case REMOTE_PENDING_WAIT:
+        if (remote_isPaused()) {
+            remote_finishPending("paused");
+        } else if (timedOut) {
+            remote_finishPending("timeout");
+        }
+        break;
+    case REMOTE_PENDING_FRAMES:
+        if (debugger.frameCounter >= remote.pendingTargetFrame) {
+            remote_pause();
+            remote_finishPending("frames");
+        } else if (remote_isPaused()) {
+            remote_finishPending("break");
+        } else if (timedOut) {
+            remote_pause();
+            remote_finishPending("timeout");
+        }
+        break;
+    case REMOTE_PENDING_PRESS:
+        if (debugger.frameCounter >= remote.pendingTargetFrame || remote_isPaused() || timedOut) {
+            const char *reason = debugger.frameCounter >= remote.pendingTargetFrame ? "released"
+                                 : (timedOut ? "timeout" : "break");
+            libretro_host_setJoypadState(remote.pendingPort, remote.pendingButton, 0);
+            remote_finishPending(reason);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Lifecycle                                                                */
+/* ------------------------------------------------------------------------ */
+
+int
+remote_init(int port)
+{
+    if (remote.active) {
+        return 1;
+    }
+    if (port <= 0 || port > 65535) {
+        return 0;
+    }
+    remote.listenSock = REMOTE_INVALID_SOCKET;
+    remote.clientSock = REMOTE_INVALID_SOCKET;
+#if defined(_WIN32)
+    if (!remote.wsaStarted) {
+        WSADATA wsa;
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+            debug_error("remote: WSAStartup failed");
+            return 0;
+        }
+        remote.wsaStarted = 1;
+    }
+#endif
+    remote_socket_t sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (sock == REMOTE_INVALID_SOCKET) {
+        debug_error("remote: socket() failed");
+        return 0;
+    }
+#if !defined(_WIN32)
+    int reuse = 1;
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse, sizeof(reuse));
+#endif
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((unsigned short)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(sock, 1) != 0) {
+        debug_error("remote: could not listen on 127.0.0.1:%d (port in use?)", port);
+        remote_closeSocket(sock);
+        return 0;
+    }
+    remote_setNonBlocking(sock);
+    remote.listenSock = sock;
+    remote.port = port;
+    remote.active = 1;
+    debug_printf("remote: listening on 127.0.0.1:%d", port);
+    return 1;
+}
+
+void
+remote_poll(void)
+{
+    if (!remote.active) {
+        return;
+    }
+    if (remote.clientSock == REMOTE_INVALID_SOCKET) {
+        remote_socket_t client = accept(remote.listenSock, NULL, NULL);
+        if (client == REMOTE_INVALID_SOCKET) {
+            return;
+        }
+        remote_setNonBlocking(client);
+        int nodelay = 1;
+        setsockopt(client, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
+        remote.clientSock = client;
+        remote.recvLen = 0;
+        remote.pending = REMOTE_PENDING_NONE;
+        /* logReadSeq persists across connections so one-shot clients can use "log". */
+    }
+
+    /* Read whatever is available. */
+    for (;;) {
+        if (remote.recvLen >= REMOTE_RECV_CAP - 1) {
+            remote_replyError("request line too long");
+            remote_dropClient();
+            return;
+        }
+        int n = (int)recv(remote.clientSock, remote.recvBuf + remote.recvLen,
+                          (int)(REMOTE_RECV_CAP - 1 - remote.recvLen), 0);
+        if (n > 0) {
+            remote.recvLen += (size_t)n;
+            continue;
+        }
+        if (n == 0 || !remote_wouldBlock()) {
+            remote_dropClient();
+            return;
+        }
+        break;
+    }
+
+    remote_servicePending();
+
+    /* Handle complete lines, but only one long-running command at a time. */
+    while (remote.pending == REMOTE_PENDING_NONE && remote.clientSock != REMOTE_INVALID_SOCKET) {
+        char *nl = memchr(remote.recvBuf, '\n', remote.recvLen);
+        if (!nl) {
+            break;
+        }
+        *nl = '\0';
+        size_t lineLen = (size_t)(nl - remote.recvBuf) + 1;
+        char line[REMOTE_RECV_CAP];
+        memcpy(line, remote.recvBuf, lineLen);
+        memmove(remote.recvBuf, remote.recvBuf + lineLen, remote.recvLen - lineLen);
+        remote.recvLen -= lineLen;
+        remote_handleLine(line);
+    }
+}
+
+void
+remote_shutdown(void)
+{
+    if (!remote.active) {
+        return;
+    }
+    remote_dropClient();
+    if (remote.listenSock != REMOTE_INVALID_SOCKET) {
+        remote_closeSocket(remote.listenSock);
+    }
+    remote.listenSock = REMOTE_INVALID_SOCKET;
+    remote.active = 0;
+    for (size_t i = 0; i < REMOTE_LOG_CAP; ++i) {
+        free(remote.log[i].text);
+        remote.log[i].text = NULL;
+    }
+    remote.logSeq = remote.logReadSeq = 0;
+}

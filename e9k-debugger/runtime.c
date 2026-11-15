@@ -28,6 +28,7 @@
 #include "debugger_signal.h"
 #include "settings.h"
 #include "debugger.h"
+#include "remote.h"
 
 static void
 runtime_executeNextFrame(void);
@@ -409,6 +410,7 @@ runtime_runLoop(void)
             runtime_drainDebugText();
         }
         profile_drainStream();
+        remote_poll();
         if (!(debugger.cliPerf && debugger.cliHeadless) && !(debugger.cliHeadless && debugger.smokeTestNoInput &&
               debugger.smokeTestMode == SMOKE_TEST_MODE_COMPARE)) {
             ui_updateSourceTitle();

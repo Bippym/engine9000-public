@@ -9,6 +9,7 @@
 #include "debug.h"
 #include "debugger.h"
 #include "linebuf.h"
+#include "remote.h"
 
 extern e9k_debugger_t debugger;
 
@@ -21,6 +22,7 @@ debug_printf(const char *fmt, ...)
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     linebuf_push(&debugger.console, buf);
+    remote_onDebugOutput(0, buf);
     if (debugger.opts.redirectStdout) {
         fputs(buf, stdout);
         fputc('\n', stdout);
@@ -37,6 +39,7 @@ debug_error(const char *fmt, ...)
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     linebuf_pushErr(&debugger.console, buf);
+    remote_onDebugOutput(1, buf);
     if (debugger.opts.redirectStderr) {
         fputs(buf, stderr);
         fputc('\n', stderr);
@@ -54,6 +57,7 @@ debug_trace(const char *fmt, ...)
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     linebuf_push(&debugger.console, buf);
+    remote_onDebugOutput(0, buf);
     if (debugger.opts.redirectStdout) {
         fputs(buf, stdout);
         fputc('\n', stdout);

@@ -1,0 +1,75 @@
+# Remote control
+
+Start the debugger with `--remote-port PORT` and it accepts commands over TCP on
+`127.0.0.1:PORT`. It binds to localhost only, so other machines cannot reach it.
+One client is served at a time; one-shot clients may connect, send and disconnect
+repeatedly.
+
+```
+e9k-debugger --megadrive --rom game.bin --remote-port 9000
+python tools/e9k-ctl.py status
+```
+
+## Protocol
+
+- A request is one line of text: `command arg arg...`. Arguments containing
+  spaces can be wrapped in double quotes.
+- Every request gets exactly one reply line: a JSON object with `"ok": true|false`.
+  Failures carry `"error"`.
+- Numbers accept decimal, `0x...` hex or `$...` hex.
+- Replies to `console`, `wait`, `frames` and `press` include `"output"` and
+  `"errors"`: the console lines printed while the command ran.
+- Many replies include the current state: `"paused"`, `"frame"` and `"pc"`.
+
+`wait`, `frames` and `press` need emulated time to pass. The server completes them
+on later main-loop iterations, so the UI stays responsive. Requests sent in the
+meantime are queued and handled afterwards.
+
+## Commands
+
+| Command | Description |
+|---|---|
+| `ping` | Check the connection. |
+| `help` | List commands. |
+| `status` | `core_loaded`, `paused`, `frame`, `pc`, `rom`, `core`, `width`, `height`. |
+| `console <line>` | Run any debugger console command (`break`, `step`, `next`, `finish`, `stepi`, `print`, `watch`, `protect`, `symbols`, ...). The rest of the line is passed verbatim. |
+| `pause` / `resume` | Pause or resume emulation (`continue` is an alias of `resume`). |
+| `wait [timeoutMs]` | Return once emulation is paused, for example after a breakpoint or a step. `reason` is `paused` or `timeout`. The default timeout is 10000 ms. |
+| `frames <n> [timeoutMs]` | Resume, run n frames, then pause. `reason` is `frames`, `break` (a breakpoint stopped it early) or `timeout`. Frames run at normal speed unless the debugger is in warp mode. |
+| `regs` | Registers for every processor (for example M68000 and Z80), as hex strings. |
+| `read <addr> <len>` | Read up to 65536 bytes. Returns `hex`. |
+| `write <addr> <hexbytes>` | Write bytes, for example `write 0xFF0000 0000002A`. |
+| `disasm <addr> [count]` | Disassemble up to 1024 instructions, each with `addr`, `len` and `text`. |
+| `screenshot <path.png>` | Save the last emulated frame (native resolution) as a PNG. |
+| `input <button> <0\|1> [port]` | Hold or release a RetroPad button. |
+| `press <button> [frames] [port]` | Hold a button for n frames (default 6), then release it. Resumes emulation if it is paused. |
+| `breakpoints` | List breakpoints. |
+| `unbreak <addr\|all>` | Remove one breakpoint or all of them. |
+| `savestate <path>` / `loadstate <path>` | Save or restore the core state to a file. The debugger's frame counter is not part of the state. |
+| `log` | Console output since the last `log` call, across connections. The buffer holds 4096 lines; `truncated` is true if lines were lost. |
+| `quit` | Exit the debugger. |
+
+Buttons use RetroPad names: `up down left right a b x y l r l2 r2 l3 r3 start select`,
+or a numeric id from 0 to 15. Which console button each one maps to depends on the core.
+
+## Client
+
+`tools/e9k-ctl.py` sends one command per invocation and prints the reply. It exits
+with 0 if the reply was ok, 1 on an error reply and 2 if it cannot connect.
+
+```
+python tools/e9k-ctl.py --wait-ready          # wait for the debugger to start listening
+python tools/e9k-ctl.py console break main
+python tools/e9k-ctl.py resume
+python tools/e9k-ctl.py wait 5000
+python tools/e9k-ctl.py regs
+printf 'pause\nread 0xFF0000 16\n' | python tools/e9k-ctl.py -    # batch mode
+```
+
+The port defaults to `$E9K_REMOTE_PORT`, or 9000 if that is unset.
+
+## Test ROM
+
+`tools/make-md-test-rom.py out.bin` writes a tiny Mega Drive ROM that needs no BIOS.
+It loops incrementing a 32-bit counter at `$FF0000`, which makes it useful for
+checking the remote interface without a real game.

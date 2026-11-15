@@ -975,6 +975,20 @@ cli_parseArgs(int argc, char **argv)
             debugger.cliWarp = 1;
             continue;
         }
+        if (strcmp(argv[i], "--remote-port") == 0) {
+            if (i + 1 >= argc) {
+                cli_setError("remote-port: missing value");
+                return;
+            }
+            char *end = NULL;
+            long port = strtol(argv[++i], &end, 10);
+            if (!end || *end != '\0' || port < 1 || port > 65535) {
+                cli_setError("remote-port: value must be in range 1..65535");
+                return;
+            }
+            debugger.cliRemotePort = (int)port;
+            continue;
+        }
         if (strcmp(argv[i], "--fullscreen") == 0 || strcmp(argv[i], "--start-fullscreen") == 0) {
             debugger.cliStartFullscreen = 1;
             continue;

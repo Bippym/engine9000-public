@@ -14,6 +14,7 @@
 #include "e9ui.h"
 #include "libretro_host.h"
 #include "debugger.h"
+#include "remote.h"
 #include "profile.h"
 #include "analyse.h"
 #include "linebuf.h"
@@ -696,6 +697,7 @@ debugger_cleanup(void)
   amiga_custom_log_shutdown();
   amiga_custom_shutdown();
   amiga_blit_info_shutdown();
+  remote_shutdown();
   libretro_host_shutdown();
   emu_geo_shutdown();
   addr2line_stop();
@@ -981,6 +983,9 @@ debugger_main(int argc, char **argv)
     } else {
       machine_setRunning(&debugger.machine, 1);
     }
+  }
+  if (debugger.cliRemotePort > 0) {
+    remote_init(debugger.cliRemotePort);
   }
   transition_runIntro();
   runtime_runLoop();

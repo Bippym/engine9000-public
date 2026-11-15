@@ -149,6 +149,7 @@ typedef struct e9k_debugger {
     int cliHeadless;
     int cliPerf;
     int cliWarp;
+    int cliRemotePort;
     int cliAudioVolume;
     int cliResetCfg;
     int cliCoreSystemOverride;
