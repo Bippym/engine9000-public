@@ -54,6 +54,14 @@ default via one-shot breakpoints on the vector table's handlers; frame decoded),
 `tools/make-md-test-rom.py --crash illegal|address|zerodiv` makes a ROM that faults (picodrive does not
 emulate address errors, so use the Amiga for those).
 
+Regression baselines: launch with `--make-smoke DIR`, drive the game, `smoke mark`, one more frame, quit;
+after a change, `e9k_remote.smoke_compare()` replays the inputs against the new build and reports the first
+differing frame (MCP `e9k_regression` record/finish/compare).
+
+Tests: run `python e9k-debugger/tests/remote_test.py` after changing remote.c, module.c or the tools (add
+`--kickstarts <dir>` for the Amiga source-level checks). CI (`.github/workflows/remote-control.yml`) builds
+on Ubuntu and runs it on every push.
+
 Symbols for relocated code (Amiga programs load anywhere): `console module load <name> <hunk-or-binary> [map]`
 finds the program in RAM by its bytes; then names work in `break`, `read`, `disasm`, and replies
 carry `pc_sym`. `module.c` / `console_cmd_module.c`; MCP `e9k_module`.

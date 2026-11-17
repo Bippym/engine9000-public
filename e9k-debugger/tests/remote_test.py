@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Automated test of e9k-debugger's remote-control interface.
+
+Needs only a built debugger and its Mega Drive core: it writes its own BIOS-free test ROMs
+(tools/make-md-test-rom.py), runs the debugger headless, and checks every command group:
+run control, memory, registers, disassembly, breakpoints, save states, screenshots, input,
+the log, symbol modules, the profiler, run-until exception catching and smoke baselines.
+
+With --kickstarts DIR (a folder with a Kickstart 2.0+ ROM, e.g. "Kickstart v2.05 ...A600...rom"),
+it also checks source-level debugging and an Amiga address error on tests/amiga/vasm.
+
+Usage:
+  python tests/remote_test.py [--port N] [--kickstarts DIR] [--kickstart-file NAME] [--keep]
+
+Exit status 0 when every check passed. Run from anywhere; the debugger is found via
+tools/e9k_remote.py (or $E9K_DEBUGGER_EXE).
+"""
+
+import argparse
+import os
+import shutil
+import sys
+import tempfile
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(REPO, "tools"))
+import e9k_remote  # noqa: E402
+
+import importlib.util  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("make_md_test_rom", os.path.join(REPO, "tools", "make-md-test-rom.py"))
+mdrom = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(mdrom)
+
+
+class Checker:
+    def __init__(self, port):
+        self.port = port
+        self.passed = 0
+        self.failed = []
+
+    def cmd(self, line, timeout=60.0):
+        return e9k_remote.command(line, port=self.port, timeout=timeout)
+
+    def check(self, name, cond, detail=""):
+        if cond:
+            self.passed += 1
+            print(f"ok   {name}")
+        else:
+            self.failed.append(name)
+            print(f"FAIL {name}" + (f": {detail}" if detail else ""))
+        return cond
+
+    def ok(self, name, line, timeout=60.0):
+        """Send a command, check it succeeded, return the reply (or {})."""
+        try:
+            r = self.cmd(line, timeout=timeout)
+        except Exception as exc:  # connection problems count as a failure of this check
+            self.check(name, False, str(exc))
+            return {}
+        self.check(name, r.get("ok") is True, r.get("error", ""))
+        return r
+
+
+def write_rom(path, crash=None):
+    with open(path, "wb") as f:
+        f.write(mdrom.build(crash))
+
+
+def test_megadrive(c, work):
+    rom = os.path.join(work, "counter.bin")
+    write_rom(rom)
+    e9k_remote.launch(["--megadrive", "--rom", rom], port=c.port, headless=True)
+    try:
+        r = c.ok("ping", "ping")
+        r = c.ok("status", "status")
+        c.check("status: core loaded", r.get("core_loaded") is True)
+        c.check("status: 320x224 frame", r.get("width") == 320 and r.get("height") == 224, str(r))
+
+        r = c.ok("frames 20", "frames 20")
+        c.check("frames: stopped after the frames", r.get("reason") == "frames" and r.get("paused") is True, str(r))
+        a = c.ok("read counter", "read 0xFF0000 4").get("hex")
+        c.ok("frames 5", "frames 5")
+        b = c.ok("read counter again", "read 0xFF0000 4").get("hex")
+        c.check("counter advances while running", a and b and int(b, 16) > int(a, 16), f"{a} -> {b}")
+
+        c.ok("write", "write 0xFF0000 00000000")
+        c.check("write then read back", c.ok("read back", "read 0xFF0000 4").get("hex") == "00000000")
+
+        regs = c.ok("regs", "regs")
+        names = [p.get("name") for p in regs.get("processors", [])]
+        c.check("regs: 68000 and Z80", "M68000" in names and "Z80" in names, str(names))
+
+        lines = c.ok("disasm", "disasm 0x200 3").get("lines", [])
+        c.check("disasm: lea / addq / bra", len(lines) == 3 and "addq" in lines[1]["text"] and "bra" in lines[2]["text"],
+                str(lines))
+
+        c.ok("break via console", "console break 0x206")
+        c.ok("resume", "resume")
+        r = c.ok("wait for breakpoint", "wait 5000")
+        c.check("stopped at the breakpoint", r.get("pc") == "0x000206" and r.get("stop") == "breakpoint", str(r))
+        c.check("breakpoints lists it", any(b.get("addr") == "0x000206" for b in c.ok("breakpoints", "breakpoints")
+                                            .get("breakpoints", [])))
+        c.check("unbreak all", c.ok("unbreak", "unbreak all").get("removed") == 1)
+
+        state = os.path.join(work, "s.state")
+        c.ok("write zero", "write 0xFF0000 00000000")
+        c.ok("savestate", f'savestate "{state}"')
+        c.ok("run on", "frames 10")
+        c.ok("loadstate", f'loadstate "{state}"')
+        c.check("loadstate restores RAM", c.ok("read after load", "read 0xFF0000 4").get("hex") == "00000000")
+
+        shot = os.path.join(work, "shot.png")
+        r = c.ok("screenshot", f'screenshot "{shot}"')
+        c.check("screenshot file written", os.path.isfile(shot) and os.path.getsize(shot) > 0)
+
+        c.ok("press", "press start 2")
+        c.ok("key", "key space 2")
+        c.ok("mouse move", "mouse move 1 1")
+        c.check("log has the listening line",
+                any("listening" in l for l in c.ok("log", "log").get("output", [])))
+
+        spaced = os.path.join(work, "folder with spaces")   # quoted paths must survive the protocol
+        os.makedirs(spaced, exist_ok=True)
+        rom_copy = os.path.join(spaced, "counter.bin")
+        shutil.copyfile(rom, rom_copy)
+        mapfile = os.path.join(spaced, "counter.map")
+        with open(mapfile, "w") as f:
+            f.write("$000200 Start\n$000206 Loop\n")
+        r = c.ok("module load", f'module load counter "{rom_copy}" "{mapfile}"')
+        c.check("module located", any("located" in l for l in r.get("output", [])), str(r.get("output")))
+        c.check("where names an address", c.ok("where", "where 0x207").get("sym") == "Loop+$1")
+        c.check("read by symbol", c.ok("read by symbol", "read Loop 2").get("hex") == "5290")
+
+        c.ok("profile start", "profile start")
+        c.ok("profile frames", "frames 10")
+        c.ok("profile stop", "profile stop")
+        rep = c.ok("profile report", "profile report 5")
+        top = [e.get("name") for e in rep.get("entries", [])]
+        c.check("profile names the loop", rep.get("total_samples", 0) > 0 and ("Loop" in top or "Start" in top), str(top))
+
+        c.check("source without debug info is a clear error", c.cmd("source").get("ok") is False)
+    finally:
+        e9k_remote.stop(c.port)
+
+
+def test_run_until(c, work):
+    for kind, vector, fault in (("illegal", 4, "0x000210"), ("zerodiv", 5, "0x000214")):
+        rom = os.path.join(work, f"crash_{kind}.bin")
+        write_rom(rom, kind)
+        e9k_remote.launch(["--megadrive", "--rom", rom], port=c.port, headless=True)
+        try:
+            r = c.ok(f"run until crash ({kind})", "run timeout=20000", timeout=60)
+            c.check(f"{kind}: exception caught", r.get("stop") == "exception" and r.get("vector") == vector, str(r))
+            c.check(f"{kind}: fault pc", r.get("fault_pc") == fault, str(r.get("fault_pc")))
+        finally:
+            e9k_remote.stop(c.port)
+    rom = os.path.join(work, "crash_at.bin")
+    write_rom(rom, "illegal")
+    e9k_remote.launch(["--megadrive", "--rom", rom], port=c.port, headless=True)
+    try:
+        r = c.ok("run at=", "run at=0x210 timeout=20000", timeout=60)
+        c.check("run at= stops there", r.get("stop") == "location" and r.get("pc") == "0x000210", str(r))
+        r = c.ok("run frames=", "run frames=3 nocatch")
+        c.check("run frames= stops after them", r.get("reason") == "frames" and r.get("frames_run") == 3, str(r))
+    finally:
+        e9k_remote.stop(c.port)
+
+
+def test_smoke(c, work):
+    rom = os.path.join(work, "smoke.bin")
+    write_rom(rom)
+    base = os.path.join(work, "baseline")
+    e9k_remote.launch(["--megadrive", "--rom", rom, "--make-smoke", base], port=c.port, headless=True)
+    try:
+        c.check("smoke: recording", c.ok("smoke status", "smoke").get("mode") == "record")
+        c.ok("smoke: frames", "frames 30")
+        c.ok("smoke: press", "press start 3")
+        c.ok("smoke: mark", "smoke mark")
+        c.ok("smoke: last frame", "frames 1")
+    finally:
+        e9k_remote.stop(c.port)
+    r = e9k_remote.smoke_compare(["--megadrive", "--rom", rom], base, timeout=180)
+    c.check("smoke: same build passes", r["passed"], str(r.get("messages")))
+
+
+def test_amiga_source(c, work, kickstarts, kickstart_file):
+    vasm = os.path.join(REPO, "e9k-debugger", "tests", "amiga", "vasm")
+    uae = os.path.join(work, "vasm.uae")
+    with open(uae, "w") as f:
+        f.write("\n".join(["nr_floppies=1", "floppy0=" + os.path.join(vasm, "vasm.adf"), "puae_floppy_speed=0",
+                           "puae_kickstart=" + kickstart_file, "puae_model=A600", "puae_model_fd=A600", ""]))
+    prefix = os.path.join(".", "system", "v-hunk-")
+    e9k_remote.launch(["--amiga", "--uae", uae, "--hunk", os.path.join(vasm, "vasm"), "--source-dir", vasm,
+                       "--toolchain-prefix", prefix], port=c.port, system_dir=kickstarts, headless=True)
+    try:
+        c.ok("amiga: resume", "resume")
+        r = c.ok("amiga: wait for load9000's break", "wait 30000", timeout=60)
+        c.check("amiga: stopped at main with source", r.get("src_func") in ("main", "_main") and r.get("src_line") == 9,
+                str({k: r.get(k) for k in ("pc", "src_func", "src_line")}))
+        r = c.ok("amiga: next", "next")
+        c.check("amiga: next moves to line 13", r.get("src_line") == 13, str(r.get("src_line")))
+        r = c.ok("amiga: source", "source context=1")
+        c.check("amiga: source lists lines", len(r.get("lines", [])) == 3)
+        c.ok("amiga: step", "step")
+        c.ok("amiga: step", "step")
+        r = c.ok("amiga: step into u32ToHex", "step")
+        c.check("amiga: in u32ToHex", r.get("src_func") == "u32ToHex", str(r.get("src_func")))
+        frames = c.ok("amiga: stack", "stack").get("frames", [])
+        c.check("amiga: stack has the caller", len(frames) >= 2 and frames[1].get("line") == 16, str(frames[:2]))
+        r = c.ok("amiga: finish", "finish")
+        c.check("amiga: back in mainLoop", r.get("src_func") == "mainLoop", str(r.get("src_func")))
+        r = c.ok("amiga: run until text", "run text=0000000 timeout=20000", timeout=60)
+        c.check("amiga: text stop", r.get("reason") == "text", str(r.get("reason")))
+        main_loop = c.ok("amiga: find mainLoop", "source vasm.s:13")  # resolvable file:line
+        c.check("amiga: file:line source", main_loop.get("line") == 13)
+        pc = c.ok("amiga: break line 13", "console break vasm.s:13")
+        c.ok("amiga: resume to line 13", "resume")
+        r = c.ok("amiga: wait line 13", "wait 10000")
+        addr = r.get("pc")
+        c.ok("amiga: clear breakpoints", "unbreak all")
+        # Step off line 13 before patching it: the 68000 has already prefetched the words at the PC.
+        c.ok("amiga: step off line 13", "next")
+        c.ok("amiga: patch an address error", f"write {addr} 33C000000001")
+        r = c.ok("amiga: run until address error", "run timeout=20000", timeout=60)
+        c.check("amiga: address error caught", r.get("exception") == "address error" and r.get("access_addr") == "0x000001",
+                str({k: r.get(k) for k in ("stop", "exception", "access_addr")}))
+    finally:
+        e9k_remote.stop(c.port)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--port", type=int, default=9123)
+    ap.add_argument("--kickstarts", help="folder with Kickstart ROMs: enables the Amiga source-level checks")
+    ap.add_argument("--kickstart-file", default="Kickstart v2.05 r37.299 (1991-11)(Commodore)(A600)[!].rom",
+                    help="Kickstart 2.0+ file name in that folder")
+    ap.add_argument("--keep", action="store_true", help="keep the work folder")
+    opts = ap.parse_args()
+
+    work = tempfile.mkdtemp(prefix="e9k-remote-test-")
+    c = Checker(opts.port)
+    groups = [("Mega Drive commands", lambda: test_megadrive(c, work)),
+              ("run until", lambda: test_run_until(c, work)),
+              ("smoke baseline", lambda: test_smoke(c, work))]
+    if opts.kickstarts:
+        groups.append(("Amiga source level", lambda: test_amiga_source(c, work, opts.kickstarts, opts.kickstart_file)))
+    else:
+        print("(Amiga source-level checks skipped: pass --kickstarts DIR)")
+    for name, fn in groups:
+        print(f"== {name}")
+        try:
+            fn()
+        except Exception:
+            c.check(f"{name}: no unexpected error", False, traceback.format_exc())
+            e9k_remote.stop(c.port)
+    print(f"\n{c.passed} passed, {len(c.failed)} failed")
+    for name in c.failed:
+        print(f"  failed: {name}")
+    if opts.keep:
+        print(f"work folder: {work}")
+    else:
+        shutil.rmtree(work, ignore_errors=True)
+    return 0 if not c.failed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -215,51 +215,11 @@ def launch(args, port=DEFAULT_PORT, isolate_config=True, isolate_disks=True,
           live_hard_drives); HDFs too, unless copy_hdfs is set.
     system_dir: BIOS/Kickstart folder (else $E9K_SYSTEM_DIR, else the debugger's ./system).
     """
-    args = list(args)
     if is_listening(port):
         raise RemoteError(f"a debugger is already listening on port {port}; stop it first or pick another port")
-
-    exe = _debugger_exe()
-    if not os.path.isfile(exe):
-        raise RemoteError(f"debugger not built: {exe} is missing (see CLAUDE.md, Build)")
-
-    session = _session_dir(port)
-    shutil.rmtree(session, ignore_errors=True)
-    os.makedirs(session, exist_ok=True)
-
-    copied, live = [], []
-    uae = _arg_value(args, "--uae")
-    if uae:
-        if not os.path.isfile(uae):
-            raise RemoteError(f"uae config not found: {uae}")
-        if isolate_disks:
-            new_uae, copied, live = _isolate_uae(uae, session, copy_hdfs=copy_hdfs)
-            args = _set_arg(args, "--uae", new_uae)
-        else:
-            _, _, live = _isolate_uae(uae, session)  # only to list the drives
-
-    system_dir = system_dir or os.environ.get("E9K_SYSTEM_DIR")
-    if system_dir and _arg_value(args, "--system-dir") is None:
-        args = _set_arg(args, "--system-dir", system_dir)
-    if _arg_value(args, "--save-dir") is None:
-        saves = os.path.join(session, "saves")
-        os.makedirs(saves, exist_ok=True)
-        args = _set_arg(args, "--save-dir", saves)
-    if headless and "--headless" not in args:
-        args.append("--headless")
-    if _arg_value(args, "--volume") is None:
-        args = _set_arg(args, "--volume", "0")
+    exe, args, env, session, copied, live = _prepare(args, _session_dir(port), isolate_config, isolate_disks,
+                                                     system_dir, headless, copy_hdfs)
     args = _set_arg(args, "--remote-port", str(port))
-
-    env = dict(os.environ)
-    msys_bin = os.environ.get("E9K_MSYS_BIN", r"C:\msys64\mingw64\bin")
-    if os.name == "nt" and os.path.isdir(msys_bin):
-        env["PATH"] = msys_bin + os.pathsep + env.get("PATH", "")
-    if isolate_config:
-        appdata = os.path.join(session, "appdata")
-        os.makedirs(appdata, exist_ok=True)
-        env["APPDATA"] = appdata
-        env["HOME"] = appdata
 
     log_path = os.path.join(session, "run.log")
     log = open(log_path, "wb")
@@ -295,6 +255,108 @@ def launch(args, port=DEFAULT_PORT, isolate_config=True, isolate_disks=True,
         info["warning"] = "the debugger is running but no core/game loaded: check the log"
         info["log_tail"] = read_log_tail(log_path)
     return info
+
+
+def _prepare(args, session, isolate_config, isolate_disks, system_dir, headless, copy_hdfs):
+    """Shared setup for a debugger run: session folder, disk copies, settings isolation, PATH.
+
+    Returns (exe, args, env, session, copied_disks, live_hard_drives).
+    """
+    args = list(args)
+    exe = _debugger_exe()
+    if not os.path.isfile(exe):
+        raise RemoteError(f"debugger not built: {exe} is missing (see CLAUDE.md, Build)")
+    shutil.rmtree(session, ignore_errors=True)
+    os.makedirs(session, exist_ok=True)
+
+    copied, live = [], []
+    uae = _arg_value(args, "--uae")
+    if uae:
+        if not os.path.isfile(uae):
+            raise RemoteError(f"uae config not found: {uae}")
+        if isolate_disks:
+            new_uae, copied, live = _isolate_uae(uae, session, copy_hdfs=copy_hdfs)
+            args = _set_arg(args, "--uae", new_uae)
+        else:
+            _, _, live = _isolate_uae(uae, session)  # only to list the drives
+
+    system_dir = system_dir or os.environ.get("E9K_SYSTEM_DIR")
+    if system_dir and _arg_value(args, "--system-dir") is None:
+        args = _set_arg(args, "--system-dir", system_dir)
+    if _arg_value(args, "--save-dir") is None:
+        saves = os.path.join(session, "saves")
+        os.makedirs(saves, exist_ok=True)
+        args = _set_arg(args, "--save-dir", saves)
+    if headless and "--headless" not in args:
+        args.append("--headless")
+    if _arg_value(args, "--volume") is None:
+        args = _set_arg(args, "--volume", "0")
+    extra = os.environ.get("E9K_EXTRA_ARGS", "").split()   # e.g. "--no-opengl" on a GPU-less CI machine
+    args += [a for a in extra if a not in args]
+    smoke_dir = _arg_value(args, "--make-smoke")
+    if smoke_dir:
+        os.makedirs(smoke_dir, exist_ok=True)   # e9k creates only the last folder level itself
+
+    env = dict(os.environ)
+    msys_bin = os.environ.get("E9K_MSYS_BIN", r"C:\msys64\mingw64\bin")
+    if os.name == "nt" and os.path.isdir(msys_bin):
+        env["PATH"] = msys_bin + os.pathsep + env.get("PATH", "")
+    if isolate_config:
+        appdata = os.path.join(session, "appdata")
+        os.makedirs(appdata, exist_ok=True)
+        env["APPDATA"] = appdata
+        env["HOME"] = appdata
+    return exe, args, env, session, copied, live
+
+
+def smoke_compare(args, folder, isolate_config=True, isolate_disks=True, system_dir=None,
+                  timeout=600.0, copy_hdfs=False, threshold=None, no_audio=False):
+    """Replay a smoke baseline (recorded with --make-smoke) against the current build.
+
+    Runs e9k-debugger headless with --smoke-test FOLDER until the recorded inputs are used up
+    (about 10x speed), then reports whether every frame (and the audio) matched.
+    Returns a dict: passed, exit_code, mismatches [{frame, reference, current}], messages, log.
+    """
+    import re
+    folder = os.path.abspath(folder)
+    if not os.path.isdir(folder):
+        raise RemoteError(f"no baseline folder {folder}")
+    session = os.path.join(SESSIONS_DIR, "compare")
+    exe, args, env, session, copied, live = _prepare(args, session, isolate_config, isolate_disks,
+                                                     system_dir, True, copy_hdfs)
+    args = [a for a in args if a != "--remote-port"]
+    args += ["--smoke-test", folder]
+    if threshold is not None:
+        args += ["--smoke-threshold", str(int(threshold))]
+    if no_audio:
+        args += ["--smoke-no-audio"]   # an audio difference otherwise ends the compare before the screens
+    log_path = os.path.join(session, "run.log")
+    with open(log_path, "wb") as log:
+        try:
+            proc = subprocess.run([exe] + args, cwd=os.path.dirname(exe), env=env, stdin=subprocess.DEVNULL,
+                                  stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
+            code = proc.returncode
+        except subprocess.TimeoutExpired:
+            code = None
+    with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    mismatches = []
+    for m in re.finditer(r"Smoke test mismatch at frame #(\d+)", text):
+        frame = int(m.group(1))
+        mismatches.append({"frame": frame,
+                           "reference": os.path.join(folder, f"{frame}.png"),
+                           "current": os.path.join(folder, f"diff-{frame}.png")})
+    keep = ("smoke", "SMOKE", "mismatch", "playback")
+    messages = [l for l in text.splitlines() if any(k in l for k in keep)]
+    passed = code == 0 and "SMOKE TEST PASSED" in text and not mismatches
+    audio = re.search(r"audio mismatch at byte (\d+)", text)
+    result = {"passed": passed, "exit_code": code, "mismatches": mismatches, "messages": messages[-20:],
+              "log": log_path, "baseline": folder, "live_hard_drives": live, "audio_checked": not no_audio}
+    if audio:
+        result["audio_mismatch_byte"] = int(audio.group(1))
+    if code is None:
+        result["error"] = f"timed out after {timeout:.0f}s"
+    return result
 
 
 def read_log_tail(path, lines=30):

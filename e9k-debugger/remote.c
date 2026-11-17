@@ -39,6 +39,13 @@ typedef int remote_socket_t;
 #define remote_closeSocket close
 #endif
 
+/* Linux: a send to a client that went away must not kill the debugger with SIGPIPE. */
+#if defined(MSG_NOSIGNAL)
+#define REMOTE_SEND_FLAGS MSG_NOSIGNAL
+#else
+#define REMOTE_SEND_FLAGS 0
+#endif
+
 #include <SDL.h>
 #include <SDL_image.h>
 
@@ -53,6 +60,11 @@ typedef int remote_socket_t;
 #include "module.h"
 #include "target.h"
 #include "analyse.h"
+#include "smoke_test.h"
+
+/* console_cmd_module.c */
+int
+console_cmd_module_command(int argc, char **argv);
 #include "addr2line.h"
 #include "print_eval.h"
 #include "strutil.h"
@@ -340,7 +352,7 @@ remote_sendAll(const char *data, size_t len)
     size_t sent = 0;
     uint32_t start = SDL_GetTicks();
     while (sent < len) {
-        int n = (int)send(remote.clientSock, data + sent, (int)(len - sent), 0);
+        int n = (int)send(remote.clientSock, data + sent, (int)(len - sent), REMOTE_SEND_FLAGS);
         if (n > 0) {
             sent += (size_t)n;
             continue;
@@ -690,6 +702,8 @@ remote_cmdHelp(void)
         "savestate <path> | loadstate <path> - save/load the emulator state to a file",
         "breakpoints                  - list breakpoints (add them with: console break <addr|symbol|file:line>)",
         "unbreak <addr|all>           - remove one breakpoint or all of them",
+        "smoke [status|mark]          - smoke-test (regression baseline) mode; mark ends a --make-smoke recording at this frame",
+        "module load|map|locate|base|sym|where|addr|list|unload ... - symbol modules (as the console command; quoted paths allowed)",
         "modules                      - loaded symbol modules and where they are (load with: console module load ...)",
         "syms [filter] [limit]        - symbols of located modules with their current addresses",
         "where <addr|symbol>          - which module symbol an address is in",
@@ -905,6 +919,41 @@ remote_cmdDisasm(int argc, char **argv)
         addr += (uint32_t)len;
     }
     remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+/* smoke [status|mark]: e9k's smoke tester (regression baselines).
+ * A baseline is recorded by starting the debugger with --make-smoke DIR and driving the game;
+ * "smoke mark" writes an end marker at the current frame so a later --smoke-test DIR replay
+ * compares every recorded frame, not only up to the last input event. */
+static void
+remote_cmdSmoke(int argc, char **argv)
+{
+    static const char *modes[] = { "none", "record", "compare", "remake" };
+    int mode = debugger.smokeTestMode;
+    const char *modeName = (mode >= 0 && mode <= 3) ? modes[mode] : "unknown";
+    if (argc >= 2 && strcmp(argv[1], "mark") == 0) {
+        if (mode != SMOKE_TEST_MODE_RECORD) {
+            remote_replyError("not recording a baseline (start the debugger with --make-smoke DIR)");
+            return;
+        }
+        libretro_host_clearJoypadState();   /* recorded as an input event at the next frame */
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"marked_frame\":%llu,\"note\":\"run one more frame, then quit\"",
+                          (unsigned long long)(debugger.frameCounter + 1));
+        remote_sendReply(&s);
+        return;
+    }
+    if (argc >= 2 && strcmp(argv[1], "status") != 0) {
+        remote_replyError("usage: smoke [status|mark]");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"mode\":");
+    remote_strAppendJsonString(&s, modeName);
+    remote_strAppend(&s, ",\"folder\":");
+    remote_strAppendJsonString(&s, debugger.smokeTestPath);
+    remote_strAppendf(&s, ",\"frame\":%llu", (unsigned long long)debugger.frameCounter);
     remote_sendReply(&s);
 }
 
@@ -2740,6 +2789,16 @@ remote_handleLine(char *line)
         remote_cmdCopper(argc, argv);
     } else if (strcmp(cmd, "customlog") == 0) {
         remote_cmdCustomLog(argc, argv);
+    } else if (strcmp(cmd, "module") == 0) {
+        /* Handled here rather than through "console" so quoted paths with spaces work. */
+        uint64_t start = remote.logSeq;
+        int ok = console_cmd_module_command(argc, argv);
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":%s", ok ? "true" : "false");
+        remote_appendOutput(&s, start);
+        remote_sendReply(&s);
+    } else if (strcmp(cmd, "smoke") == 0) {
+        remote_cmdSmoke(argc, argv);
     } else if (strcmp(cmd, "modules") == 0) {
         remote_cmdModules();
     } else if (strcmp(cmd, "syms") == 0) {
@@ -2890,6 +2949,10 @@ remote_poll(void)
         remote_setNonBlocking(client);
         int nodelay = 1;
         setsockopt(client, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
+#if defined(SO_NOSIGPIPE)
+        int noSigpipe = 1;   /* macOS/BSD: a client that went away must not raise SIGPIPE */
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&noSigpipe, sizeof(noSigpipe));
+#endif
         remote.clientSock = client;
         remote.recvLen = 0;
         remote.pending = REMOTE_PENDING_NONE;

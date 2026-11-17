@@ -130,6 +130,25 @@ TOOLS = [
            "filter": {"type": "string", "description": "For syms: substring to match (default all)."},
            "limit": {"type": "integer", "description": "For syms: maximum results (default 200)."}},
           ["action"]),
+    _tool("e9k_regression",
+          "Prove a code change didn't change anything else, with e9k's smoke tester. action=record "
+          "launches the game recording a baseline into `baseline` (every frame as PNG, the inputs and the "
+          "audio); drive it with e9k_run/e9k_input, then action=finish. After changing and rebuilding the "
+          "game, action=compare replays the recorded inputs against the new build (about 10x speed, "
+          "headless) and reports PASSED, or the first frame that differs with both images (baseline, then "
+          "this build), or an audio difference. Takes the same game arguments as e9k_launch.",
+          {"action": {"type": "string", "enum": ["record", "finish", "compare"]},
+           "baseline": {"type": "string", "description": "Folder for the baseline (created by record)."},
+           "system": {"type": "string", "enum": ["amiga", "neogeo", "megadrive"]},
+           "uae": {"type": "string"}, "rom": {"type": "string"}, "hunk": {"type": "string"},
+           "elf": {"type": "string"}, "source_dir": {"type": "string"}, "toolchain_prefix": {"type": "string"},
+           "system_dir": {"type": "string", "description": "BIOS/Kickstart folder (default $E9K_SYSTEM_DIR)."},
+           "extra_args": {"type": "array", "items": {"type": "string"}},
+           "headless": {"type": "boolean", "description": "For record: no window (default false)."},
+           "no_audio": {"type": "boolean", "description": "For compare: check frames only."},
+           "timeout_s": {"type": "number", "description": "For compare: give up after this long (default 600)."},
+           "copy_hdfs": {"type": "boolean"}},
+          ["action"]),
     _tool("e9k_run_until",
           "Resume the program and stop when something happens, saying what: a CPU exception (bus/address "
           "error, illegal instruction, divide by zero, CHK, TRAPV, privilege violation, line-A/F, format "
@@ -260,15 +279,21 @@ def _parse_addr(text):
     return int(text, 0)
 
 
-def t_launch(a, port):
-    system = a["system"]
-    args = ["--" + system]
+def _game_args(a):
+    """Debugger arguments for the game described by launch-style tool arguments."""
+    if not a.get("system"):
+        raise ToolError("system is required (amiga, neogeo or megadrive)")
+    args = ["--" + a["system"]]
     for key, flag in (("uae", "--uae"), ("rom", "--rom"), ("hunk", "--hunk"),
                       ("elf", "--elf"), ("source_dir", "--source-dir"),
                       ("toolchain_prefix", "--toolchain-prefix")):
         if a.get(key):
             args += [flag, a[key]]
-    args += list(a.get("extra_args") or [])
+    return args + list(a.get("extra_args") or [])
+
+
+def t_launch(a, port):
+    args = _game_args(a)
     info = e9k_remote.launch(args, port=port,
                              isolate_config=not a.get("shared_config", False),
                              isolate_disks=not a.get("original_disks", False),
@@ -397,6 +422,13 @@ def _console_text(reply):
     return "\n".join(lines) if lines else json.dumps(reply)
 
 
+def _module_cmd(line, port):
+    reply = e9k_remote.command(line, port=port)
+    if not reply.get("ok"):
+        raise ToolError(_console_text(reply))
+    return reply
+
+
 def t_module(a, port):
     action = a["action"]
     name = a.get("name")
@@ -405,24 +437,24 @@ def t_module(a, port):
     if action == "load":
         if not a.get("file"):
             raise ToolError("load needs file")
-        line = f"console module load {name} {_q(os.path.abspath(a['file']))}"
+        line = f"module load {name} {_q(os.path.abspath(a['file']))}"
         if a.get("map"):
             line += f" {_q(os.path.abspath(a['map']))}"
-        reply = _cmd(line, port)
+        reply = _module_cmd(line, port)
         return _text(_console_text(reply))
     if action == "locate":
-        line = f"console module locate {name}"
+        line = f"module locate {name}"
         if a.get("start") and a.get("end"):
             line += f" {a['start']} {a['end']}"
-        reply = _cmd(line, port)
+        reply = _module_cmd(line, port)
         return _text(_console_text(reply))
     if action == "base":
         if not a.get("addr"):
             raise ToolError("base needs addr")
-        reply = _cmd(f"console module base {name} {a['addr']} {int(a.get('hunk') or 0)}", port)
+        reply = _module_cmd(f"module base {name} {a['addr']} {int(a.get('hunk') or 0)}", port)
         return _text(_console_text(reply))
     if action == "unload":
-        reply = _cmd(f"console module unload {name}", port)
+        reply = _module_cmd(f"module unload {name}", port)
         return _text(_console_text(reply))
     if action == "syms":
         filt = a.get("filter") or "*"
@@ -451,6 +483,70 @@ def _where_text(r):
     elif r.get("pc_sym"):
         parts.append(r["pc_sym"])
     return "  ".join(parts)
+
+
+def _image(path):
+    with open(path, "rb") as f:
+        return {"type": "image", "data": base64.b64encode(f.read()).decode("ascii"), "mimeType": "image/png"}
+
+
+def t_regression(a, port):
+    action = a["action"]
+    baseline = a.get("baseline")
+    if action in ("record", "compare") and not baseline:
+        raise ToolError("baseline (a folder path) is required")
+    if action == "record":
+        args = _game_args(a) + ["--make-smoke", os.path.abspath(baseline)]
+        info = e9k_remote.launch(args, port=port, system_dir=a.get("system_dir"),
+                                 headless=bool(a.get("headless", False)),
+                                 copy_hdfs=bool(a.get("copy_hdfs", False)))
+        msg = (f"recording a baseline into {os.path.abspath(baseline)} (every frame, inputs and audio).\n"
+               "Drive the game now with e9k_run / e9k_input; everything from the boot onwards is recorded. "
+               "Then call e9k_regression action=finish.")
+        if info.get("hard_drive_note"):
+            msg += "\nnote: " + info["hard_drive_note"]
+        return _text(msg)
+    if action == "finish":
+        status = _cmd("smoke", port)
+        if status.get("mode") != "record":
+            raise ToolError("the running debugger is not recording a baseline (use action=record)")
+        folder = status.get("folder", "")
+        mark = _cmd("smoke mark", port)
+        _cmd("frames 1", port)
+        e9k_remote.stop(port)
+        frames = len([n for n in os.listdir(folder) if n[:-4].isdigit() and n.endswith(".png")]) if os.path.isdir(folder) else 0
+        return _text(f"baseline saved: {folder}\n{frames} frames up to frame {mark.get('marked_frame')}, with inputs and audio. "
+                     "Compare a later build with e9k_regression action=compare.")
+    if action == "compare":
+        args = _game_args(a)
+        kw = dict(system_dir=a.get("system_dir"), timeout=float(a.get("timeout_s") or 600),
+                  copy_hdfs=bool(a.get("copy_hdfs", False)))
+        r = e9k_remote.smoke_compare(args, baseline, no_audio=bool(a.get("no_audio", False)), **kw)
+        notes = []
+        if not r["passed"] and not r["mismatches"] and r.get("audio_mismatch_byte") is not None and not a.get("no_audio"):
+            notes.append(f"the audio differs from byte {r['audio_mismatch_byte']}, which ends e9k's compare before the "
+                         "screens; comparing again without audio to find the first differing frame")
+            r2 = e9k_remote.smoke_compare(args, baseline, no_audio=True, **kw)
+            r2["audio_mismatch_byte"] = r["audio_mismatch_byte"]
+            r = r2
+        if r.get("error"):
+            raise ToolError(r["error"] + "\n" + "\n".join(r["messages"]))
+        if r["passed"] and r.get("audio_mismatch_byte") is None:
+            text = f"PASSED: every frame{' and the audio' if r['audio_checked'] else ''} matches the baseline {baseline}."
+            return _text("\n".join(notes + [text]))
+        out = notes + [f"FAILED against the baseline {baseline}."]
+        if r.get("audio_mismatch_byte") is not None:
+            out.append(f"audio differs from byte {r['audio_mismatch_byte']}.")
+        content = []
+        if r["mismatches"]:
+            m = r["mismatches"][0]
+            out.append(f"first differing frame: {m['frame']} (images: the baseline's, then this build's)")
+            content = [_image(p) for p in (m["reference"], m["current"]) if os.path.isfile(p)]
+        elif r.get("audio_mismatch_byte") is not None:
+            out.append("the screens match; only the audio differs.")
+        out += [l for l in r["messages"][-4:]]
+        return [{"type": "text", "text": "\n".join(out)}] + content
+    raise ToolError(f"unknown action {action}")
 
 
 def t_run_until(a, port):
@@ -706,7 +802,7 @@ HANDLERS = {
     "e9k_screenshot": t_screenshot, "e9k_run": t_run, "e9k_input": t_input,
     "e9k_read": t_read, "e9k_write": t_write, "e9k_regs": t_regs, "e9k_disasm": t_disasm,
     "e9k_breakpoint": t_breakpoint, "e9k_module": t_module, "e9k_profile": t_profile,
-    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_run_until": t_run_until, "e9k_state": t_state, "e9k_console": t_console,
+    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_run_until": t_run_until, "e9k_regression": t_regression, "e9k_state": t_state, "e9k_console": t_console,
     "e9k_log": t_log, "e9k_command": t_command,
 }
 
@@ -743,6 +839,7 @@ def handle(msg):
                          "instructions": "Drive e9k-debugger: e9k_launch a game (with hunk/elf, source_dir and "
                                          "toolchain_prefix for source-level debugging), e9k_run frames, e9k_screenshot "
                                          "to look, e9k_input to play, e9k_run_until to run until a crash or condition, "
+                                         "e9k_regression to check a change against a recorded baseline, "
                                          "e9k_source/e9k_step/e9k_breakpoint to debug at "
                                          "source level, e9k_read/e9k_regs/e9k_disasm for raw state, e9k_profile/"
                                          "e9k_chipset for performance and hardware, e9k_stop when done."})

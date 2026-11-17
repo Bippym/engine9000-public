@@ -604,6 +604,20 @@ module_defaultRanges(module_range_t *out, int cap)
         for (size_t i = 0; i < sizeof(amiga) / sizeof(amiga[0]) && n < cap; ++i) {
             out[n++] = amiga[i];
         }
+    } else if (target && target->coreIndex == TARGET_MEGADRIVE) {
+        /* Cartridge ROM and work RAM; the Z80, I/O and VDP ranges in between are skipped. */
+        static const module_range_t mega[] = { { 0x000000, 0x400000 }, { 0xFF0000, 0x1000000 } };
+        for (size_t i = 0; i < sizeof(mega) / sizeof(mega[0]) && n < cap; ++i) {
+            out[n++] = mega[i];
+        }
+    } else if (target && target->coreIndex == TARGET_NEOGEO) {
+        /* P ROM, work RAM and the banked P ROM window; I/O, video and BIOS ranges are skipped. */
+        static const module_range_t geo[] = {
+            { 0x000000, 0x100000 }, { 0x100000, 0x110000 }, { 0x200000, 0x300000 }
+        };
+        for (size_t i = 0; i < sizeof(geo) / sizeof(geo[0]) && n < cap; ++i) {
+            out[n++] = geo[i];
+        }
     } else {
         out[n++] = (module_range_t){ 0x000000, 0x1000000 };
     }

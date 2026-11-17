@@ -49,7 +49,9 @@ meantime are queued and handled afterwards.
 | `key <name> [frames\|down\|up]` | Press a key for n frames (default 3), or hold or release it. Names: `a`-`z`, `0`-`9`, `f1`-`f12`, `space`, `return`, `escape`, `tab`, `backspace`, `del`, `help`, `up`, `down`, `left`, `right`, `kp0`-`kp9`, `kpenter`, `lshift`, `rshift`, `ctrl`, `lalt`, `ralt`, `lamiga`, `ramiga`. |
 | `breakpoints` | List breakpoints. |
 | `unbreak <addr\|all>` | Remove one breakpoint or all of them. |
+| `module load\|map\|locate\|base\|sym\|where\|addr\|list\|unload ...` | The `module` console command (see Symbol modules), handled directly so quoted paths with spaces work. |
 | `modules` | Loaded symbol modules, their hunks and where they were found (see Symbol modules). |
+| `smoke [status\|mark]` | The smoke tester's mode (`none`, `record`, `compare`) and folder. `mark` ends a `--make-smoke` recording at this frame (see Regression baselines). |
 | `syms [filter] [limit]` | Symbols of located modules with their current addresses (default limit 500; `*` for all). |
 | `where <addr\|symbol>` | The module symbol an address is in, as `Name` or `Name+$12`. |
 | `run [at=LOC] [text=STR] [frames=N] [timeout=ms] [nocatch] [traps] [vbr=ADDR]` | Resume until something happens and say what (see Run until). `at` and `text` also accept the value as the next argument, so `text "two words"` works. |
@@ -194,12 +196,40 @@ stack, eval), `e9k_step`
 (step/next/finish/stepi), `e9k_module` (symbol modules), `e9k_profile` (run N frames
 under the profiler and report hotspots by symbol), `e9k_chipset` (Amiga custom registers, copper list,
 executed copper, register write log, checkpoints), `e9k_state`, `e9k_console`,
-`e9k_log`, and `e9k_command` (raw protocol line). Every tool takes an optional `port`.
+`e9k_log`, `e9k_regression` (record a baseline, compare a later build against it), and `e9k_command` (raw
+protocol line). Every tool takes an optional `port`.
 
-`tools/e9k_remote.py` is the shared library behind both the CLI and the MCP server.
+`tools/e9k_remote.py` is the shared library behind both the CLI and the MCP server. Set `E9K_EXTRA_ARGS`
+to add debugger arguments to every launch (for example `--no-opengl` on a machine without a GPU).
+
+## Regression baselines
+
+e9k's smoke tester records a run (every frame as a PNG, the inputs and the audio) and later replays the
+inputs against another build, comparing every frame and the audio. Through remote control:
+
+1. Launch with `--make-smoke DIR` (MCP: `e9k_regression action=record`). Inputs sent remotely are recorded.
+2. Drive the game, then `smoke mark`, run one more frame, and quit (MCP: `action=finish`). The marker makes the
+   replay cover every recorded frame; replay otherwise stops at the last input event.
+3. After a change, run the new build with `--smoke-test DIR` (MCP: `action=compare`, or
+   `e9k_remote.smoke_compare()`). It replays at about 10x speed, headless, and exits 0 when everything
+   matched. A differing frame N is reported as `Smoke test mismatch at frame #N`, with `DIR/N.png` (baseline)
+   and `DIR/diff-N.png` (this build).
+
+An audio difference ends the comparison before the screens are checked; `e9k_regression` then compares again
+with `--smoke-no-audio` to find the first differing frame. `--smoke-threshold N` tolerates N differing frames.
+
+## Tests
+
+`python e9k-debugger/tests/remote_test.py` checks every command group against BIOS-free Mega Drive test ROMs:
+run control, memory, registers, disassembly, breakpoints, save states, screenshots, input, the log, symbol
+modules, the profiler, run-until exception catching and a smoke baseline round trip. With
+`--kickstarts DIR` (a Kickstart 2.0+ ROM) it also checks source-level debugging and an Amiga address error on
+`tests/amiga/vasm`. `.github/workflows/remote-control.yml` builds the debugger and the Mega Drive core on
+Ubuntu and runs it on every push.
 
 ## Test ROM
 
 `tools/make-md-test-rom.py out.bin` writes a tiny Mega Drive ROM that needs no BIOS.
 It loops incrementing a 32-bit counter at `$FF0000`, which makes it useful for
-checking the remote interface without a real game.
+checking the remote interface without a real game. `--crash illegal|address|zerodiv` makes it fault after
+300000 iterations instead, with a separate handler per exception vector.

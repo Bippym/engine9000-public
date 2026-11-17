@@ -1,0 +1,48 @@
+name: remote control (Linux)
+
+# Builds e9k-debugger and the Mega Drive core on Ubuntu and runs the remote-control test
+# (e9k-debugger/tests/remote_test.py). It needs no BIOS or Kickstart; the Amiga source-level
+# checks are skipped here because they need a Kickstart ROM.
+
+on:
+  push:
+    branches: [feature/remote-control, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libsdl2-dev libsdl2-image-dev \
+            libsdl2-ttf-dev libreadline-dev python3
+
+      - name: Build the Mega Drive core
+        run: make mega9000 JOBS=-j$(nproc)
+
+      - name: Build e9k-debugger
+        run: make -C e9k-debugger -j$(nproc)
+
+      - name: Remote-control test
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          ASAN_OPTIONS: detect_leaks=0
+          E9K_EXTRA_ARGS: --no-opengl
+        run: python3 e9k-debugger/tests/remote_test.py
+
+      - name: Keep the debugger logs if the test failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e9k-session-logs
+          path: /tmp/e9k-sessions/
+          if-no-files-found: ignore
