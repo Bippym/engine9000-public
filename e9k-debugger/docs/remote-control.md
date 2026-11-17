@@ -52,6 +52,10 @@ meantime are queued and handled afterwards.
 | `modules` | Loaded symbol modules, their hunks and where they were found (see Symbol modules). |
 | `syms [filter] [limit]` | Symbols of located modules with their current addresses (default limit 500; `*` for all). |
 | `where <addr\|symbol>` | The module symbol an address is in, as `Name` or `Name+$12`. |
+| `source [addr\|symbol\|file:line] [context=N]` | Source around the PC (or the given place): file, line, function and the lines either side, the current one marked. Needs debug info (below). |
+| `stack [max]` | The call stack, each frame with address, function, file, line and source text. |
+| `eval <expression>` | Evaluate a C expression with the program's debug info: globals, locals in scope, struct members, pointers. The rest of the line is the expression. |
+| `step` / `next` / `finish` / `stepi [timeoutMs]` | Step one source line into calls, over calls, out of the function, or one instruction; the reply comes once execution has stopped, with the new location. |
 | `profile start\|stop\|reset\|status` | Control the sampling profiler (the same one as the UI's profile button). |
 | `profile report [top] [group=function\|label\|pc] [by=samples] [skip=PREFIX]` | Hotspots so far: samples and cycles per group, with percentages. Groups are named by module symbols (`function` folds `Name.local` into `Name`); `skip=L_` folds symbols with that prefix into the nearest other one. Sorted by cycles unless `by=samples`. |
 | `checkpoints [reset]` | Checkpoint profiler segments (written by the game to the debug checkpoint register): count and cycles/scanlines last, average, minimum, maximum. |
@@ -65,6 +69,21 @@ meantime are queued and handled afterwards.
 
 Buttons use RetroPad names: `up down left right a b x y l r l2 r2 l3 r3 start select`,
 or a numeric id from 0 to 15. Which console button each one maps to depends on the core.
+
+## Source-level debugging
+
+When the debugger is started with the program's debug info, replies speak in source terms:
+
+- Neo Geo and Mega Drive: `--elf game.elf` (DWARF), Amiga: `--hunk game` (gcc `-g` or vasm `-linedebug`).
+- `--source-dir` where the sources are (the paths recorded in the debug info may be from another machine;
+  files are looked up there by name first).
+- `--toolchain-prefix` for the toolchain whose `addr2line`/`objdump` read the debug info: e9k's own tools
+  for vasm hunks are `./system/v-hunk-` (`.\system\v-hunk-` on Windows); gcc builds use their cross
+  toolchain, e.g. `m68k-amigaos-`, `m68k-elf-`, `m68k-neogeo-elf-`, on PATH.
+
+Then every paused state reply carries `src_file`, `src_line`, `src_func` and `src_text`; `break file:line`
+works through `console`; `source`, `stack`, `eval` and the step commands above return source locations.
+Without debug info everything still works by address and symbol module.
 
 ## Symbol modules
 
@@ -142,7 +161,8 @@ claude mcp add --scope user e9k -e E9K_SYSTEM_DIR=C:\path\to\kickstarts -- pytho
 
 Tools: `e9k_launch`, `e9k_stop`, `e9k_status`, `e9k_screenshot` (returns the frame as an image),
 `e9k_run` (frames/wait/pause/resume), `e9k_input` (click, mouse, key, joypad), `e9k_read`
-(hex dump), `e9k_write`, `e9k_regs`, `e9k_disasm`, `e9k_breakpoint`, `e9k_module` (symbol modules), `e9k_profile` (run N frames
+(hex dump), `e9k_write`, `e9k_regs`, `e9k_disasm`, `e9k_breakpoint`, `e9k_source` (source, stack, eval), `e9k_step`
+(step/next/finish/stepi), `e9k_module` (symbol modules), `e9k_profile` (run N frames
 under the profiler and report hotspots by symbol), `e9k_chipset` (Amiga custom registers, copper list,
 executed copper, register write log, checkpoints), `e9k_state`, `e9k_console`,
 `e9k_log`, and `e9k_command` (raw protocol line). Every tool takes an optional `port`.

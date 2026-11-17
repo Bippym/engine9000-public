@@ -43,6 +43,11 @@ python tools/e9k-ctl.py savestate s.state | loadstate s.state | log
 python tools/e9k-ctl.py stop
 ```
 
+Source-level debugging: launch with the program's debug info (`--elf` / `--hunk`), `--source-dir` and
+`--toolchain-prefix` (vasm hunks: `./system/v-hunk-`); then paused replies carry `src_file`/`src_line`/
+`src_text`, and `source`, `stack`, `eval`, `step`/`next`/`finish` work (MCP `e9k_source`, `e9k_step`).
+`tests/amiga/vasm` is a ready test program (`load9000 --break` stops at `main`; needs Kickstart 2.0+).
+
 Symbols for relocated code (Amiga programs load anywhere): `console module load <name> <hunk-or-binary> [map]`
 finds the program in RAM by its bytes; then names work in `break`, `read`, `disasm`, and replies
 carry `pc_sym`. `module.c` / `console_cmd_module.c`; MCP `e9k_module`.

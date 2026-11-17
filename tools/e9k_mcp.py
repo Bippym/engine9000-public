@@ -52,6 +52,7 @@ TOOLS = [
            "hunk": {"type": "string", "description": "Amiga hunk executable with debug info (optional)."},
            "elf": {"type": "string", "description": "ELF with DWARF info for source debugging (optional)."},
            "source_dir": {"type": "string", "description": "Source folder for source-level debugging."},
+           "toolchain_prefix": {"type": "string", "description": "Toolchain for debug info lookups: e9k's own tools for vasm hunks are .\\system\\v-hunk- (./system/v-hunk- off Windows); gcc builds e.g. m68k-amigaos-, m68k-elf-, m68k-neogeo-elf- (on PATH)."},
            "system_dir": {"type": "string", "description": "BIOS/Kickstart folder (default $E9K_SYSTEM_DIR)."},
            "headless": {"type": "boolean", "description": "Hide the window (default false)."},
            "extra_args": {"type": "array", "items": {"type": "string"},
@@ -129,6 +130,28 @@ TOOLS = [
            "filter": {"type": "string", "description": "For syms: substring to match (default all)."},
            "limit": {"type": "integer", "description": "For syms: maximum results (default 200)."}},
           ["action"]),
+    _tool("e9k_source",
+          "Source-level view of the developer's program (needs a debug build: --elf with DWARF for Neo Geo / "
+          "Mega Drive, --hunk with line debug for Amiga, plus source_dir and toolchain_prefix at launch). "
+          "action=show: the source around the PC, an address, a symbol or file:line, with file, line and "
+          "function. action=stack: the call stack, each frame with function, file, line and source text. "
+          "action=eval: evaluate a C expression (globals, locals in scope, struct members, pointers). "
+          "Paused replies from other tools also carry src_file/src_line/src_func/src_text.",
+          {"action": {"type": "string", "enum": ["show", "stack", "eval"]},
+           "where": {"type": "string", "description": "For show: address, symbol or file:line (default the PC)."},
+           "context": {"type": "integer", "description": "For show: lines either side (default 8)."},
+           "expr": {"type": "string", "description": "For eval: the expression."},
+           "max": {"type": "integer", "description": "For stack: maximum frames (default 32)."}},
+          ["action"]),
+    _tool("e9k_step",
+          "Step the program and return where it stopped (PC, file, line, function, source text). "
+          "kind=step: next source line, into calls; next: next line, over calls; finish: out of the "
+          "current function; stepi: one instruction. count repeats it. Set breakpoints by file:line with "
+          "e9k_breakpoint, then e9k_run action=resume and action=wait.",
+          {"kind": {"type": "string", "enum": ["step", "next", "finish", "stepi"]},
+           "count": {"type": "integer", "description": "Repeat this many times (default 1, max 100)."},
+           "timeout_ms": {"type": "integer", "description": "Per step (default 5000)."}},
+          ["kind"]),
     _tool("e9k_profile",
           "Sampling profiler: where the CPU spends its time, named by located module symbols "
           "(see e9k_module). action=run profiles the next `frames` frames and returns the report "
@@ -225,7 +248,8 @@ def t_launch(a, port):
     system = a["system"]
     args = ["--" + system]
     for key, flag in (("uae", "--uae"), ("rom", "--rom"), ("hunk", "--hunk"),
-                      ("elf", "--elf"), ("source_dir", "--source-dir")):
+                      ("elf", "--elf"), ("source_dir", "--source-dir"),
+                      ("toolchain_prefix", "--toolchain-prefix")):
         if a.get(key):
             args += [flag, a[key]]
     args += list(a.get("extra_args") or [])
@@ -398,6 +422,80 @@ def t_module(a, port):
     return _text(_cmd("modules", port))
 
 
+def _where_text(r):
+    """One line describing where execution is, from a state reply."""
+    parts = [r.get("pc", "?")]
+    if r.get("src_file"):
+        loc = f"{os.path.basename(r['src_file'].replace(chr(92), '/'))}:{r.get('src_line')}"
+        if r.get("src_func"):
+            loc = f"{r['src_func']} {loc}"
+        parts.append(loc)
+        if r.get("src_text") is not None:
+            parts.append("| " + r["src_text"].strip())
+    elif r.get("pc_sym"):
+        parts.append(r["pc_sym"])
+    return "  ".join(parts)
+
+
+def t_source(a, port):
+    action = a["action"]
+    if action == "eval":
+        if not a.get("expr"):
+            raise ToolError("eval needs expr")
+        reply = e9k_remote.command(f"eval {a['expr']}", port=port)
+        if not reply.get("ok"):
+            raise ToolError(reply.get("error", "could not evaluate"))
+        return _text(reply.get("value", ""))
+    if action == "stack":
+        reply = _cmd(f"stack {int(a.get('max') or 32)}", port)
+        out = [f"call stack ({reply.get('depth')} frames):"]
+        for f in reply.get("frames", []):
+            loc = ""
+            if f.get("file"):
+                loc = f"{os.path.basename(f['file'].replace(chr(92), '/'))}:{f.get('line')}"
+            name = f.get("func") or f.get("sym") or ""
+            text = f"  | {f['text'].strip()}" if f.get("text") else ""
+            out.append(f"#{f['level']} {f['addr']} {name} {loc}{text}".rstrip())
+        return _text("\n".join(out))
+    line = "source"
+    if a.get("where"):
+        line += f" {_q(a['where'])}"
+    line += f" context={int(a.get('context') or 8)}"
+    reply = _cmd(line, port)
+    head = f"{reply.get('file')}:{reply.get('line')}"
+    if reply.get("func"):
+        head = f"{reply['func']} at {head}"
+    if reply.get("addr"):
+        head = f"{reply['addr']} {head}"
+    out = [head]
+    if reply.get("source_found") is False:
+        out.append("(source file not found: pass source_dir at launch)")
+    for l in reply.get("lines", []):
+        out.append(f"{'=>' if l.get('current') else '  '} {l['n']:>5}  {l['text']}")
+    return _text("\n".join(out))
+
+
+def t_step(a, port):
+    kind = a["kind"]
+    count = max(1, min(int(a.get("count") or 1), 100))
+    timeout = int(a.get("timeout_ms") or 5000)
+    out = []
+    reply = {}
+    for i in range(count):
+        reply = _cmd(f"{kind} {timeout}", port, timeout=timeout / 1000 + 30)
+        if count > 1:
+            out.append(f"{i + 1}: {_where_text(reply)}")
+        if reply.get("reason") != "paused":
+            out.append(f"stopped stepping: {reply.get('reason')}")
+            break
+    if count == 1:
+        out.append(_where_text(reply))
+    lines = reply.get("output", []) + [f"error: {e}" for e in reply.get("errors", [])]
+    if lines:
+        out.append("console: " + " / ".join(lines[-5:]))
+    return _text("\n".join(out))
+
+
 def _profile_report_text(reply):
     lines = [f"profile: {reply.get('total_samples', 0)} samples, {reply.get('total_cycles', 0)} cycles, "
              f"{reply.get('distinct_pcs', 0)} PCs in {reply.get('groups', 0)} groups (sorted by {reply.get('sorted_by')})"]
@@ -536,7 +634,7 @@ HANDLERS = {
     "e9k_screenshot": t_screenshot, "e9k_run": t_run, "e9k_input": t_input,
     "e9k_read": t_read, "e9k_write": t_write, "e9k_regs": t_regs, "e9k_disasm": t_disasm,
     "e9k_breakpoint": t_breakpoint, "e9k_module": t_module, "e9k_profile": t_profile,
-    "e9k_chipset": t_chipset, "e9k_state": t_state, "e9k_console": t_console,
+    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_state": t_state, "e9k_console": t_console,
     "e9k_log": t_log, "e9k_command": t_command,
 }
 
@@ -570,9 +668,11 @@ def handle(msg):
         _result(req_id, {"protocolVersion": version,
                          "capabilities": {"tools": {"listChanged": False}},
                          "serverInfo": SERVER_INFO,
-                         "instructions": "Drive e9k-debugger: e9k_launch a game, e9k_run frames, "
-                                         "e9k_screenshot to look, e9k_input to play, e9k_read/e9k_regs/"
-                                         "e9k_disasm/e9k_breakpoint to debug, e9k_stop when done."})
+                         "instructions": "Drive e9k-debugger: e9k_launch a game (with hunk/elf, source_dir and "
+                                         "toolchain_prefix for source-level debugging), e9k_run frames, e9k_screenshot "
+                                         "to look, e9k_input to play, e9k_source/e9k_step/e9k_breakpoint to debug at "
+                                         "source level, e9k_read/e9k_regs/e9k_disasm for raw state, e9k_profile/"
+                                         "e9k_chipset for performance and hardware, e9k_stop when done."})
     elif method == "ping":
         _result(req_id, {})
     elif method == "tools/list":

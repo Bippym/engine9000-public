@@ -53,6 +53,9 @@ typedef int remote_socket_t;
 #include "module.h"
 #include "target.h"
 #include "analyse.h"
+#include "addr2line.h"
+#include "print_eval.h"
+#include "strutil.h"
 #include "profile.h"
 #if E9K_ENABLE_AMIGA
 #include "amiga_custom_regs.h"
@@ -498,6 +501,113 @@ remote_readPc(uint32_t *outPc)
     return 0;
 }
 
+/* ------------------------------------------------------------------------ */
+/* Source-level helpers (debug info through e9k's addr2line)                */
+/* ------------------------------------------------------------------------ */
+
+/* 1 if a debug-info program (ELF with DWARF, or an Amiga hunk with line debug) is configured. */
+static int
+remote_srcAvailable(void)
+{
+    const char *exe = debugger.libretro.exePath;
+    if (!exe || !*exe || !debugger.elfValid || debugger.symbolFileKind == DEBUGGER_SYMBOL_FILE_KIND_TEXT_MAP) {
+        return 0;
+    }
+    return addr2line_start(exe) ? 1 : 0;
+}
+
+static int
+remote_srcResolve(uint32_t addr, char *file, size_t fileCap, int *line, char *func, size_t funcCap)
+{
+    if (file && fileCap) {
+        file[0] = '\0';
+    }
+    if (func && funcCap) {
+        func[0] = '\0';
+    }
+    *line = 0;
+    if (!remote_srcAvailable()) {
+        return 0;
+    }
+    addr &= 0x00ffffffu;
+    if (!addr2line_resolveDetailed((uint64_t)addr, file, fileCap, line, func, funcCap) || !file[0] || *line <= 0) {
+        return 0;
+    }
+    /* addr2line reports "??" for unknown functions. */
+    if (func && strcmp(func, "??") == 0) {
+        func[0] = '\0';
+    }
+    return 1;
+}
+
+/* Open a source file the way the source pane does: the source folder first, then the path as given. */
+static FILE *
+remote_srcOpen(const char *path, char *resolved, size_t cap)
+{
+    const char *srcDir = debugger.libretro.sourceDir;
+    const char *base = path;
+    for (const char *p = path; *p; ++p) {
+        if (*p == '/' || *p == '\\') {
+            base = p + 1;
+        }
+    }
+    char candidate[PATH_MAX];
+    if (srcDir && *srcDir) {
+        strutil_pathJoinTrunc(candidate, sizeof(candidate), srcDir, path);
+        FILE *f = fopen(candidate, "r");
+        if (!f && base != path) {
+            strutil_pathJoinTrunc(candidate, sizeof(candidate), srcDir, base);
+            f = fopen(candidate, "r");
+        }
+        if (f) {
+            snprintf(resolved, cap, "%s", candidate);
+            return f;
+        }
+    }
+    FILE *f = fopen(path, "r");
+    if (f) {
+        snprintf(resolved, cap, "%s", path);
+    }
+    return f;
+}
+
+static void
+remote_trimEol(char *text)
+{
+    size_t n = strlen(text);
+    while (n > 0 && (text[n - 1] == '\n' || text[n - 1] == '\r')) {
+        text[--n] = '\0';
+    }
+}
+
+static int
+remote_srcLineText(const char *path, int line, char *out, size_t cap)
+{
+    char resolved[PATH_MAX];
+    FILE *f = remote_srcOpen(path, resolved, sizeof(resolved));
+    if (!f) {
+        return 0;
+    }
+    char buf[1024];
+    int n = 0, found = 0;
+    while (fgets(buf, sizeof(buf), f)) {
+        size_t len = strlen(buf);
+        int complete = len > 0 && buf[len - 1] == '\n';
+        if (++n == line) {
+            remote_trimEol(buf);
+            snprintf(out, cap, "%s", buf);
+            found = 1;
+            break;
+        }
+        while (!complete && fgets(buf, sizeof(buf), f)) {   /* skip the rest of a long line */
+            len = strlen(buf);
+            complete = len > 0 && buf[len - 1] == '\n';
+        }
+    }
+    fclose(f);
+    return found;
+}
+
 /* Appends "paused":..,"frame":..,"pc":.. fields (with leading comma). */
 static void
 remote_appendState(remote_str_t *s)
@@ -512,6 +622,23 @@ remote_appendState(remote_str_t *s)
         if (module_describeAddr(pc, sym, (int)sizeof(sym))) {
             remote_strAppend(s, ",\"pc_sym\":");
             remote_strAppendJsonString(s, sym);
+        }
+        /* With debug info (--elf / --hunk), a paused PC also gets its source line. */
+        char file[PATH_MAX], func[160];
+        int line = 0;
+        if (remote_isPaused() && remote_srcResolve(pc, file, sizeof(file), &line, func, sizeof(func))) {
+            remote_strAppend(s, ",\"src_file\":");
+            remote_strAppendJsonString(s, file);
+            remote_strAppendf(s, ",\"src_line\":%d", line);
+            if (func[0]) {
+                remote_strAppend(s, ",\"src_func\":");
+                remote_strAppendJsonString(s, func);
+            }
+            char text[512];
+            if (remote_srcLineText(file, line, text, sizeof(text))) {
+                remote_strAppend(s, ",\"src_text\":");
+                remote_strAppendJsonString(s, text);
+            }
         }
     }
 }
@@ -566,6 +693,11 @@ remote_cmdHelp(void)
         "syms [filter] [limit]        - symbols of located modules with their current addresses",
         "where <addr|symbol>          - which module symbol an address is in",
         "(addresses may be given as module symbols: Name, Name+0x10, module:Name)",
+        "source [addr|symbol|file:line] [context=N] - source around the PC (or a place), with file, line, function",
+        "stack [max]                  - call stack, each frame with function, file, line and source text",
+        "eval <expression>            - evaluate a C expression (variables, locals in scope, struct members)",
+        "step | next | finish | stepi [timeoutMs] - step by source line / over calls / out / one instruction, reply when stopped",
+        "(paused state replies carry src_file, src_line, src_func, src_text when debug info is loaded)",
         "profile start|stop|reset|status - the sampling profiler",
         "profile report [top] [group=function|label|pc] [by=samples] [skip=L_] - hotspots, named by module symbols (skip folds auto-labels into named routines)",
         "checkpoints [reset]          - checkpoint profiler stats (cycles and scanlines per segment)",
@@ -1756,6 +1888,215 @@ remote_parseKey(const char *name, unsigned *out)
     return 0;
 }
 
+/* ------------------------------------------------------------------------ */
+/* Source-level commands                                                    */
+/* ------------------------------------------------------------------------ */
+
+static void
+remote_appendSourceLines(remote_str_t *s, const char *path, int center, int context)
+{
+    char resolved[PATH_MAX];
+    FILE *f = remote_srcOpen(path, resolved, sizeof(resolved));
+    if (!f) {
+        remote_strAppend(s, ",\"source_found\":false");
+        return;
+    }
+    int first = center - context, last = center + context;
+    if (first < 1) {
+        first = 1;
+    }
+    remote_strAppend(s, ",\"path\":");
+    remote_strAppendJsonString(s, resolved);
+    remote_strAppend(s, ",\"lines\":[");
+    char buf[1024];
+    int n = 0, shown = 0;
+    while (n < last && fgets(buf, sizeof(buf), f)) {
+        size_t len = strlen(buf);
+        int complete = len > 0 && buf[len - 1] == '\n';
+        n++;
+        if (n >= first) {
+            remote_trimEol(buf);
+            if (shown++) {
+                remote_strAppend(s, ",");
+            }
+            remote_strAppendf(s, "{\"n\":%d,\"text\":", n);
+            remote_strAppendJsonString(s, buf);
+            remote_strAppend(s, n == center ? ",\"current\":true}" : "}");
+        }
+        while (!complete && fgets(buf, sizeof(buf), f)) {
+            len = strlen(buf);
+            complete = len > 0 && buf[len - 1] == '\n';
+        }
+    }
+    fclose(f);
+    remote_strAppend(s, "]");
+}
+
+static void
+remote_cmdSource(int argc, char **argv)
+{
+    uint32_t context = 8;
+    const char *where = NULL;
+    for (int i = 1; i < argc; ++i) {
+        if (strncmp(argv[i], "context=", 8) == 0) {
+            if (!remote_parseU32(argv[i] + 8, &context) || context > 500) {
+                remote_replyError("usage: source [addr|symbol|file:line] [context=N]");
+                return;
+            }
+        } else {
+            where = argv[i];
+        }
+    }
+    /* file:line names a place in a source file directly. */
+    const char *colon = where ? strrchr(where, ':') : NULL;
+    if (colon && colon != where && colon[1] && strspn(colon + 1, "0123456789") == strlen(colon + 1)) {
+        char file[PATH_MAX];
+        size_t len = (size_t)(colon - where);
+        if (len >= sizeof(file)) {
+            len = sizeof(file) - 1;
+        }
+        memcpy(file, where, len);
+        file[len] = '\0';
+        int line = atoi(colon + 1);
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true,\"file\":");
+        remote_strAppendJsonString(&s, file);
+        remote_strAppendf(&s, ",\"line\":%d", line);
+        remote_appendSourceLines(&s, file, line, (int)context);
+        remote_sendReply(&s);
+        return;
+    }
+    uint32_t addr = 0;
+    if (where) {
+        if (!remote_parseAddr(where, &addr)) {
+            remote_replyError("usage: source [addr|symbol|file:line] [context=N]");
+            return;
+        }
+    } else if (!remote_readPc(&addr)) {
+        remote_replyError("no PC available");
+        return;
+    }
+    if (!remote_srcAvailable()) {
+        const char *exe = debugger.libretro.exePath;
+        if (exe && *exe && debugger.elfValid && debugger.symbolFileKind != DEBUGGER_SYMBOL_FILE_KIND_TEXT_MAP) {
+            remote_replyError("debug info is loaded but the toolchain's addr2line could not be started: set "
+                              "--toolchain-prefix (e9k's own tools for vasm hunks: ./system/v-hunk-; "
+                              "gcc: e.g. m68k-amigaos-, m68k-elf-, m68k-neogeo-elf-) and check it is on PATH");
+        } else {
+            remote_replyError("no debug info: start the debugger with --elf (Neo Geo, Mega Drive) or --hunk (Amiga), "
+                              "plus --source-dir and --toolchain-prefix");
+        }
+        return;
+    }
+    char file[PATH_MAX], func[160];
+    int line = 0;
+    if (!remote_srcResolve(addr, file, sizeof(file), &line, func, sizeof(func))) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "no source line for $%06X (outside the program, or no line info there)", (unsigned)addr);
+        remote_replyError(msg);
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"addr\":\"0x%06X\",\"file\":", (unsigned)addr);
+    remote_strAppendJsonString(&s, file);
+    remote_strAppendf(&s, ",\"line\":%d", line);
+    if (func[0]) {
+        remote_strAppend(&s, ",\"func\":");
+        remote_strAppendJsonString(&s, func);
+    }
+    remote_appendSourceLines(&s, file, line, (int)context);
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdStack(int argc, char **argv)
+{
+    uint32_t max = 32;
+    if (argc >= 2 && (!remote_parseU32(argv[1], &max) || max == 0)) {
+        remote_replyError("usage: stack [max]");
+        return;
+    }
+    machine_refresh();
+    const machine_frame_t *frames = NULL;
+    int count = 0;
+    machine_getStack(&debugger.machine, &frames, &count);
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"depth\":%d,\"frames\":[", count);
+    for (int i = 0; i < count && (uint32_t)i < max; ++i) {
+        const machine_frame_t *f = &frames[i];
+        if (i) {
+            remote_strAppend(&s, ",");
+        }
+        remote_strAppendf(&s, "{\"level\":%d,\"addr\":\"0x%06X\"", f->level, (unsigned)(f->addr & 0x00ffffffu));
+        char func[160] = "";
+        if (f->func[0] && !(f->func[0] == '0' && f->func[1] == 'x')) {
+            snprintf(func, sizeof(func), "%s", f->func);
+        } else {
+            char ignoreFile[PATH_MAX];
+            int ignoreLine = 0;
+            (void)remote_srcResolve(f->addr, ignoreFile, sizeof(ignoreFile), &ignoreLine, func, sizeof(func));
+        }
+        if (func[0]) {
+            remote_strAppend(&s, ",\"func\":");
+            remote_strAppendJsonString(&s, func);
+        }
+        if (f->file[0] && f->line > 0) {
+            remote_strAppend(&s, ",\"file\":");
+            remote_strAppendJsonString(&s, f->file);
+            remote_strAppendf(&s, ",\"line\":%d", f->line);
+            if (f->source[0]) {
+                remote_strAppend(&s, ",\"text\":");
+                remote_strAppendJsonString(&s, f->source);
+            }
+        }
+        char sym[160];
+        if (module_describeAddr(f->addr, sym, (int)sizeof(sym))) {
+            remote_strAppend(&s, ",\"sym\":");
+            remote_strAppendJsonString(&s, sym);
+        }
+        remote_strAppend(&s, "}");
+    }
+    remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdEval(const char *expr)
+{
+    uint64_t start = remote.logSeq;
+    char value[4096];
+    value[0] = '\0';
+    int ok = print_eval_eval(expr, value, sizeof(value));
+    remote_str_t s = {0};
+    if (ok) {
+        remote_trimEol(value);
+        remote_strAppend(&s, "{\"ok\":true,\"expr\":");
+        remote_strAppendJsonString(&s, expr);
+        remote_strAppend(&s, ",\"value\":");
+        remote_strAppendJsonString(&s, value);
+    } else {
+        remote_strAppend(&s, "{\"ok\":false,\"error\":");
+        remote_strAppendJsonString(&s, value[0] ? value : "could not evaluate (needs debug info for names)");
+        remote_strAppend(&s, ",\"expr\":");
+        remote_strAppendJsonString(&s, expr);
+    }
+    remote_appendOutput(&s, start);
+    remote_sendReply(&s);
+}
+
+/* step / next / finish / stepi: run the console command, then reply once execution stops. */
+static void
+remote_cmdStep(const char *cmd, int argc, char **argv)
+{
+    uint32_t timeoutMs = 5000;
+    if (argc >= 2 && !remote_parseU32(argv[1], &timeoutMs)) {
+        remote_replyError("usage: step|next|finish|stepi [timeoutMs]");
+        return;
+    }
+    remote_startPending(REMOTE_PENDING_WAIT, timeoutMs);
+    console_cmd_sendLine(cmd);
+}
+
 static void
 remote_handleLine(char *line)
 {
@@ -1767,6 +2108,20 @@ remote_handleLine(char *line)
         line[--len] = '\0';
     }
     if (len == 0) {
+        return;
+    }
+
+    /* "eval" takes the rest of the line verbatim. */
+    if (strncmp(line, "eval", 4) == 0 && (line[4] == '\0' || isspace((unsigned char)line[4]))) {
+        const char *rest = line + 4;
+        while (*rest && isspace((unsigned char)*rest)) {
+            rest++;
+        }
+        if (!*rest) {
+            remote_replyError("usage: eval <expression>");
+            return;
+        }
+        remote_cmdEval(rest);
         return;
     }
 
@@ -1930,6 +2285,13 @@ remote_handleLine(char *line)
         remote_cmdSaveState(argc, argv);
     } else if (strcmp(cmd, "loadstate") == 0) {
         remote_cmdLoadState(argc, argv);
+    } else if (strcmp(cmd, "source") == 0) {
+        remote_cmdSource(argc, argv);
+    } else if (strcmp(cmd, "stack") == 0) {
+        remote_cmdStack(argc, argv);
+    } else if (strcmp(cmd, "step") == 0 || strcmp(cmd, "next") == 0 || strcmp(cmd, "finish") == 0 ||
+               strcmp(cmd, "stepi") == 0) {
+        remote_cmdStep(cmd, argc, argv);
     } else if (strcmp(cmd, "profile") == 0) {
         remote_cmdProfile(argc, argv);
     } else if (strcmp(cmd, "checkpoints") == 0) {
