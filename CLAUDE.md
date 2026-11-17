@@ -48,6 +48,12 @@ Source-level debugging: launch with the program's debug info (`--elf` / `--hunk`
 `src_text`, and `source`, `stack`, `eval`, `step`/`next`/`finish` work (MCP `e9k_source`, `e9k_step`).
 `tests/amiga/vasm` is a ready test program (`load9000 --break` stops at `main`; needs Kickstart 2.0+).
 
+Run until: `run [at=LOC] [text=STR] [frames=N] [timeout=ms]` resumes until a CPU exception (caught by
+default via one-shot breakpoints on the vector table's handlers; frame decoded), a breakpoint/watchpoint,
+`at`, debug-console text, frames or timeout, and says which (MCP `e9k_run_until`).
+`tools/make-md-test-rom.py --crash illegal|address|zerodiv` makes a ROM that faults (picodrive does not
+emulate address errors, so use the Amiga for those).
+
 Symbols for relocated code (Amiga programs load anywhere): `console module load <name> <hunk-or-binary> [map]`
 finds the program in RAM by its bytes; then names work in `break`, `read`, `disasm`, and replies
 carry `pc_sym`. `module.c` / `console_cmd_module.c`; MCP `e9k_module`.

@@ -375,17 +375,17 @@ console_cmd_break_addBreakpoint(uint32_t addr)
     return 1;
 }
 
+/* Resolve "file:line", a module symbol, a hex address or a debug-info symbol to a runtime
+ * address, the way "break" does. Errors are printed prefixed with `who`. */
 int
-console_cmd_break_command(int argc, char **argv)
+console_cmd_break_resolveLocation(const char *who, const char *arg, uint32_t *outAddr)
 {
-    if (argc < 2) {
-        debug_printf("Usage: break <addr|symbol|file:line>\n");
-        return 0;
-    }
-    const char *arg = argv[1];
     const char *elf = debugger.libretro.exePath;
     uint32_t addr = 0;
     int ok = 0;
+    if (!arg || !*arg || !outAddr) {
+        return 0;
+    }
     const char *colon = strrchr(arg, ':');
     if (colon && colon[1]) {
         int lineNo = atoi(colon + 1);
@@ -396,11 +396,11 @@ console_cmd_break_command(int argc, char **argv)
                 memcpy(fileBuf, arg, len);
                 fileBuf[len] = '\0';
                 if (!elf || !*elf) {
-                    debug_error("break: no debug symbol file configured (set --elf/--hunk/--symbols or Settings)");
+                    debug_error("%s: no debug symbol file configured (set --elf/--hunk/--symbols or Settings)", who);
                     return 0;
                 }
                 if (debugger.symbolFileKind == DEBUGGER_SYMBOL_FILE_KIND_TEXT_MAP) {
-                    debug_error("break: file:line requires binary debug symbols");
+                    debug_error("%s: file:line requires binary debug symbols", who);
                     return 0;
                 }
                 ok = console_cmd_break_resolveFileLine(elf, fileBuf, lineNo, &addr);
@@ -409,29 +409,22 @@ console_cmd_break_command(int argc, char **argv)
                           base_map_getMode() == BASE_MAP_MODE_STACK)) {
                         (void)base_map_debugToRuntime(BASE_MAP_SECTION_TEXT, addr, &addr);
                     }
+                    *outAddr = addr;
+                    return 1;
                 }
             }
         }
     }
-    if (!ok) {
-        /* Symbols of located modules (see module.h) win over hex-looking names. */
-        ok = module_resolve(arg, &addr);
-    }
-    if (!ok) {
-        ok = console_cmd_parseHex(arg, &addr);
-    }
-    if (ok) {
-        return console_cmd_break_addBreakpoint(addr);
+    if (module_resolve(arg, &addr) || console_cmd_parseHex(arg, &addr)) {
+        *outAddr = addr;
+        return 1;
     }
     if (!elf || !*elf) {
-        debug_error("break: no debug symbol file configured (set --elf/--hunk/--symbols or Settings)");
+        debug_error("%s: no debug symbol file configured (set --elf/--hunk/--symbols or Settings)", who);
         return 0;
     }
-    if (!ok) {
-        ok = console_cmd_break_resolveSymbol(elf, arg, &addr);
-    }
-    if (!ok) {
-        debug_error("break: failed to resolve '%s'", arg);
+    if (!console_cmd_break_resolveSymbol(elf, arg, &addr)) {
+        debug_error("%s: failed to resolve '%s'", who, arg);
         return 0;
     }
     if (debugger.symbolFileKind != DEBUGGER_SYMBOL_FILE_KIND_TEXT_MAP) {
@@ -439,6 +432,21 @@ console_cmd_break_command(int argc, char **argv)
               base_map_getMode() == BASE_MAP_MODE_STACK)) {
             (void)base_map_debugToRuntime(BASE_MAP_SECTION_TEXT, addr, &addr);
         }
+    }
+    *outAddr = addr;
+    return 1;
+}
+
+int
+console_cmd_break_command(int argc, char **argv)
+{
+    if (argc < 2) {
+        debug_printf("Usage: break <addr|symbol|file:line>\n");
+        return 0;
+    }
+    uint32_t addr = 0;
+    if (!console_cmd_break_resolveLocation("break", argv[1], &addr)) {
+        return 0;
     }
     return console_cmd_break_addBreakpoint(addr);
 }

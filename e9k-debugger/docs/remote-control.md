@@ -52,6 +52,7 @@ meantime are queued and handled afterwards.
 | `modules` | Loaded symbol modules, their hunks and where they were found (see Symbol modules). |
 | `syms [filter] [limit]` | Symbols of located modules with their current addresses (default limit 500; `*` for all). |
 | `where <addr\|symbol>` | The module symbol an address is in, as `Name` or `Name+$12`. |
+| `run [at=LOC] [text=STR] [frames=N] [timeout=ms] [nocatch] [traps] [vbr=ADDR]` | Resume until something happens and say what (see Run until). `at` and `text` also accept the value as the next argument, so `text "two words"` works. |
 | `source [addr\|symbol\|file:line] [context=N]` | Source around the PC (or the given place): file, line, function and the lines either side, the current one marked. Needs debug info (below). |
 | `stack [max]` | The call stack, each frame with address, function, file, line and source text. |
 | `eval <expression>` | Evaluate a C expression with the program's debug info: globals, locals in scope, struct members, pointers. The rest of the line is the expression. |
@@ -84,6 +85,32 @@ When the debugger is started with the program's debug info, replies speak in sou
 Then every paused state reply carries `src_file`, `src_line`, `src_func` and `src_text`; `break file:line`
 works through `console`; `source`, `stack`, `eval` and the step commands above return source locations.
 Without debug info everything still works by address and symbol module.
+
+## Run until
+
+`run` resumes and replies once execution stops, with `reason` and `stop` saying why:
+
+| Stop | When | Extra fields |
+| --- | --- | --- |
+| `exception` | a CPU exception is taken (caught unless `nocatch`) | `exception`, `vector`, `fault_pc` with `fault_sym` / `fault_file` / `fault_line` / `fault_text`, `access_addr` for bus/address errors, `handler`, `note` |
+| `location` | execution reaches `at` (address, module symbol, debug symbol or `file:line`) | |
+| `breakpoint` / `watchpoint` | one of the user's breakpoints or watchpoints | `watch`: the watchpoint line |
+| reason `text` | the program prints a line containing `text` to e9k's debug console | `text_line` |
+| reason `frames` / `timeout` | `frames` frames passed / the timeout ran out | |
+
+- Exceptions caught: bus error, address error, illegal instruction, divide by zero, CHK, TRAPV, privilege
+  violation, line-A, line-F, format error; with `traps`, also TRAP #0-15. They are caught by one-shot
+  breakpoints on the handlers in the vector table (read from 0, or `vbr=` for 68010+ programs that move
+  it), and the exception frame on the supervisor stack is decoded for the 68000 and the 68010+ layouts.
+- The faulting PC is the instruction itself for illegal instruction and privilege violation; the next
+  instruction for divide by zero, CHK, TRAPV and TRAP; and on the 68000 up to 10 bytes past it for bus and
+  address errors (`access_addr` is the address it tried to use). Replies carry a `note` saying which.
+- On the Amiga, Kickstart's `Supervisor()` enters supervisor mode by provoking a privilege violation in
+  ROM; those are passed over (`os_exceptions_passed` counts them).
+- The Mega Drive core (picodrive) does not emulate address errors, so none can be caught there.
+- Debug-console text arrives once per frame, so a `text` stop happens within the frame the line was
+  printed, a little after it. `at` stops on the exact instruction.
+- `wait`, `frames` and the step commands also report `stop` (`breakpoint`, `watchpoint`, `paused`).
 
 ## Symbol modules
 
@@ -161,7 +188,9 @@ claude mcp add --scope user e9k -e E9K_SYSTEM_DIR=C:\path\to\kickstarts -- pytho
 
 Tools: `e9k_launch`, `e9k_stop`, `e9k_status`, `e9k_screenshot` (returns the frame as an image),
 `e9k_run` (frames/wait/pause/resume), `e9k_input` (click, mouse, key, joypad), `e9k_read`
-(hex dump), `e9k_write`, `e9k_regs`, `e9k_disasm`, `e9k_breakpoint`, `e9k_source` (source, stack, eval), `e9k_step`
+(hex dump), `e9k_write`, `e9k_regs`, `e9k_disasm`, `e9k_breakpoint`, `e9k_run_until` (until an exception,
+location, text, frames or timeout; on an exception it adds the stack and registers), `e9k_source` (source,
+stack, eval), `e9k_step`
 (step/next/finish/stepi), `e9k_module` (symbol modules), `e9k_profile` (run N frames
 under the profiler and report hotspots by symbol), `e9k_chipset` (Amiga custom registers, copper list,
 executed copper, register write log, checkpoints), `e9k_state`, `e9k_console`,

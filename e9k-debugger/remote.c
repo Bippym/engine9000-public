@@ -72,7 +72,8 @@ typedef enum {
     REMOTE_PENDING_NONE = 0,
     REMOTE_PENDING_WAIT,     /* until the core is paused */
     REMOTE_PENDING_FRAMES,   /* until frameCounter reaches target (or a break) */
-    REMOTE_PENDING_PRESS     /* hold a button until frameCounter reaches target */
+    REMOTE_PENDING_PRESS,    /* hold a button until frameCounter reaches target */
+    REMOTE_PENDING_RUN       /* "run": until an exception, breakpoint, location, text, frame count or timeout */
 } remote_pending_kind_t;
 
 typedef struct {
@@ -693,6 +694,8 @@ remote_cmdHelp(void)
         "syms [filter] [limit]        - symbols of located modules with their current addresses",
         "where <addr|symbol>          - which module symbol an address is in",
         "(addresses may be given as module symbols: Name, Name+0x10, module:Name)",
+        "run [at=LOC] [text=STR] [frames=N] [timeout=ms] [nocatch] [traps] [vbr=ADDR] - resume until an exception "
+        "(caught by default, frame decoded), a breakpoint/watchpoint, LOC is reached, the program prints STR, N frames pass, or timeout",
         "source [addr|symbol|file:line] [context=N] - source around the PC (or a place), with file, line, function",
         "stack [max]                  - call stack, each frame with function, file, line and source text",
         "eval <expression>            - evaluate a C expression (variables, locals in scope, struct members)",
@@ -1784,12 +1787,17 @@ remote_cmdLog(void)
     remote_sendReply(&s);
 }
 
+static void remote_appendStopInfo(remote_str_t *s, uint64_t logStart);
+
 static void
 remote_finishPending(const char *reason)
 {
     remote_str_t s = {0};
     remote_strAppend(&s, "{\"ok\":true,\"reason\":");
     remote_strAppendJsonString(&s, reason);
+    if (remote_isPaused()) {
+        remote_appendStopInfo(&s, remote.pendingLogStart);
+    }
     remote_appendState(&s);
     remote_appendOutput(&s, remote.pendingLogStart);
     remote.pending = REMOTE_PENDING_NONE;
@@ -2084,6 +2092,434 @@ remote_cmdEval(const char *expr)
     remote_sendReply(&s);
 }
 
+/* ------------------------------------------------------------------------ */
+/* run: resume until something happens, and say what                        */
+/* ------------------------------------------------------------------------ */
+
+typedef struct {
+    int vector;
+    const char *name;
+} remote_vector_t;
+
+static const remote_vector_t remote_faultVectors[] = {
+    { 2, "bus error" }, { 3, "address error" }, { 4, "illegal instruction" }, { 5, "divide by zero" },
+    { 6, "CHK" }, { 7, "TRAPV" }, { 8, "privilege violation" }, { 10, "line-A" }, { 11, "line-F" },
+    { 14, "format error" },
+};
+
+#define REMOTE_RUN_MAX_TRAPS 32
+
+static struct {
+    int armed;
+    int trapCount;
+    int trapVector[REMOTE_RUN_MAX_TRAPS];
+    uint32_t trapHandler[REMOTE_RUN_MAX_TRAPS];
+    uint32_t vbr;
+    int atSet;
+    uint32_t at;
+    char text[256];
+    uint64_t textSeq;        /* next log line to scan for text */
+    char textHit[512];
+    uint64_t startFrame;
+    uint64_t frameLimit;     /* 0 = none */
+    uint32_t rearmHandler;   /* trap to set again once execution has left it */
+    int osSkipped;           /* exceptions the OS raises and handles itself, passed over */
+} remote_run;
+
+static const char *
+remote_vectorName(int vector)
+{
+    for (size_t i = 0; i < sizeof(remote_faultVectors) / sizeof(remote_faultVectors[0]); ++i) {
+        if (remote_faultVectors[i].vector == vector) {
+            return remote_faultVectors[i].name;
+        }
+    }
+    if (vector >= 32 && vector <= 47) {
+        return "TRAP";
+    }
+    return "exception";
+}
+
+static uint32_t
+remote_read32(uint32_t addr, int *ok)
+{
+    uint8_t b[4];
+    if (!libretro_host_debugReadMemory(addr & 0x00ffffffu, b, 4)) {
+        *ok = 0;
+        return 0;
+    }
+    *ok = 1;
+    return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
+}
+
+static uint16_t
+remote_read16(uint32_t addr, int *ok)
+{
+    uint8_t b[2];
+    if (!libretro_host_debugReadMemory(addr & 0x00ffffffu, b, 2)) {
+        *ok = 0;
+        return 0;
+    }
+    *ok = 1;
+    return (uint16_t)((b[0] << 8) | b[1]);
+}
+
+static void
+remote_runDisarm(void)
+{
+    for (int i = 0; i < remote_run.trapCount; ++i) {
+        libretro_host_debugRemoveTempBreakpoint(remote_run.trapHandler[i]);
+    }
+    remote_run.trapCount = 0;
+    if (remote_run.atSet) {
+        libretro_host_debugRemoveTempBreakpoint(remote_run.at);
+    }
+    remote_run.armed = 0;
+}
+
+/* One-shot breakpoints on the handlers of the fault vectors (and TRAP #0-15 if asked). */
+static void
+remote_runArmExceptions(int traps, uint32_t pc)
+{
+    int vectors[64];
+    int n = 0;
+    for (size_t i = 0; i < sizeof(remote_faultVectors) / sizeof(remote_faultVectors[0]); ++i) {
+        vectors[n++] = remote_faultVectors[i].vector;
+    }
+    if (traps) {
+        for (int v = 32; v <= 47; ++v) {
+            vectors[n++] = v;
+        }
+    }
+    remote_run.trapCount = 0;
+    for (int i = 0; i < n && remote_run.trapCount < REMOTE_RUN_MAX_TRAPS; ++i) {
+        int ok = 0;
+        uint32_t handler = remote_read32(remote_run.vbr + (uint32_t)vectors[i] * 4u, &ok) & 0x00ffffffu;
+        if (!ok || handler == 0 || (handler & 1u) || handler == pc) {
+            continue;
+        }
+        libretro_host_debugAddTempBreakpoint(handler);
+        remote_run.trapVector[remote_run.trapCount] = vectors[i];
+        remote_run.trapHandler[remote_run.trapCount] = handler;
+        remote_run.trapCount++;
+    }
+    remote_run.armed = 1;
+}
+
+static int
+remote_readReg(const char *name, uint32_t *out)
+{
+    e9k_debug_processor_reg_t regs[REMOTE_MAX_REGS];
+    size_t count = 0;
+    if (!libretro_host_debugReadProcessorRegs(0, regs, REMOTE_MAX_REGS, &count)) {
+        return 0;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (SDL_strcasecmp(regs[i].name, name) == 0) {
+            *out = (uint32_t)regs[i].value;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void
+remote_appendLocation(remote_str_t *s, const char *prefix, uint32_t addr)
+{
+    remote_strAppendf(s, ",\"%s_pc\":\"0x%06X\"", prefix, (unsigned)addr);
+    char sym[160];
+    if (module_describeAddr(addr, sym, (int)sizeof(sym))) {
+        remote_strAppendf(s, ",\"%s_sym\":", prefix);
+        remote_strAppendJsonString(s, sym);
+    }
+    char file[PATH_MAX], func[160];
+    int line = 0;
+    if (remote_srcResolve(addr, file, sizeof(file), &line, func, sizeof(func))) {
+        remote_strAppendf(s, ",\"%s_file\":", prefix);
+        remote_strAppendJsonString(s, file);
+        remote_strAppendf(s, ",\"%s_line\":%d", prefix, line);
+        if (func[0]) {
+            remote_strAppendf(s, ",\"%s_func\":", prefix);
+            remote_strAppendJsonString(s, func);
+        }
+        char text[512];
+        if (remote_srcLineText(file, line, text, sizeof(text))) {
+            remote_strAppendf(s, ",\"%s_text\":", prefix);
+            remote_strAppendJsonString(s, text);
+        }
+    }
+}
+
+/* We stopped at an exception handler: name the exception and decode its stack frame. */
+static void
+remote_appendException(remote_str_t *s, uint32_t handler)
+{
+    int candidates[REMOTE_RUN_MAX_TRAPS];
+    int nc = 0;
+    for (int i = 0; i < remote_run.trapCount; ++i) {
+        if (remote_run.trapHandler[i] == handler) {
+            candidates[nc++] = remote_run.trapVector[i];
+        }
+    }
+    uint32_t sp = 0;
+    remote_readReg("A7", &sp);
+    int ok1 = 0, ok2 = 0, ok3 = 0;
+    uint16_t w0 = remote_read16(sp, &ok1);
+    uint32_t l2 = remote_read32(sp + 2, &ok2);
+    uint16_t w6 = remote_read16(sp + 6, &ok3);
+    int vector = nc ? candidates[0] : -1;
+    int is68010 = 0;
+    /* 68010+: SR, PC, then a format/vector-offset word naming the vector. */
+    if (ok3) {
+        for (int i = 0; i < nc; ++i) {
+            if ((w6 & 0x0fffu) == (uint16_t)(candidates[i] * 4)) {
+                vector = candidates[i];
+                is68010 = 1;
+                break;
+            }
+        }
+    }
+    uint16_t sr = w0;
+    uint32_t faultPc = l2 & 0x00ffffffu;
+    int haveAccess = 0;
+    uint32_t access = 0;
+    if (!is68010 && (vector == 2 || vector == 3)) {
+        /* 68000 bus/address error: status word, access address, instruction word, SR, PC. */
+        int ok = 0;
+        access = l2 & 0x00ffffffu;
+        haveAccess = 1;
+        sr = remote_read16(sp + 8, &ok);
+        faultPc = remote_read32(sp + 10, &ok) & 0x00ffffffu;
+    } else if (is68010) {
+        unsigned format = (w6 >> 12) & 0xfu;
+        if (format == 0xA || format == 0xB) {
+            int ok = 0;
+            access = remote_read32(sp + 0x10, &ok) & 0x00ffffffu;
+            haveAccess = ok;
+        } else if (format == 0x2) {
+            int ok = 0;
+            access = remote_read32(sp + 8, &ok) & 0x00ffffffu;   /* instruction address */
+            haveAccess = ok;
+        }
+    }
+    remote_strAppend(s, ",\"exception\":");
+    remote_strAppendJsonString(s, remote_vectorName(vector));
+    remote_strAppendf(s, ",\"vector\":%d", vector);
+    if (nc > 1 && !is68010) {
+        remote_strAppend(s, ",\"vector_candidates\":[");
+        for (int i = 0; i < nc; ++i) {
+            remote_strAppendf(s, "%s%d", i ? "," : "", candidates[i]);
+        }
+        remote_strAppend(s, "]");
+    }
+    remote_strAppendf(s, ",\"handler\":\"0x%06X\",\"frame_sr\":\"0x%04X\"", (unsigned)handler, (unsigned)sr);
+    remote_appendLocation(s, "fault", faultPc);
+    if (haveAccess) {
+        remote_strAppendf(s, ",\"access_addr\":\"0x%06X\"", (unsigned)access);
+    }
+    if (vector == 5 || (vector >= 32 && vector <= 47) || vector == 7 || vector == 6) {
+        remote_strAppend(s, ",\"note\":\"fault_pc is the instruction after the one that raised it\"");
+    } else if (!is68010 && (vector == 2 || vector == 3)) {
+        remote_strAppend(s, ",\"note\":\"68000 bus/address error: fault_pc can be 2-10 bytes past the faulting "
+                            "instruction; access_addr is the address it tried to use\"");
+    }
+}
+
+/* Says why execution is stopped (with leading comma): "stop":"exception|location|breakpoint|watchpoint|paused". */
+static void
+remote_appendStopInfo(remote_str_t *s, uint64_t logStart)
+{
+    uint32_t pc = 0;
+    if (!remote_readPc(&pc)) {
+        return;
+    }
+    pc &= 0x00ffffffu;
+    if (remote_run.armed) {
+        for (int i = 0; i < remote_run.trapCount; ++i) {
+            if (remote_run.trapHandler[i] == pc) {
+                remote_strAppend(s, ",\"stop\":\"exception\"");
+                remote_appendException(s, pc);
+                return;
+            }
+        }
+        if (remote_run.atSet && remote_run.at == pc) {
+            remote_strAppend(s, ",\"stop\":\"location\"");
+            return;
+        }
+    }
+    if (machine_findBreakpointByAddr(&debugger.machine, pc)) {
+        remote_strAppend(s, ",\"stop\":\"breakpoint\"");
+        return;
+    }
+    uint64_t oldest = remote_logOldestSeq();
+    for (uint64_t seq = logStart < oldest ? oldest : logStart; seq < remote.logSeq; ++seq) {
+        const char *t = remote.log[seq % REMOTE_LOG_CAP].text;
+        if (t && strncmp(t, "watchbreak:", 11) == 0) {
+            remote_strAppend(s, ",\"stop\":\"watchpoint\",\"watch\":");
+            remote_strAppendJsonString(s, t);
+            return;
+        }
+    }
+    remote_strAppend(s, ",\"stop\":\"paused\"");
+}
+
+/* Kickstart's Supervisor() enters supervisor mode by provoking a privilege violation from
+ * inside ROM and recognising it in its handler. That is the OS working, not a fault: when a
+ * run stops on one, resume and set the trap again once execution has moved on. */
+static int
+remote_runSkipOsException(void)
+{
+    if (!remote_run.armed || !target || target->coreIndex != TARGET_AMIGA) {
+        return 0;
+    }
+    uint32_t pc = 0;
+    if (!remote_readPc(&pc)) {
+        return 0;
+    }
+    pc &= 0x00ffffffu;
+    int isPriv = 0;
+    for (int i = 0; i < remote_run.trapCount; ++i) {
+        if (remote_run.trapHandler[i] == pc && remote_run.trapVector[i] == 8) {
+            isPriv = 1;
+        }
+    }
+    if (!isPriv) {
+        return 0;
+    }
+    uint32_t sp = 0;
+    int ok = 0;
+    remote_readReg("A7", &sp);
+    uint32_t faultPc = remote_read32(sp + 2, &ok) & 0x00ffffffu;   /* group 2 frame: SR, PC */
+    if (!ok || faultPc < 0xF80000u) {
+        return 0;
+    }
+    remote_run.osSkipped++;
+    remote_run.rearmHandler = pc;
+    remote_resume();
+    return 1;
+}
+
+static int
+remote_runTextHit(void)
+{
+    if (!remote_run.text[0]) {
+        return 0;
+    }
+    uint64_t oldest = remote_logOldestSeq();
+    if (remote_run.textSeq < oldest) {
+        remote_run.textSeq = oldest;
+    }
+    for (; remote_run.textSeq < remote.logSeq; ++remote_run.textSeq) {
+        const char *t = remote.log[remote_run.textSeq % REMOTE_LOG_CAP].text;
+        if (t && strstr(t, remote_run.text)) {
+            snprintf(remote_run.textHit, sizeof(remote_run.textHit), "%s", t);
+            remote_run.textSeq++;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void
+remote_finishRun(const char *reason)
+{
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"reason\":");
+    remote_strAppendJsonString(&s, reason);
+    if (strcmp(reason, "text") == 0) {
+        remote_strAppend(&s, ",\"text_line\":");
+        remote_strAppendJsonString(&s, remote_run.textHit);
+    }
+    if (remote_isPaused()) {
+        remote_appendStopInfo(&s, remote.pendingLogStart);
+    }
+    remote_strAppendf(&s, ",\"frames_run\":%llu", (unsigned long long)(debugger.frameCounter - remote_run.startFrame));
+    if (remote_run.osSkipped) {
+        remote_strAppendf(&s, ",\"os_exceptions_passed\":%d", remote_run.osSkipped);
+    }
+    remote_appendState(&s);
+    remote_appendOutput(&s, remote.pendingLogStart);
+    remote_runDisarm();
+    remote.pending = REMOTE_PENDING_NONE;
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdRun(int argc, char **argv)
+{
+    uint32_t timeoutMs = 60000, frames = 0, vbr = 0;
+    int catchExceptions = 1, traps = 0;
+    const char *at = NULL;
+    const char *text = NULL;
+    for (int i = 1; i < argc; ++i) {
+        const char *a = argv[i];
+        if (strncmp(a, "timeout=", 8) == 0) {
+            if (!remote_parseU32(a + 8, &timeoutMs)) {
+                goto usage;
+            }
+        } else if (strncmp(a, "frames=", 7) == 0) {
+            if (!remote_parseU32(a + 7, &frames)) {
+                goto usage;
+            }
+        } else if (strncmp(a, "vbr=", 4) == 0) {
+            if (!remote_parseAddr(a + 4, &vbr)) {
+                goto usage;
+            }
+        } else if (strncmp(a, "at=", 3) == 0 && a[3]) {
+            at = a + 3;
+        } else if (strcmp(a, "at") == 0 && i + 1 < argc) {
+            at = argv[++i];
+        } else if (strncmp(a, "text=", 5) == 0 && a[5]) {
+            text = a + 5;
+        } else if (strcmp(a, "text") == 0 && i + 1 < argc) {
+            text = argv[++i];
+        } else if (strcmp(a, "nocatch") == 0) {
+            catchExceptions = 0;
+        } else if (strcmp(a, "traps") == 0) {
+            traps = 1;
+        } else {
+            goto usage;
+        }
+    }
+    memset(&remote_run, 0, sizeof(remote_run));
+    remote_run.vbr = vbr & 0x00fffffcu;
+    if (at) {
+        uint64_t before = remote.logSeq;
+        if (!console_cmd_break_resolveLocation("run", at, &remote_run.at)) {
+            remote_str_t s = {0};
+            remote_strAppend(&s, "{\"ok\":false,\"error\":");
+            remote_strAppendJsonString(&s, "could not resolve the at= location");
+            remote_appendOutput(&s, before);
+            remote_sendReply(&s);
+            return;
+        }
+        remote_run.at &= 0x00ffffffu;
+        remote_run.atSet = 1;
+    }
+    if (text) {
+        snprintf(remote_run.text, sizeof(remote_run.text), "%s", text);
+    }
+    remote_startPending(REMOTE_PENDING_RUN, timeoutMs);
+    remote_run.textSeq = remote.logSeq;
+    remote_run.startFrame = debugger.frameCounter;
+    remote_run.frameLimit = frames;
+    uint32_t pc = 0;
+    remote_readPc(&pc);
+    pc &= 0x00ffffffu;
+    if (catchExceptions) {
+        remote_runArmExceptions(traps, pc);
+    }
+    remote_run.armed = 1;
+    if (remote_run.atSet && remote_run.at != pc) {
+        libretro_host_debugAddTempBreakpoint(remote_run.at);
+    }
+    remote_resume();
+    return;
+usage:
+    remote_replyError("usage: run [at=<addr|symbol|file:line>] [text=<string> | text \"<string with spaces>\"] "
+                      "[frames=N] [timeout=ms] [nocatch] [traps] [vbr=<addr>]");
+}
+
 /* step / next / finish / stepi: run the console command, then reply once execution stops. */
 static void
 remote_cmdStep(const char *cmd, int argc, char **argv)
@@ -2285,6 +2721,8 @@ remote_handleLine(char *line)
         remote_cmdSaveState(argc, argv);
     } else if (strcmp(cmd, "loadstate") == 0) {
         remote_cmdLoadState(argc, argv);
+    } else if (strcmp(cmd, "run") == 0) {
+        remote_cmdRun(argc, argv);
     } else if (strcmp(cmd, "source") == 0) {
         remote_cmdSource(argc, argv);
     } else if (strcmp(cmd, "stack") == 0) {
@@ -2350,6 +2788,27 @@ remote_servicePending(void)
         } else if (timedOut) {
             remote_pause();
             remote_finishPending("timeout");
+        }
+        break;
+    case REMOTE_PENDING_RUN:
+        if (remote_run.rearmHandler && !remote_isPaused()) {
+            libretro_host_debugAddTempBreakpoint(remote_run.rearmHandler);
+            remote_run.rearmHandler = 0;
+        }
+        if (remote_isPaused() && remote_runSkipOsException()) {
+            break;
+        }
+        if (remote_isPaused()) {
+            remote_finishRun("stopped");
+        } else if (remote_runTextHit()) {
+            remote_pause();
+            remote_finishRun("text");
+        } else if (remote_run.frameLimit && debugger.frameCounter - remote_run.startFrame >= remote_run.frameLimit) {
+            remote_pause();
+            remote_finishRun("frames");
+        } else if (timedOut) {
+            remote_pause();
+            remote_finishRun("timeout");
         }
         break;
     case REMOTE_PENDING_PRESS:

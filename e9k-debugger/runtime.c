@@ -59,6 +59,7 @@ runtime_drainDebugText(void)
                 dbgLine[dbgLineLen] = '\0';
                 if (dbgLineLen > 0) {
                     linebuf_push(&debugger.console, dbgLine);
+                    remote_onDebugOutput(0, dbgLine);
                 }
                 smoke_test_captureDiskRead(dbgLine, debugger.frameCounter);
                 dbgLineLen = 0;
@@ -70,6 +71,7 @@ runtime_drainDebugText(void)
                 dbgLine[dbgLineLen] = '\0';
                 if (dbgLineLen > 0) {
                     linebuf_push(&debugger.console, dbgLine);
+                    remote_onDebugOutput(0, dbgLine);
                 }
                 dbgLineLen = 0;
             }

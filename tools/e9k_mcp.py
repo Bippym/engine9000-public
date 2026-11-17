@@ -130,6 +130,22 @@ TOOLS = [
            "filter": {"type": "string", "description": "For syms: substring to match (default all)."},
            "limit": {"type": "integer", "description": "For syms: maximum results (default 200)."}},
           ["action"]),
+    _tool("e9k_run_until",
+          "Resume the program and stop when something happens, saying what: a CPU exception (bus/address "
+          "error, illegal instruction, divide by zero, CHK, TRAPV, privilege violation, line-A/F, format "
+          "error; caught by default, with the faulting PC, its source line and the accessed address, plus "
+          "the call stack and registers), a breakpoint or watchpoint, reaching `at` (address, symbol or "
+          "file:line), the program printing `text` to e9k's debug console, `frames` frames passing, or the "
+          "timeout. The answer to 'run it until it crashes / until X and tell me why it stopped'. "
+          "Note: the Mega Drive core does not emulate address errors; Kickstart's own privilege violations "
+          "(Supervisor()) are passed over.",
+          {"at": {"type": "string", "description": "Stop when execution reaches this address, symbol or file:line."},
+           "text": {"type": "string", "description": "Stop when the program prints a line containing this (debug console)."},
+           "frames": {"type": "integer", "description": "Stop after this many frames."},
+           "timeout_ms": {"type": "integer", "description": "Give up after this long (default 60000)."},
+           "catch_exceptions": {"type": "boolean", "description": "Stop on CPU exceptions (default true)."},
+           "traps": {"type": "boolean", "description": "Also stop on TRAP #0-15 (default false)."},
+           "vbr": {"type": "string", "description": "Vector base if the program moved it (68010+), default 0."}}),
     _tool("e9k_source",
           "Source-level view of the developer's program (needs a debug build: --elf with DWARF for Neo Geo / "
           "Mega Drive, --hunk with line debug for Amiga, plus source_dir and toolchain_prefix at launch). "
@@ -437,6 +453,62 @@ def _where_text(r):
     return "  ".join(parts)
 
 
+def t_run_until(a, port):
+    line = "run"
+    if a.get("at"):
+        line += f" at {_q(a['at'])}"
+    if a.get("text"):
+        line += f" text {_q(a['text'])}"
+    if a.get("frames"):
+        line += f" frames={int(a['frames'])}"
+    timeout = int(a.get("timeout_ms") or 60000)
+    line += f" timeout={timeout}"
+    if a.get("catch_exceptions") is False:
+        line += " nocatch"
+    if a.get("traps"):
+        line += " traps"
+    if a.get("vbr"):
+        line += f" vbr={a['vbr']}"
+    reply = _cmd(line, port, timeout=timeout / 1000 + 60)
+    stop = reply.get("stop") or reply.get("reason")
+    out = []
+    if reply.get("reason") == "text":
+        out.append(f"stopped: the program printed {reply.get('text_line')!r}")
+    elif reply.get("reason") in ("frames", "timeout"):
+        out.append(f"stopped: {reply['reason']} after {reply.get('frames_run')} frames (nothing else happened)")
+    elif stop == "exception":
+        out.append(f"stopped: {reply.get('exception', 'exception').upper()} (vector {reply.get('vector')})")
+        fault = reply.get("fault_pc", "?")
+        if reply.get("fault_file"):
+            where = f"{reply.get('fault_func', '')} {os.path.basename(reply['fault_file'].replace(chr(92), '/'))}:{reply.get('fault_line')}"
+            fault += f"  {where.strip()}"
+            if reply.get("fault_text") is not None:
+                fault += f"  | {reply['fault_text'].strip()}"
+        elif reply.get("fault_sym"):
+            fault += f"  {reply['fault_sym']}"
+        out.append(f"fault at {fault}")
+        if reply.get("access_addr"):
+            out.append(f"accessed address {reply['access_addr']}")
+        if reply.get("note"):
+            out.append(f"note: {reply['note']}")
+        out.append(f"(now in the handler at {reply.get('handler')}, after {reply.get('frames_run')} frames)")
+        try:
+            out.append(t_source({"action": "stack", "max": 8}, port)[0]["text"])
+            out.append(t_regs({}, port)[0]["text"])
+        except (ToolError, e9k_remote.RemoteError):
+            pass
+    else:
+        out.append(f"stopped: {stop} at {_where_text(reply)} after {reply.get('frames_run')} frames")
+        if reply.get("watch"):
+            out.append(reply["watch"])
+    if reply.get("os_exceptions_passed"):
+        out.append(f"({reply['os_exceptions_passed']} OS-internal exceptions passed over)")
+    lines = [l for l in reply.get("output", []) if not l.startswith("remote:")]
+    if lines:
+        out.append("program/console output: " + " / ".join(lines[-8:]))
+    return _text("\n".join(out))
+
+
 def t_source(a, port):
     action = a["action"]
     if action == "eval":
@@ -634,7 +706,7 @@ HANDLERS = {
     "e9k_screenshot": t_screenshot, "e9k_run": t_run, "e9k_input": t_input,
     "e9k_read": t_read, "e9k_write": t_write, "e9k_regs": t_regs, "e9k_disasm": t_disasm,
     "e9k_breakpoint": t_breakpoint, "e9k_module": t_module, "e9k_profile": t_profile,
-    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_state": t_state, "e9k_console": t_console,
+    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_run_until": t_run_until, "e9k_state": t_state, "e9k_console": t_console,
     "e9k_log": t_log, "e9k_command": t_command,
 }
 
@@ -670,7 +742,8 @@ def handle(msg):
                          "serverInfo": SERVER_INFO,
                          "instructions": "Drive e9k-debugger: e9k_launch a game (with hunk/elf, source_dir and "
                                          "toolchain_prefix for source-level debugging), e9k_run frames, e9k_screenshot "
-                                         "to look, e9k_input to play, e9k_source/e9k_step/e9k_breakpoint to debug at "
+                                         "to look, e9k_input to play, e9k_run_until to run until a crash or condition, "
+                                         "e9k_source/e9k_step/e9k_breakpoint to debug at "
                                          "source level, e9k_read/e9k_regs/e9k_disasm for raw state, e9k_profile/"
                                          "e9k_chipset for performance and hardware, e9k_stop when done."})
     elif method == "ping":
