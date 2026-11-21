@@ -51,6 +51,8 @@ meantime are queued and handled afterwards.
 | `unbreak <addr\|all>` | Remove one breakpoint or all of them. |
 | `module load\|map\|locate\|base\|sym\|where\|addr\|list\|unload ...` | The `module` console command (see Symbol modules), handled directly so quoted paths with spaces work. |
 | `modules` | Loaded symbol modules, their hunks and where they were found (see Symbol modules). |
+| `history [on\|off\|clear\|replay on\|off]` | The rolling state history: `enabled`, `oldest` / `newest` frame, `exact_from`, `count`, `levels`, `used_bytes` / `max_bytes`, `seconds_exact` (see Time travel). `on` starts an empty history. |
+| `seek <frame>` / `rewind <n>` | Pause and restore a recorded frame (or `n` frames back); reply has `requested`, `restored`, `exact`, `inputs_exact`. |
 | `smoke [status\|mark]` | The smoke tester's mode (`none`, `record`, `compare`) and folder. `mark` ends a `--make-smoke` recording at this frame (see Regression baselines). |
 | `syms [filter] [limit]` | Symbols of located modules with their current addresses (default limit 500; `*` for all). |
 | `where <addr\|symbol>` | The module symbol an address is in, as `Name` or `Name+$12`. |
@@ -113,6 +115,35 @@ Without debug info everything still works by address and symbol module.
 - Debug-console text arrives once per frame, so a `text` stop happens within the frame the line was
   printed, a little after it. `at` stops on the exact instruction.
 - `wait`, `frames` and the step commands also report `stop` (`breakpoint`, `watchpoint`, `paused`).
+
+## Time travel
+
+e9k can keep a rolling history of the machine state (`state_buffer.c`: keyframes plus deltas). `history on`
+starts it (the launcher does this, and sizes it with `E9K_STATE_BUFFER_BYTES`, 1 GiB by default; e9k's own
+default is 512 MB). It is off while recording or replaying a smoke baseline.
+
+- Cost: about 6 KB per frame on the Mega Drive test ROM and 60-85 KB on an AGA Amiga game. Half of the budget
+  holds every frame (`exact_from` .. `newest`); older frames are thinned to every 2nd, 4th, ... so the history
+  reaches further back but sparsely. `seconds_exact` says how long the exact part is (2 minutes of AGA needs
+  about 1 GiB). `seek` on a thinned frame restores the nearest older one and replies `"exact":false`.
+- `seek <frame>` / `rewind <n>` pause and restore the machine to that frame. Registers, memory, screenshots
+  and disassembly then show that moment. The frames after it stay in the history until execution resumes, so
+  you can seek forward again; resuming drops them (as the UI's seek bar does).
+- Every input that reaches the core is logged with the frame it took effect on (`input_journal.c`, hooked
+  into libretro_host's input functions): the window's keyboard, mouse and gamepad as well as `press`,
+  `input`, `click`, `mouse` and `key`. After a seek, running on replays them on the same frames and restores
+  the buttons that were held, so the program re-runs as it did. A new input after a seek discards the
+  recorded future and starts a new timeline. `history replay off` makes a seek drop the future instead.
+  `loadstate` and memory `write`s are not logged. `inputs_exact` is false if the log overflowed (262144 events).
+- `history` also reports `replay`, `inputs_logged` and `inputs_to_replay` (events waiting to be replayed).
+- The same commands work in the UI's console (`history`, `seek <frame>`, `rewind <n>`; `console_cmd_history.c`),
+  and the UI's seek bar and frame step back replay the inputs too (`time_travel.c` is shared by all three).
+- Exactness: on the Mega Drive a replay is bit-exact (the test checks every frame). On the Amiga, restoring a
+  state is close but not cycle-exact: after replaying 150 frames of an AGA game one register (a timing-dependent
+  value) and some chip RAM differed from the original run, although two replays from the same frame agree with
+  each other. A crash that depends on exact beam or CIA timing may therefore not reproduce; code-driven ones do.
+- `run rewind=N ...` rewinds N frames and then runs to the stop condition: after a crash, rewind past the
+  cause, set a breakpoint or watchpoint (`console watch ...`), and `run` again to see what led to it.
 
 ## Symbol modules
 
@@ -196,8 +227,9 @@ stack, eval), `e9k_step`
 (step/next/finish/stepi), `e9k_module` (symbol modules), `e9k_profile` (run N frames
 under the profiler and report hotspots by symbol), `e9k_chipset` (Amiga custom registers, copper list,
 executed copper, register write log, checkpoints), `e9k_state`, `e9k_console`,
-`e9k_log`, `e9k_regression` (record a baseline, compare a later build against it), and `e9k_command` (raw
-protocol line). Every tool takes an optional `port`.
+`e9k_log`, `e9k_regression` (record a baseline, compare a later build against it), `e9k_time_travel`
+(history, seek, rewind; `e9k_run_until` takes `rewind`), and `e9k_command` (raw protocol line).
+`e9k_launch` keeps the history on unless `history=false`. Every tool takes an optional `port`.
 
 `tools/e9k_remote.py` is the shared library behind both the CLI and the MCP server. Set `E9K_EXTRA_ARGS`
 to add debugger arguments to every launch (for example `--no-opengl` on a machine without a GPU).
@@ -222,7 +254,8 @@ with `--smoke-no-audio` to find the first differing frame. `--smoke-threshold N`
 
 `python e9k-debugger/tests/remote_test.py` checks every command group against BIOS-free Mega Drive test ROMs:
 run control, memory, registers, disassembly, breakpoints, save states, screenshots, input, the log, symbol
-modules, the profiler, run-until exception catching and a smoke baseline round trip. With
+modules, the profiler, run-until exception catching, time travel (history, seek, input replay, re-running to
+a crash) and a smoke baseline round trip. With
 `--kickstarts DIR` (a Kickstart 2.0+ ROM) it also checks source-level debugging and an Amiga address error on
 `tests/amiga/vasm`. `.github/workflows/remote-control.yml` builds the debugger and the Mega Drive core on
 Ubuntu and runs it on every push.
@@ -232,4 +265,5 @@ Ubuntu and runs it on every push.
 `tools/make-md-test-rom.py out.bin` writes a tiny Mega Drive ROM that needs no BIOS.
 It loops incrementing a 32-bit counter at `$FF0000`, which makes it useful for
 checking the remote interface without a real game. `--crash illegal|address|zerodiv` makes it fault after
-300000 iterations instead, with a separate handler per exception vector.
+300000 iterations instead, with a separate handler per exception vector. `--input` makes the counter advance
+only while pad 1's B button is held, so a run depends on its inputs.

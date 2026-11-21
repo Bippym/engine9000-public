@@ -29,6 +29,7 @@
 #include "settings.h"
 #include "debugger.h"
 #include "remote.h"
+#include "time_travel.h"
 
 static void
 runtime_executeNextFrame(void);
@@ -263,6 +264,7 @@ runtime_executeNextFrame(void)
         }
     } else {
         input_record_applyFrame(debugger.frameCounter + 1);
+        time_travel_beforeFrame(debugger.frameCounter + 1);
         runtime_executeFrame(DEBUGGER_RUNMODE_CAPTURE, 0);
     }
 }
@@ -377,6 +379,7 @@ runtime_runLoop(void)
                         } else if (debugger.frameStepPending < 0) {
                             runtime_executeFrame(DEBUGGER_RUNMODE_RESTORE, debugger.frameCounter - 2);
                             debugger.frameCounter -= 2;
+                            time_travel_uiSeeked(debugger.frameCounter);
                         }
                         debugger.frameStepPending = 0;
                         ui_refreshOnPause();
@@ -391,6 +394,7 @@ runtime_runLoop(void)
                             debugger.frameTimeAccum = 0.0;
                             for (int frameIndex = 0; frameIndex < mult; ++frameIndex) {
                                 input_record_applyFrame(debugger.frameCounter + 1);
+                                time_travel_beforeFrame(debugger.frameCounter + 1);
                                 runtime_executeFrame(DEBUGGER_RUNMODE_CAPTURE, 0);
                             }
                         } else {

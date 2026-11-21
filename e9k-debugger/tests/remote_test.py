@@ -4,7 +4,8 @@
 Needs only a built debugger and its Mega Drive core: it writes its own BIOS-free test ROMs
 (tools/make-md-test-rom.py), runs the debugger headless, and checks every command group:
 run control, memory, registers, disassembly, breakpoints, save states, screenshots, input,
-the log, symbol modules, the profiler, run-until exception catching and smoke baselines.
+the log, symbol modules, the profiler, run-until exception catching, time travel (history,
+seek, input replay) and smoke baselines.
 
 With --kickstarts DIR (a folder with a Kickstart 2.0+ ROM, e.g. "Kickstart v2.05 ...A600...rom"),
 it also checks source-level debugging and an Amiga address error on tests/amiga/vasm.
@@ -186,6 +187,84 @@ def test_smoke(c, work):
     c.check("smoke: same build passes", r["passed"], str(r.get("messages")))
 
 
+def test_time_travel(c, work):
+    """History, seek/rewind, input replay and re-running to a crash."""
+    rom = os.path.join(work, "tt_input.bin")
+    with open(rom, "wb") as f:
+        f.write(mdrom.build("input"))
+
+    def counter():
+        return int(c.cmd("read 0xFF0000 4").get("hex", "0"), 16)
+
+    e9k_remote.launch(["--megadrive", "--rom", rom], port=c.port, headless=True)
+    try:
+        r = c.ok("history is on after launch", "history")
+        c.check("history: enabled", r.get("enabled") is True, str(r))
+        c.ok("history off", "history off")
+        r = c.cmd("seek 5")
+        c.check("seek refuses while history is off", r.get("ok") is False, str(r))
+        c.ok("history on", "history on")
+        c.ok("frames 30", "frames 30")
+        f0 = c.ok("status", "status").get("frame")
+        c.ok("press b for 20 frames", "press b 20")
+        seen = {}
+        for _ in range(40):
+            f = c.cmd("frames 1").get("frame")
+            seen[f] = counter()
+        end = max(seen)
+        h = c.ok("history range", "history")
+        c.check("history: records every frame", h.get("count", 0) >= 60 and h.get("newest", 0) >= end - 1, str(h))
+        c.check("history: reports capacity", h.get("max_bytes", 0) > 0 and h.get("used_bytes", 0) > 0, str(h))
+
+        r = c.ok("seek before the press", f"seek {f0}")
+        c.check("seek: exact", r.get("exact") is True and r.get("restored") == f0 and r.get("paused") is True, str(r))
+        c.check("seek: machine is back at that moment", counter() == 0, "counter should still be 0")
+        mismatches = 0
+        for _ in range(end - f0):
+            f = c.cmd("frames 1").get("frame")
+            if f in seen and counter() != seen[f]:
+                mismatches += 1
+        c.check("replay: recorded inputs reproduce every frame", mismatches == 0, f"{mismatches} differing frames")
+
+        r = c.ok("run with rewind", f"run rewind={end - f0} frames={end - f0}", timeout=60)
+        c.check("run rewind: replays to the same state", r.get("reason") == "frames" and counter() == seen[end],
+                f"{r.get('reason')} {counter()} vs {seen[end]}")
+
+        c.ok("seek back again", f"seek {f0}")
+        c.ok("press b for 5 frames (a new timeline)", "press b 5")
+        c.ok("run on", f"frames {end - f0 - 5}")
+        c.check("a new input discards the recorded future", 0 < counter() < seen[end] // 2,
+                f"{counter()} vs original {seen[end]}")
+
+        r = c.ok("rewind", "rewind 10")
+        c.check("rewind: ten frames back", r.get("exact") is True and r.get("paused") is True, str(r))
+        out = c.ok("console history", "console history").get("output", [])
+        c.check("console history reports the range", any("history: frames" in l for l in out), str(out))
+        out = c.ok("console rewind", "console rewind 5").get("output", [])
+        c.check("console rewind restores a frame", any("rewind: at frame" in l for l in out), str(out))
+        c.check("console rewind leaves the machine paused", c.ok("status after rewind", "status").get("paused") is True)
+        c.ok("history clear", "history clear")
+        c.check("history clear empties it", c.ok("history", "history").get("count") == 0)
+    finally:
+        e9k_remote.stop(c.port)
+
+    crash = os.path.join(work, "tt_crash.bin")
+    write_rom(crash, "illegal")
+    e9k_remote.launch(["--megadrive", "--rom", crash], port=c.port, headless=True)
+    try:
+        first = c.ok("run to the crash", "run timeout=60000", timeout=90)
+        c.check("crash: illegal instruction", first.get("exception") == "illegal instruction", str(first.get("stop")))
+        c.ok("history after the crash", "history")
+        r = c.ok("rewind before the crash", "rewind 20")
+        c.check("crash: rewound", r.get("frame", 0) < first.get("frame", 0), str(r.get("frame")))
+        second = c.ok("run to the crash again", "run timeout=60000", timeout=90)
+        c.check("crash: reproduced at the same PC and frame",
+                second.get("fault_pc") == first.get("fault_pc") and second.get("frame") == first.get("frame"),
+                f"{first.get('fault_pc')}@{first.get('frame')} vs {second.get('fault_pc')}@{second.get('frame')}")
+    finally:
+        e9k_remote.stop(c.port)
+
+
 def test_amiga_source(c, work, kickstarts, kickstart_file):
     vasm = os.path.join(REPO, "e9k-debugger", "tests", "amiga", "vasm")
     uae = os.path.join(work, "vasm.uae")
@@ -244,6 +323,7 @@ def main():
     c = Checker(opts.port)
     groups = [("Mega Drive commands", lambda: test_megadrive(c, work)),
               ("run until", lambda: test_run_until(c, work)),
+              ("time travel", lambda: test_time_travel(c, work)),
               ("smoke baseline", lambda: test_smoke(c, work))]
     if opts.kickstarts:
         groups.append(("Amiga source level", lambda: test_amiga_source(c, work, opts.kickstarts, opts.kickstart_file)))

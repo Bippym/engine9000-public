@@ -23,6 +23,7 @@
 #include "libretro_host.h"
 #include "debugger.h"
 #include "input_record.h"
+#include "input_journal.h"
 #include "alloc.h"
 #include "machine.h"
 #include "smoke_test.h"
@@ -2088,6 +2089,7 @@ libretro_host_setJoypadState(unsigned port, unsigned id, int pressed)
         libretro_host.inputMask[port] &= ~bit;
     }
     input_record_recordJoypad(debugger.frameCounter + 1, port, id, pressed);
+    input_journal_joypad(debugger.frameCounter + 1, port, id, pressed);
 }
 
 void
@@ -2098,6 +2100,7 @@ libretro_host_clearJoypadState(void)
     }
     memset(libretro_host.inputMask, 0, sizeof(libretro_host.inputMask));
     input_record_recordClear(debugger.frameCounter + 1);
+    input_journal_clear(debugger.frameCounter + 1);
 }
 
 void
@@ -2131,6 +2134,7 @@ libretro_host_addMouseMotion(unsigned port, int dx, int dy)
         return;
     }
     input_record_recordCoreMouseMotion(debugger.frameCounter + 1, (int)port, dx, dy);
+    input_journal_mouseMotion(debugger.frameCounter + 1, port, dx, dy);
     if (port == LIBRETRO_HOST_MAX_PORTS) {
         for (unsigned idx = 0; idx < LIBRETRO_HOST_MAX_PORTS; ++idx) {
             libretro_host.mousePendingX[idx] += dx;
@@ -2155,6 +2159,7 @@ libretro_host_setMouseButton(unsigned port, unsigned id, int pressed)
         return;
     }
     input_record_recordCoreMouseButton(debugger.frameCounter + 1, (int)port, id, pressed);
+    input_journal_mouseButton(debugger.frameCounter + 1, port, id, pressed);
     uint32_t bit = 1u << id;
     if (port == LIBRETRO_HOST_MAX_PORTS) {
         for (unsigned idx = 0; idx < LIBRETRO_HOST_MAX_PORTS; ++idx) {
@@ -2201,6 +2206,7 @@ libretro_host_sendKeyEvent(unsigned keycode, uint32_t character,
         libretro_host.keyboardCb(pressed ? true : false, keycode, character, modifiers);
     }
     input_record_recordKey(debugger.frameCounter + 1, keycode, character, modifiers, pressed);
+    input_journal_key(debugger.frameCounter + 1, keycode, character, modifiers, pressed);
 }
 
 bool

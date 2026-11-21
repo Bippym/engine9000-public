@@ -58,6 +58,10 @@ typedef int remote_socket_t;
 #include "libretro_host.h"
 #include "machine.h"
 #include "module.h"
+#include "runtime.h"
+#include "state_buffer.h"
+#include "input_journal.h"
+#include "time_travel.h"
 #include "target.h"
 #include "analyse.h"
 #include "smoke_test.h"
@@ -124,7 +128,8 @@ static struct {
 enum {
     REMOTE_INPUT_JOYPAD = 0,
     REMOTE_INPUT_MOUSE,
-    REMOTE_INPUT_KEY
+    REMOTE_INPUT_KEY,
+    REMOTE_INPUT_MOTION
 };
 
 static unsigned
@@ -137,7 +142,7 @@ remote_mousePort(void)
 }
 
 static void
-remote_setHeld(int input, unsigned port, unsigned id, int pressed)
+remote_applyInput(int input, unsigned port, unsigned id, int pressed, int dx, int dy)
 {
     switch (input) {
     case REMOTE_INPUT_MOUSE:
@@ -146,10 +151,26 @@ remote_setHeld(int input, unsigned port, unsigned id, int pressed)
     case REMOTE_INPUT_KEY:
         libretro_host_sendKeyEvent(id, (pressed && id < 128) ? id : 0, 0, pressed);
         break;
+    case REMOTE_INPUT_MOTION:
+        libretro_host_addMouseMotion(port, dx, dy);
+        break;
     default:
         libretro_host_setJoypadState(port, id, pressed);
         break;
     }
+}
+
+/* Inputs are journalled for time travel by libretro_host (input_journal.c). */
+static void
+remote_setHeldEx(int input, unsigned port, unsigned id, int pressed, int dx, int dy)
+{
+    remote_applyInput(input, port, id, pressed, dx, dy);
+}
+
+static void
+remote_setHeld(int input, unsigned port, unsigned id, int pressed)
+{
+    remote_applyInput(input, port, id, pressed, 0, 0);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -702,13 +723,15 @@ remote_cmdHelp(void)
         "savestate <path> | loadstate <path> - save/load the emulator state to a file",
         "breakpoints                  - list breakpoints (add them with: console break <addr|symbol|file:line>)",
         "unbreak <addr|all>           - remove one breakpoint or all of them",
+        "history [on|off|clear|replay on|off] - rolling state history: range, capacity, enable; input replay",
+        "seek <frame> | rewind <n>    - pause and restore a recorded frame; frames after it are dropped on resume",
         "smoke [status|mark]          - smoke-test (regression baseline) mode; mark ends a --make-smoke recording at this frame",
         "module load|map|locate|base|sym|where|addr|list|unload ... - symbol modules (as the console command; quoted paths allowed)",
         "modules                      - loaded symbol modules and where they are (load with: console module load ...)",
         "syms [filter] [limit]        - symbols of located modules with their current addresses",
         "where <addr|symbol>          - which module symbol an address is in",
         "(addresses may be given as module symbols: Name, Name+0x10, module:Name)",
-        "run [at=LOC] [text=STR] [frames=N] [timeout=ms] [nocatch] [traps] [vbr=ADDR] - resume until an exception "
+        "run [at=LOC] [text=STR] [frames=N] [rewind=N] [timeout=ms] [nocatch] [traps] [vbr=ADDR] - resume until an exception "
         "(caught by default, frame decoded), a breakpoint/watchpoint, LOC is reached, the program prints STR, N frames pass, or timeout",
         "source [addr|symbol|file:line] [context=N] - source around the PC (or a place), with file, line, function",
         "stack [max]                  - call stack, each frame with function, file, line and source text",
@@ -919,6 +942,89 @@ remote_cmdDisasm(int argc, char **argv)
         addr += (uint32_t)len;
     }
     remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+/* history [on|off|clear]: e9k's rolling state buffer (keyframes + deltas, older history thinned).
+ * Fields: enabled, frame, count, oldest/newest (frame numbers), exact_from (every frame is kept from
+ * here on), levels (frames stored per thinning level), used_bytes/max_bytes, seconds_exact, inputs_logged /
+ * inputs_to_replay (the input journal). */
+static void
+remote_appendHistory(remote_str_t *s)
+{
+    state_buffer_info_t info;
+    input_journal_info_t inputs;
+    state_buffer_getInfo(&info);
+    input_journal_getInfo(&inputs);
+    remote_strAppendf(s, ",\"enabled\":%s,\"frame\":%llu,\"count\":%llu,\"oldest\":%llu,\"newest\":%llu,"
+                         "\"exact_from\":%llu,\"used_bytes\":%llu,\"max_bytes\":%llu,\"levels\":[",
+                      info.rollingPaused ? "false" : "true", (unsigned long long)debugger.frameCounter,
+                      (unsigned long long)info.count, (unsigned long long)info.oldestFrameNo,
+                      (unsigned long long)info.newestFrameNo, (unsigned long long)info.exactOldestFrameNo,
+                      (unsigned long long)info.usedBytes, (unsigned long long)info.maxBytes);
+    for (int i = 0; i < info.levels; ++i) {
+        remote_strAppendf(s, "%s%llu", i ? "," : "", (unsigned long long)info.levelCount[i]);
+    }
+    double fps = libretro_host_getTimingFps();
+    if (fps < 1.0) {
+        fps = 60.0;
+    }
+    double exactFrames = info.count ? (double)(info.newestFrameNo - info.exactOldestFrameNo + 1) : 0.0;
+    remote_strAppendf(s, "],\"seconds_exact\":%.1f,\"replay\":%s,\"inputs_logged\":%llu,\"inputs_to_replay\":%llu", exactFrames / fps,
+                      inputs.replay ? "true" : "false",
+                      (unsigned long long)inputs.logged, (unsigned long long)inputs.toReplay);
+}
+
+static void
+remote_cmdHistory(int argc, char **argv)
+{
+    if (argc >= 2) {
+        if (strcmp(argv[1], "on") == 0) {
+            time_travel_setHistory(1);
+        } else if (strcmp(argv[1], "off") == 0) {
+            time_travel_setHistory(0);
+        } else if (strcmp(argv[1], "clear") == 0) {
+            time_travel_clearHistory();
+        } else if (strcmp(argv[1], "replay") == 0 && argc >= 3 &&
+                   (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
+            input_journal_setReplay(strcmp(argv[2], "on") == 0);
+        } else {
+            remote_replyError("usage: history [on|off|clear|replay on|off]");
+            return;
+        }
+    }
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true");
+    remote_appendHistory(&s);
+    remote_sendReply(&s);
+}
+
+/* seek <frame> / rewind <n> */
+static void
+remote_cmdSeek(const char *cmd, int argc, char **argv)
+{
+    uint32_t arg = 0;
+    if (argc < 2 || !remote_parseU32(argv[1], &arg)) {
+        remote_replyError(strcmp(cmd, "rewind") == 0 ? "usage: rewind <frames>" : "usage: seek <frame>");
+        return;
+    }
+    uint64_t want = arg;
+    if (strcmp(cmd, "rewind") == 0) {
+        want = debugger.frameCounter > arg ? debugger.frameCounter - arg : 0;
+    }
+    uint64_t restored = 0;
+    const char *err = time_travel_seek(want, &restored);
+    if (err) {
+        remote_replyError(err);
+        return;
+    }
+    input_journal_info_t inputs;
+    input_journal_getInfo(&inputs);
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"requested\":%llu,\"restored\":%llu,\"exact\":%s,\"inputs_exact\":%s",
+                      (unsigned long long)want, (unsigned long long)restored, restored == want ? "true" : "false",
+                      inputs.complete ? "true" : "false");
+    remote_appendState(&s);
     remote_sendReply(&s);
 }
 
@@ -2496,7 +2602,8 @@ remote_finishRun(const char *reason)
 static void
 remote_cmdRun(int argc, char **argv)
 {
-    uint32_t timeoutMs = 60000, frames = 0, vbr = 0;
+    uint32_t timeoutMs = 60000, frames = 0, vbr = 0, rewindFrames = 0;
+    int haveRewind = 0;
     int catchExceptions = 1, traps = 0;
     const char *at = NULL;
     const char *text = NULL;
@@ -2510,6 +2617,11 @@ remote_cmdRun(int argc, char **argv)
             if (!remote_parseU32(a + 7, &frames)) {
                 goto usage;
             }
+        } else if (strncmp(a, "rewind=", 7) == 0) {
+            if (!remote_parseU32(a + 7, &rewindFrames)) {
+                goto usage;
+            }
+            haveRewind = 1;
         } else if (strncmp(a, "vbr=", 4) == 0) {
             if (!remote_parseAddr(a + 4, &vbr)) {
                 goto usage;
@@ -2528,6 +2640,16 @@ remote_cmdRun(int argc, char **argv)
             traps = 1;
         } else {
             goto usage;
+        }
+    }
+    if (haveRewind) {
+        /* time travel: go back N frames, then run on (recorded inputs replay) to the stop condition */
+        uint64_t restored = 0;
+        const char *err = time_travel_seek(debugger.frameCounter > rewindFrames ? debugger.frameCounter - rewindFrames : 0,
+                                        &restored);
+        if (err) {
+            remote_replyError(err);
+            return;
         }
     }
     memset(&remote_run, 0, sizeof(remote_run));
@@ -2566,7 +2688,7 @@ remote_cmdRun(int argc, char **argv)
     return;
 usage:
     remote_replyError("usage: run [at=<addr|symbol|file:line>] [text=<string> | text \"<string with spaces>\"] "
-                      "[frames=N] [timeout=ms] [nocatch] [traps] [vbr=<addr>]");
+                      "[frames=N] [rewind=N] [timeout=ms] [nocatch] [traps] [vbr=<addr>]");
 }
 
 /* step / next / finish / stepi: run the console command, then reply once execution stops. */
@@ -2687,7 +2809,7 @@ remote_handleLine(char *line)
             remote_replyError("usage: input <button> <0|1> [port]");
             return;
         }
-        libretro_host_setJoypadState(port, button, pressed ? 1 : 0);
+        remote_setHeld(REMOTE_INPUT_JOYPAD, port, button, pressed ? 1 : 0);
         remote_str_t s = {0};
         remote_strAppend(&s, "{\"ok\":true");
         remote_sendReply(&s);
@@ -2732,7 +2854,7 @@ remote_handleLine(char *line)
                 remote_replyError("usage: mouse move <dx> <dy>");
                 return;
             }
-            libretro_host_addMouseMotion(remote_mousePort(), (int)dx, (int)dy);
+            remote_setHeldEx(REMOTE_INPUT_MOTION, remote_mousePort(), 0, 0, (int)dx, (int)dy);
         } else {
             unsigned id = 0;
             uint32_t pressed = 0;
@@ -2740,7 +2862,7 @@ remote_handleLine(char *line)
                 remote_replyError("usage: mouse move <dx> <dy> | mouse <left|right|middle> <0|1>");
                 return;
             }
-            libretro_host_setMouseButton(remote_mousePort(), id, pressed ? 1 : 0);
+            remote_setHeld(REMOTE_INPUT_MOUSE, remote_mousePort(), id, pressed ? 1 : 0);
         }
         remote_str_t s = {0};
         remote_strAppendf(&s, "{\"ok\":true,\"port\":%u", remote_mousePort());
@@ -2797,6 +2919,10 @@ remote_handleLine(char *line)
         remote_strAppendf(&s, "{\"ok\":%s", ok ? "true" : "false");
         remote_appendOutput(&s, start);
         remote_sendReply(&s);
+    } else if (strcmp(cmd, "history") == 0) {
+        remote_cmdHistory(argc, argv);
+    } else if (strcmp(cmd, "seek") == 0 || strcmp(cmd, "rewind") == 0) {
+        remote_cmdSeek(cmd, argc, argv);
     } else if (strcmp(cmd, "smoke") == 0) {
         remote_cmdSmoke(argc, argv);
     } else if (strcmp(cmd, "modules") == 0) {

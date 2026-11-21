@@ -1,0 +1,37 @@
+/*
+ * COPYRIGHT © 2026 Enable Software Pty Ltd - All Rights Reserved
+ *
+ * https://github.com/alpine9000/engine9000-public
+ *
+ * See COPYING for license details
+ */
+
+#pragma once
+
+#include <stdint.h>
+
+/* Time travel on top of the rolling state buffer (state_buffer.c) and the input journal
+ * (input_journal.c). Shared by the console commands (history, seek, rewind), remote control
+ * and the UI's seek bar. */
+
+/* Pause and restore the machine to recorded frame `want` (the nearest older one if the thinned
+ * history no longer holds it). The frames after it stay in the history until execution resumes,
+ * so seeking forward again works. Returns NULL on success, else an error message. */
+const char *
+time_travel_seek(uint64_t want, uint64_t *outRestored);
+
+/* Called by the runtime before each frame executes: drops the history after a seek once
+ * execution moves on, then replays the inputs recorded for this frame. */
+void
+time_travel_beforeFrame(uint64_t frame);
+
+/* The UI restored `frame` itself (seek bar, frame step back): replay the inputs after it. */
+void
+time_travel_uiSeeked(uint64_t frame);
+
+/* history on / off / clear. */
+void
+time_travel_setHistory(int enabled);
+
+void
+time_travel_clearHistory(void);

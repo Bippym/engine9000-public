@@ -1525,3 +1525,65 @@ state_buffer_getSnapshotState(uint8_t **outState, size_t *outSize, uint64_t *out
     }
     return 1;
 }
+
+void
+state_buffer_getInfo(state_buffer_info_t *out)
+{
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    const state_buffer_t *buf = &state_buffer.current;
+    out->usedBytes = buf->totalBytes;
+    out->maxBytes = buf->maxBytes;
+    out->rollingPaused = buf->rollingPaused ? 1 : 0;
+    out->levels = STATE_BUFFER_LEVEL_COUNT;
+    int haveOldest = 0;
+    for (int li = 0; li < STATE_BUFFER_LEVEL_COUNT; ++li) {
+        state_buffer_level_t *lvl = (state_buffer_level_t *)&buf->levels[li];
+        out->levelCount[li] = lvl->count;
+        out->count += lvl->count;
+        if (lvl->count == 0) {
+            continue;
+        }
+        state_frame_t *first = state_buffer_levelGetFrameAt(lvl, 0);
+        state_frame_t *last = state_buffer_levelGetFrameAt(lvl, lvl->count - 1);
+        if (!first || !last) {
+            continue;
+        }
+        if (li == 0) {
+            out->exactOldestFrameNo = first->frame_no;
+        }
+        if (!haveOldest || first->frame_no < out->oldestFrameNo) {
+            out->oldestFrameNo = first->frame_no;
+            haveOldest = 1;
+        }
+        if (last->frame_no > out->newestFrameNo) {
+            out->newestFrameNo = last->frame_no;
+        }
+    }
+}
+
+int
+state_buffer_findNearestFrameNo(uint64_t frame_no, uint64_t *out)
+{
+    int found = 0;
+    uint64_t best = 0;
+    for (int li = 0; li < STATE_BUFFER_LEVEL_COUNT; ++li) {
+        state_buffer_level_t *lvl = &state_buffer.current.levels[li];
+        for (size_t i = 0; i < lvl->count; ++i) {
+            state_frame_t *f = state_buffer_levelGetFrameAt(lvl, i);
+            if (!f || f->frame_no > frame_no) {
+                break;
+            }
+            if (!found || f->frame_no > best) {
+                best = f->frame_no;
+                found = 1;
+            }
+        }
+    }
+    if (found && out) {
+        *out = best;
+    }
+    return found;
+}

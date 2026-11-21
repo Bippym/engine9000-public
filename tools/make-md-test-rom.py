@@ -10,6 +10,16 @@ It needs no BIOS and no toolchain. The default program is:
 All exception vectors point at an RTE at 0x210. Nothing is drawn, so screenshots
 are a blank 320x224 frame.
 
+With --input, the counter at $FF0000 advances only while pad 1's B button is held (the program
+polls $A10003), so what a run did depends on the inputs it was given:
+
+  0x200  lea    $FF0000,a0
+  0x206  lea    $A10003,a1
+  0x20C  btst   #4,(a1)       <- B pressed reads 0
+  0x210  bne.s  0x20C
+  0x212  addq.l #1,(a0)
+  0x214  bra.s  0x20C
+
 With --crash, the program counts to 300000 and then faults, for testing exception
 catching ("run"):
 
@@ -24,7 +34,7 @@ catching ("run"):
 and each exception vector N has its own handler, a "bra.s *" at $400 + N*4, so the
 reported vector is unambiguous.
 
-Usage: make-md-test-rom.py [--crash illegal|address|zerodiv] <out.bin>
+Usage: make-md-test-rom.py [--crash illegal|address|zerodiv | --input] <out.bin>
 """
 
 import struct
@@ -49,6 +59,13 @@ def header(rom):
 def build(crash=None):
     rom = bytearray(0x20000)
     header(rom)
+    if crash == "input":
+        for v in range(2, 64):
+            rom[v * 4:v * 4 + 4] = struct.pack(">I", 0x00000230)
+        code = bytes.fromhex("41F900FF0000" "43F900A10003" "08110004" "66FA" "5290" "60F6")
+        rom[0x200:0x200 + len(code)] = code
+        rom[0x230:0x232] = bytes.fromhex("4E73")
+        return rom
     if not crash:
         for v in range(2, 64):
             rom[v * 4:v * 4 + 4] = struct.pack(">I", 0x00000210)
@@ -72,6 +89,9 @@ if __name__ == "__main__":
     if len(args) == 3 and args[0] == "--crash" and args[1] in CRASH_CODE:
         crash = args[1]
         args = args[2:]
+    elif len(args) == 2 and args[0] == "--input":
+        crash = "input"
+        args = args[1:]
     if len(args) != 1:
         print(__doc__)
         sys.exit(2)

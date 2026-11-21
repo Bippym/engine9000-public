@@ -60,7 +60,11 @@ TOOLS = [
            "shared_config": {"type": "boolean", "description": "Use the user's real e9k settings file (default false)."},
            "original_disks": {"type": "boolean", "description": "Run from the original disk images, not copies (default false)."},
            "copy_hdfs": {"type": "boolean", "description": "Also copy HDF hard drive images (default false). "
-                         "Hard drive folders are never copied: the result lists them in live_hard_drives."}},
+                         "Hard drive folders are never copied: the result lists them in live_hard_drives."},
+           "history": {"type": "boolean", "description": "Keep the rolling state history on, for e9k_time_travel "
+                         "(default true). Costs memory (see history_mb) and a little speed; false for the fastest runs."},
+           "history_mb": {"type": "integer", "description": "History size in MB (default 1024: about 2 minutes of "
+                           "every Amiga frame, much longer on the Mega Drive / Neo Geo; older frames are thinned)."}},
           ["system"]),
     _tool("e9k_stop", "Quit the debugger (kills it if it does not exit)."),
     _tool("e9k_status", "Current state: whether a game is loaded, paused, frame number, PC, ROM/config, screen size."),
@@ -161,10 +165,26 @@ TOOLS = [
           {"at": {"type": "string", "description": "Stop when execution reaches this address, symbol or file:line."},
            "text": {"type": "string", "description": "Stop when the program prints a line containing this (debug console)."},
            "frames": {"type": "integer", "description": "Stop after this many frames."},
+           "rewind": {"type": "integer", "description": "First go back this many frames (needs history), then run "
+                       "on: recorded inputs replay, so a crash can be re-run with new breakpoints or watchpoints set."},
            "timeout_ms": {"type": "integer", "description": "Give up after this long (default 60000)."},
            "catch_exceptions": {"type": "boolean", "description": "Stop on CPU exceptions (default true)."},
            "traps": {"type": "boolean", "description": "Also stop on TRAP #0-15 (default false)."},
            "vbr": {"type": "string", "description": "Vector base if the program moved it (68010+), default 0."}}),
+    _tool("e9k_time_travel",
+          "Go back in time. e9k keeps a rolling history of the machine state (on by default after e9k_launch). "
+          "action=history: the recorded range (oldest/newest frame; exact_from = every frame is kept from there, "
+          "older frames are thinned), capacity and seconds of exact history; history_on/history_off/history_clear. "
+          "action=seek frame=N: pause and restore frame N (the nearest older one if thinned: exact=false). "
+          "action=rewind frames=N: go N frames back from now. After a seek, reads/registers/screenshots show that "
+          "moment; the frames after it stay until you resume, so you can seek forward again. Resuming (e9k_run, "
+          "e9k_run_until) re-runs the program and replays the inputs sent through this interface, so it behaves as "
+          "it did. Typical use: e9k_run_until stops at a crash; rewind 100 frames; set a watchpoint or breakpoint "
+          "(e9k_console / e9k_breakpoint); e9k_run_until again to see what caused it.",
+          {"action": {"type": "string", "enum": ["history", "history_on", "history_off", "history_clear", "seek", "rewind"]},
+           "frame": {"type": "integer", "description": "seek: the frame number."},
+           "frames": {"type": "integer", "description": "rewind: how many frames back."}},
+          ["action"]),
     _tool("e9k_source",
           "Source-level view of the developer's program (needs a debug build: --elf with DWARF for Neo Geo / "
           "Mega Drive, --hunk with line debug for Amiga, plus source_dir and toolchain_prefix at launch). "
@@ -299,7 +319,9 @@ def t_launch(a, port):
                              isolate_disks=not a.get("original_disks", False),
                              system_dir=a.get("system_dir"),
                              headless=bool(a.get("headless", False)),
-                             copy_hdfs=bool(a.get("copy_hdfs", False)))
+                             copy_hdfs=bool(a.get("copy_hdfs", False)),
+                             history=a.get("history", True) is not False,
+                             history_mb=int(a.get("history_mb") or 1024))
     return _text(info)
 
 
@@ -549,6 +571,20 @@ def t_regression(a, port):
     raise ToolError(f"unknown action {action}")
 
 
+def t_time_travel(a, port):
+    action = a["action"]
+    if action in ("history", "history_on", "history_off", "history_clear"):
+        sub = {"history": "", "history_on": " on", "history_off": " off", "history_clear": " clear"}[action]
+        return _text(_cmd("history" + sub, port))
+    if action == "seek":
+        if a.get("frame") is None:
+            raise ToolError("seek needs frame")
+        return _text(_cmd(f"seek {int(a['frame'])}", port))
+    if a.get("frames") is None:
+        raise ToolError("rewind needs frames")
+    return _text(_cmd(f"rewind {int(a['frames'])}", port))
+
+
 def t_run_until(a, port):
     line = "run"
     if a.get("at"):
@@ -557,6 +593,8 @@ def t_run_until(a, port):
         line += f" text {_q(a['text'])}"
     if a.get("frames"):
         line += f" frames={int(a['frames'])}"
+    if a.get("rewind"):
+        line += f" rewind={int(a['rewind'])}"
     timeout = int(a.get("timeout_ms") or 60000)
     line += f" timeout={timeout}"
     if a.get("catch_exceptions") is False:
@@ -802,7 +840,7 @@ HANDLERS = {
     "e9k_screenshot": t_screenshot, "e9k_run": t_run, "e9k_input": t_input,
     "e9k_read": t_read, "e9k_write": t_write, "e9k_regs": t_regs, "e9k_disasm": t_disasm,
     "e9k_breakpoint": t_breakpoint, "e9k_module": t_module, "e9k_profile": t_profile,
-    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_run_until": t_run_until, "e9k_regression": t_regression, "e9k_state": t_state, "e9k_console": t_console,
+    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_run_until": t_run_until, "e9k_time_travel": t_time_travel, "e9k_regression": t_regression, "e9k_state": t_state, "e9k_console": t_console,
     "e9k_log": t_log, "e9k_command": t_command,
 }
 

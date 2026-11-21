@@ -59,6 +59,12 @@ int
 console_cmd_module_command(int argc, char **argv);
 
 int
+console_cmd_history_command(int argc, char **argv);
+
+int
+console_cmd_history_seekCommand(int argc, char **argv);
+
+int
 console_cmd_next_command(int argc, char **argv);
 
 int

@@ -91,3 +91,24 @@ state_buffer_getCurrentFrameNo(void);
 
 state_frame_t*
 state_buffer_getFrameAtPercent(float percent);
+
+#define STATE_BUFFER_INFO_LEVELS 6
+
+typedef struct state_buffer_info {
+    size_t count;                       /* stored frames, all levels */
+    size_t usedBytes;
+    size_t maxBytes;
+    uint64_t oldestFrameNo;
+    uint64_t newestFrameNo;
+    uint64_t exactOldestFrameNo;        /* from here on every frame is stored (level 0) */
+    size_t levelCount[STATE_BUFFER_INFO_LEVELS];
+    int levels;
+    int rollingPaused;
+} state_buffer_info_t;
+
+void
+state_buffer_getInfo(state_buffer_info_t *out);
+
+/* Newest stored frame number that is <= frame_no (older history is thinned). */
+int
+state_buffer_findNearestFrameNo(uint64_t frame_no, uint64_t *out);

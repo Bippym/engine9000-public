@@ -58,6 +58,12 @@ Regression baselines: launch with `--make-smoke DIR`, drive the game, `smoke mar
 after a change, `e9k_remote.smoke_compare()` replays the inputs against the new build and reports the first
 differing frame (MCP `e9k_regression` record/finish/compare).
 
+Time travel: `history` (rolling state buffer, on after `e9k_launch`, 1 GiB by default; AGA Amiga costs 60-85 KB per
+frame, so about 1 minute of exact frames per 512 MB), `seek <frame>` / `rewind <n>`, and `run rewind=N` re-run from
+before a crash. Every input reaching the core (window or remote) is journalled and replayed on the same frames
+after a seek, also after the UI's seek bar. The same commands are console commands in the UI (MCP
+`e9k_time_travel`; `make-md-test-rom.py --input` is an input-dependent test ROM).
+
 Tests: run `python e9k-debugger/tests/remote_test.py` after changing remote.c, module.c or the tools (add
 `--kickstarts <dir>` for the Amiga source-level checks). CI (`.github/workflows/remote-control.yml`) builds
 on Ubuntu and runs it on every push.
@@ -84,6 +90,8 @@ restart (or `/mcp` reconnect) to pick it up.
 - `e9k-debugger/console_cmd*.c`: console commands; `console_cmd_sendLine()` runs one line.
 - `e9k-debugger/libretro_host*.c`: core host API (memory, regs, breakpoints, input, save states, frame buffer).
 - `e9k-debugger/module.c`: relocatable symbol modules (hunk parser, RAM search, name lookups).
+- `e9k-debugger/time_travel.c`, `input_journal.c`, `console_cmd_history.c`: seek/rewind over `state_buffer.c`,
+  the input journal (hooked in libretro_host's input setters), and the console commands.
 - `e9k-debugger/cli.c`: command-line options. `debug.c`: console output (also forwarded to the remote log).
 - `e9k-debugger/tests/`: smoke and UI tests (`make test`, macOS/Linux oriented).
 

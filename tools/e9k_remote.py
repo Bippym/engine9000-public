@@ -203,7 +203,8 @@ def _isolate_uae(uae_path, session_dir, copy_hdfs=False):
 
 
 def launch(args, port=DEFAULT_PORT, isolate_config=True, isolate_disks=True,
-           system_dir=None, timeout=60.0, headless=False, copy_hdfs=False):
+           system_dir=None, timeout=60.0, headless=False, copy_hdfs=False, history=True,
+           history_mb=1024):
     """Start e9k-debugger with --remote-port and wait until it answers.
 
     args: debugger arguments, e.g. ["--amiga", "--uae", "game.uae"] or
@@ -214,12 +215,19 @@ def launch(args, port=DEFAULT_PORT, isolate_config=True, isolate_disks=True,
           Hard drive folders are always used in place (the result lists them under
           live_hard_drives); HDFs too, unless copy_hdfs is set.
     system_dir: BIOS/Kickstart folder (else $E9K_SYSTEM_DIR, else the debugger's ./system).
+    history: keep e9k's rolling state history on (the "history"/"seek"/"rewind" commands: time
+          travel). history_mb sizes it (unless $E9K_STATE_BUFFER_BYTES is set): about 60-85 KB per
+          Amiga frame, 6 KB on the Mega Drive, and every frame is kept for the newest half of it.
     """
     if is_listening(port):
         raise RemoteError(f"a debugger is already listening on port {port}; stop it first or pick another port")
     exe, args, env, session, copied, live = _prepare(args, _session_dir(port), isolate_config, isolate_disks,
                                                      system_dir, headless, copy_hdfs)
     args = _set_arg(args, "--remote-port", str(port))
+    if "--make-smoke" in args or "--smoke-test" in args:
+        history = False   # e9k keeps the rolling history off while recording/replaying a baseline
+    if history and "E9K_STATE_BUFFER_BYTES" not in env:
+        env["E9K_STATE_BUFFER_BYTES"] = str(int(history_mb) * 1024 * 1024)
 
     log_path = os.path.join(session, "run.log")
     log = open(log_path, "wb")
@@ -251,6 +259,11 @@ def launch(args, port=DEFAULT_PORT, isolate_config=True, isolate_disks=True,
                           f"log ({log_path}):\n{tail}")
     status = command("status", port=port, timeout=10.0)
     info["status"] = status
+    if history:
+        try:
+            info["history"] = command("history on", port=port, timeout=10.0)
+        except RemoteError as exc:
+            info["history_error"] = str(exc)
     if not status.get("core_loaded"):
         info["warning"] = "the debugger is running but no core/game loaded: check the log"
         info["log_tail"] = read_log_tail(log_path)

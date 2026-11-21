@@ -16,6 +16,7 @@
 #include "e9ui_seek_bar.h"
 #include "debug.h"
 #include "state_buffer.h"
+#include "time_travel.h"
 #include "debugger.h"
 #include "debugger_input_bindings.h"
 #include "ui.h"
@@ -688,6 +689,7 @@ emu_seekBarDragging(int dragging, float percent, void *user)
     debugger_setSeeking(dragging ? 1 : 0);
     if (!dragging) {
         state_buffer_trimAfterPercent(percent);
+        time_travel_uiSeeked(debugger.frameCounter);   /* replay the inputs that followed */
         if (seek) {
             e9ui_seek_bar_setPercent(seek, 1.0f);
         }
