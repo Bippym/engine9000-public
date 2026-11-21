@@ -27,7 +27,7 @@ Each command prints the debugger's JSON reply on one line. Exit status: 0 when e
 had "ok": true, 1 if any reply reported an error, 2 on connection or launch errors.
 
 Examples:
-  e9k-ctl.py launch --system-dir D:\\WinUAE\\system -- --amiga --uae D:\\WinUAE\\config\\CaptiveAGA.uae
+  e9k-ctl.py launch --system-dir C:\\kickstarts -- --amiga --uae C:\\games\\game.uae
   e9k-ctl.py frames 250
   e9k-ctl.py screenshot shot.png
   e9k-ctl.py click left

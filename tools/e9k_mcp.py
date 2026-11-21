@@ -124,7 +124,7 @@ TOOLS = [
           "e9k_read, e9k_disasm, e9k_write, and replies show pc_sym. action=base sets an address by hand; "
           "syms lists symbols with current addresses; where names an address.",
           {"action": {"type": "string", "enum": ["load", "locate", "base", "list", "unload", "syms", "where"]},
-           "name": {"type": "string", "description": "Module name, e.g. federation."},
+           "name": {"type": "string", "description": "Module name, e.g. game."},
            "file": {"type": "string", "description": "For load: program file (hunk exe or raw binary)."},
            "map": {"type": "string", "description": "For load: optional symbol map file."},
            "addr": {"type": "string", "description": "For base: load address. For where: address or symbol."},
