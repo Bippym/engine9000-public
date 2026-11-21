@@ -186,6 +186,19 @@ TOOLS = [
            "frame": {"type": "integer", "description": "seek: the frame number."},
            "frames": {"type": "integer", "description": "rewind: how many frames back."}},
           ["action"]),
+    _tool("e9k_stats",
+          "Find slowdown. Per-frame statistics: Amiga DMA load by owner (CPU, copper, blitter, bitplane, sprite, "
+          "audio, disk) and the game's own frame rate (a 'game frame' ends when the display buffer changes). "
+          "action=on starts collecting (switches on the core's DMA recorder: about half speed), then run frames; "
+          "status gives game_fps and how many game frames took 2+ video frames; slow lists the longest game frames "
+          "with their DMA mix (lots of idle = waiting, e.g. a frame limiter; profile with e9k_profile to see where); "
+          "frames from/to gives the raw per-frame records. Seek there with e9k_time_travel to inspect the chipset "
+          "(e9k_chipset) at that moment.",
+          {"action": {"type": "string", "enum": ["on", "off", "clear", "status", "slow", "frames"]},
+           "count": {"type": "integer", "description": "slow: how many (default 10)."},
+           "from": {"type": "integer", "description": "frames: first frame."},
+           "to": {"type": "integer", "description": "frames: last frame (at most 2000 frames)."}},
+          ["action"]),
     _tool("e9k_source",
           "Source-level view of the developer's program (needs a debug build: --elf with DWARF for Neo Geo / "
           "Mega Drive, --hunk with line debug for Amiga, plus source_dir and toolchain_prefix at launch). "
@@ -572,6 +585,21 @@ def t_regression(a, port):
     raise ToolError(f"unknown action {action}")
 
 
+def t_stats(a, port):
+    action = a["action"]
+    if action == "status":
+        return _text(_cmd("stats", port))
+    if action in ("on", "off", "clear"):
+        return _text(_cmd("stats " + action, port))
+    if action == "slow":
+        return _text(_cmd(f"stats slow {int(a.get('count') or 10)}", port))
+    if a.get("from") is None:
+        raise ToolError("frames needs from (and to)")
+    frm = int(a["from"])
+    to = int(a.get("to") if a.get("to") is not None else frm)
+    return _text(_cmd(f"stats frames {frm} {to}", port))
+
+
 def t_time_travel(a, port):
     action = a["action"]
     if action in ("history", "history_on", "history_off", "history_clear"):
@@ -841,7 +869,7 @@ HANDLERS = {
     "e9k_screenshot": t_screenshot, "e9k_run": t_run, "e9k_input": t_input,
     "e9k_read": t_read, "e9k_write": t_write, "e9k_regs": t_regs, "e9k_disasm": t_disasm,
     "e9k_breakpoint": t_breakpoint, "e9k_module": t_module, "e9k_profile": t_profile,
-    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_run_until": t_run_until, "e9k_time_travel": t_time_travel, "e9k_regression": t_regression, "e9k_state": t_state, "e9k_console": t_console,
+    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_run_until": t_run_until, "e9k_time_travel": t_time_travel, "e9k_stats": t_stats, "e9k_regression": t_regression, "e9k_state": t_state, "e9k_console": t_console,
     "e9k_log": t_log, "e9k_command": t_command,
 }
 

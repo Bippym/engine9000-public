@@ -270,6 +270,54 @@ def test_time_travel(c, work):
         e9k_remote.stop(c.port)
 
 
+def test_amiga_stats(c, work, kickstarts, kickstart_file):
+    """Frame statistics on the synthetic stress disk: four phases with known load and frame rate."""
+    spec = importlib.util.spec_from_file_location("make_amiga_test_adf", os.path.join(REPO, "tools", "make-amiga-test-adf.py"))
+    adfgen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adfgen)
+    adf = os.path.join(work, "stress.adf")
+    with open(adf, "wb") as f:
+        f.write(adfgen.build_adf())
+    uae = os.path.join(work, "stress.uae")
+    with open(uae, "w") as f:
+        f.write("\n".join(["nr_floppies=1", "floppy0=" + adf, "puae_floppy_speed=0", "puae_kickstart=" + kickstart_file,
+                           "puae_model=A600", "puae_model_fd=A600", ""]))
+    e9k_remote.launch(["--amiga", "--uae", uae, "--warp"], port=c.port, system_dir=kickstarts, headless=True,
+                      history=False)
+    try:
+        c.ok("stats: boot the stress disk", "frames 300", timeout=120)
+        c.check("stats: on", c.ok("stats on", "stats on").get("enabled") is True)
+        c.ok("stats: run all four phases", "frames 1100", timeout=300)
+        st = c.ok("stats status", "stats")
+        c.check("stats: one record per frame", st.get("frames") == 1100, str(st.get("frames")))
+        recs = []
+        lo = st.get("oldest", 0)
+        while lo <= st.get("newest", -1):
+            hi = min(lo + 1999, st["newest"])
+            recs += c.cmd(f"stats frames {lo} {hi}").get("records", [])
+            lo = hi + 1
+        windows = []
+        for i in range(0, len(recs) - 49, 50):
+            ws = recs[i:i + 50]
+            total = sum(r.get("dma", {}).get("total", 0) for r in ws) or 1
+            share = lambda k: 100.0 * sum(r.get("dma", {}).get(k, 0) for r in ws) / total
+            windows.append({"fps": sum(1 for r in ws if r["flip"]), "blitter": share("blitter"), "copper": share("copper")})
+        found = {
+            "light (50 fps, no blitter or copper)": any(w["fps"] >= 45 and w["blitter"] < 1 and w["copper"] < 1 for w in windows),
+            "blitter-bound (slow, blitter busy)": any(w["fps"] <= 35 and w["blitter"] > 30 for w in windows),
+            "copper-heavy (50 fps, copper busy)": any(w["fps"] >= 45 and w["copper"] > 5 for w in windows),
+            "CPU-bound (slow, no blitter or copper)": any(w["fps"] <= 35 and w["blitter"] < 1 and w["copper"] < 1 for w in windows),
+        }
+        for name, ok in found.items():
+            c.check("stats: phase " + name, ok, str(windows[:4]))
+        out = c.ok("console stats", "console stats").get("output", [])
+        c.check("stats: console command reports game frames", any("game frames" in l for l in out), str(out))
+        slow = c.ok("stats slow", "stats slow 3").get("slow", [])
+        c.check("stats: slow lists long game frames", len(slow) == 3 and slow[0].get("video_frames", 0) >= 2, str(slow[:1]))
+    finally:
+        e9k_remote.stop(c.port)
+
+
 def test_amiga_source(c, work, kickstarts, kickstart_file):
     vasm = os.path.join(REPO, "e9k-debugger", "tests", "amiga", "vasm")
     uae = os.path.join(work, "vasm.uae")
@@ -332,6 +380,7 @@ def main():
               ("smoke baseline", lambda: test_smoke(c, work))]
     if opts.kickstarts:
         groups.append(("Amiga source level", lambda: test_amiga_source(c, work, opts.kickstarts, opts.kickstart_file)))
+        groups.append(("Amiga frame statistics", lambda: test_amiga_stats(c, work, opts.kickstarts, opts.kickstart_file)))
     else:
         print("(Amiga source-level checks skipped: pass --kickstarts DIR)")
     for name, fn in groups:

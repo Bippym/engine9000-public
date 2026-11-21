@@ -51,6 +51,7 @@ meantime are queued and handled afterwards.
 | `unbreak <addr\|all>` | Remove one breakpoint or all of them. |
 | `module load\|map\|locate\|base\|sym\|where\|addr\|list\|unload ...` | The `module` console command (see Symbol modules), handled directly so quoted paths with spaces work. |
 | `modules` | Loaded symbol modules, their hunks and where they were found (see Symbol modules). |
+| `stats [on\|off\|clear]` / `stats frames <from> [to]` / `stats slow [n]` | Per-frame statistics for finding slowdown (see Frame statistics). |
 | `history [on\|off\|clear\|replay on\|off]` | The rolling state history: `enabled`, `oldest` / `newest` frame, `exact_from`, `count`, `levels`, `used_bytes` / `max_bytes`, `seconds_exact` (see Time travel). `on` starts an empty history. |
 | `seek <frame>` / `rewind <n>` | Pause and restore a recorded frame (or `n` frames back); reply has `requested`, `restored`, `exact`, `inputs_exact`. |
 | `smoke [status\|mark]` | The smoke tester's mode (`none`, `record`, `compare`) and folder. `mark` ends a `--make-smoke` recording at this frame (see Regression baselines). |
@@ -145,6 +146,43 @@ default is 512 MB). It is off while recording or replaying a smoke baseline.
 - `run rewind=N ...` rewinds N frames and then runs to the stop condition: after a crash, rewind past the
   cause, set a breakpoint or watchpoint (`console watch ...`), and `run` again to see what led to it.
 
+## Frame statistics
+
+`stats on` records a small summary of every frame (`frame_stats.c`), for finding slowdown:
+
+- **DMA slots by owner** (Amiga): CPU, copper, audio, blitter, bitplane, sprite, disk, other (refresh,
+  conflicts) and idle, counted from the core's DMA recorder. `stats on` switches that recorder on, which
+  roughly halves emulation speed (still well above real time in warp mode).
+- **Custom register writes**, and how many came from the copper.
+- **Game frames**: a game frame ends when what the display shows changes: a hash of every register write the
+  copper made that frame, plus bitplane pointers and copper lists the CPU set. That catches double-buffered
+  games (bitplane pointers swap) and copper-chunky 3D engines such as Alien Breed 3D (the copper colours
+  change). `update_frames` says how many video frames that game frame took (1 = 50 fps on PAL, 2 = 25 fps).
+  Games that draw straight into the visible screen read as no game frames, and copper colour cycling on a
+  static screen reads as 50 fps.
+
+| Command | Reply |
+| --- | --- |
+| `stats` | `enabled`, `frames` recorded, `oldest` / `newest`, `game_frames`, `slow_game_frames` (took 2+ video frames), `game_fps` |
+| `stats frames <from> [to]` | `records`: per frame `frame`, `flip`, `update_frames`, `writes`, `copper_writes`, `dma` slot counts (at most 2000 frames) |
+| `stats slow [n]` | the n longest game frames (2-50 video frames): `started`, `ended`, `video_frames`, `dma_percent` averaged over them |
+
+Reading it: a slow game frame with a busy blitter is blitter-bound; one with little DMA but a busy CPU in the
+profiler is CPU-bound; a lot of idle time means the game is waiting (in Stunt Car Racer, for example, every game
+frame takes exactly 6 video frames because of a frame limiter: the profiler shows the CPU spinning on a flag).
+`seek` to a slow frame to inspect the chipset at that moment.
+
+**In the GUI**: type `stats on` in the console (also `stats`, `stats off`, `stats clear`, `stats window`). It
+opens a floating, resizable FRAME STATISTICS window with a line chart on the rolling history's time scale: one
+line per bus owner as a share of all slots (CPU, copper, blitter, bitplanes, sprites, audio, disk; other and
+idle are off by default) on the left axis, and the game frame rate (a half-second rolling average) on the right
+axis. Click a legend entry to show or hide its line. A cyan line marks the current frame; hovering shows that
+frame's numbers; clicking or dragging in the chart seeks there (`seek`, so recorded inputs replay as usual)
+and the custom-chip and DMA viewers show that moment (`frame_stats_ui.c`).
+
+`tools/make-amiga-test-adf.py out.adf` writes a bootable test disk with known load: four phases of 250 frames
+(light, blitter-bound, copper-heavy, CPU-bound) at known frame rates. The test uses it with `--kickstarts`.
+
 ## Symbol modules
 
 Amiga programs load wherever memory is free, so their addresses change with the setup
@@ -227,7 +265,8 @@ stack, eval), `e9k_step`
 (step/next/finish/stepi), `e9k_module` (symbol modules), `e9k_profile` (run N frames
 under the profiler and report hotspots by symbol), `e9k_chipset` (Amiga custom registers, copper list,
 executed copper, register write log, checkpoints), `e9k_state`, `e9k_console`,
-`e9k_log`, `e9k_regression` (record a baseline, compare a later build against it), `e9k_time_travel`
+`e9k_log`, `e9k_regression` (record a baseline, compare a later build against it), `e9k_stats` (slowdown:
+per-frame DMA load and game frame rate), `e9k_time_travel`
 (history, seek, rewind; `e9k_run_until` takes `rewind`), and `e9k_command` (raw protocol line).
 `e9k_launch` keeps the history on unless `history=false`. Every tool takes an optional `port`.
 

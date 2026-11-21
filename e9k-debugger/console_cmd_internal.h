@@ -4,7 +4,7 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   module and history command declarations.
+ *   module, history and stats command declarations.
  *
  * See COPYING for license details
  */
@@ -66,6 +66,9 @@ console_cmd_history_command(int argc, char **argv);
 
 int
 console_cmd_history_seekCommand(int argc, char **argv);
+
+int
+console_cmd_history_statsCommand(int argc, char **argv);
 
 int
 console_cmd_next_command(int argc, char **argv);

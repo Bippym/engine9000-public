@@ -63,6 +63,7 @@ typedef int remote_socket_t;
 #include "state_buffer.h"
 #include "input_journal.h"
 #include "time_travel.h"
+#include "frame_stats.h"
 #include "target.h"
 #include "analyse.h"
 #include "smoke_test.h"
@@ -725,6 +726,7 @@ remote_cmdHelp(void)
         "breakpoints                  - list breakpoints (add them with: console break <addr|symbol|file:line>)",
         "unbreak <addr|all>           - remove one breakpoint or all of them",
         "history [on|off|clear|replay on|off] - rolling state history: range, capacity, enable; input replay",
+        "stats [on|off|clear] | stats frames <from> [to] | stats slow [n] - per-frame DMA load and game frame rate",
         "seek <frame> | rewind <n>    - pause and restore a recorded frame; running on replays the recorded inputs and frames",
         "smoke [status|mark]          - smoke-test (regression baseline) mode; mark ends a --make-smoke recording at this frame",
         "module load|map|locate|base|sym|where|addr|list|unload ... - symbol modules (as the console command; quoted paths allowed)",
@@ -998,6 +1000,175 @@ remote_cmdHistory(int argc, char **argv)
     remote_strAppend(&s, "{\"ok\":true");
     remote_appendHistory(&s);
     remote_sendReply(&s);
+}
+
+/* stats [on|off|clear] | stats frames <from> [to] | stats slow [n]
+ * Per-frame statistics (frame_stats.c): DMA slots per owner and game frames (display flips). */
+static const char *remote_statsOwnerNames[FRAME_STATS_OWNERS] = {
+    "cpu", "copper", "audio", "blitter", "bitplane", "sprite", "disk", "other", "idle"
+};
+
+static void
+remote_appendStatsRecord(remote_str_t *s, const frame_stats_record_t *r)
+{
+    remote_strAppendf(s, "{\"frame\":%llu,\"flip\":%s", (unsigned long long)r->frame, r->flip ? "true" : "false");
+    if (r->updateFrames) {
+        remote_strAppendf(s, ",\"update_frames\":%u", (unsigned)r->updateFrames);
+    }
+    remote_strAppendf(s, ",\"writes\":%u,\"copper_writes\":%u", r->customWrites, r->copperWrites);
+    if (r->slotTotal) {
+        remote_strAppend(s, ",\"dma\":{");
+        for (int i = 0; i < FRAME_STATS_OWNERS; ++i) {
+            remote_strAppendf(s, "%s\"%s\":%u", i ? "," : "", remote_statsOwnerNames[i], r->slots[i]);
+        }
+        remote_strAppendf(s, ",\"total\":%u}", r->slotTotal);
+    }
+    remote_strAppend(s, "}");
+}
+
+static void
+remote_cmdStats(int argc, char **argv)
+{
+    const char *sub = argc >= 2 ? argv[1] : "";
+    uint64_t oldest = 0, newest = 0;
+    if (strcmp(sub, "on") == 0 || strcmp(sub, "off") == 0 || strcmp(sub, "clear") == 0 || sub[0] == '\0') {
+        if (strcmp(sub, "on") == 0) {
+            frame_stats_setEnabled(1);
+        } else if (strcmp(sub, "off") == 0) {
+            frame_stats_setEnabled(0);
+        } else if (strcmp(sub, "clear") == 0) {
+            frame_stats_clear();
+        }
+        int have = frame_stats_range(&oldest, &newest);
+        uint64_t flips = 0, slow = 0, frames = 0;
+        if (have) {
+            for (uint64_t f = oldest; f <= newest; ++f) {
+                const frame_stats_record_t *r = frame_stats_get(f);
+                if (!r) {
+                    continue;
+                }
+                frames++;
+                flips += r->flip;
+                slow += (r->updateFrames >= 2) ? 1 : 0;
+            }
+        }
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"enabled\":%s,\"frames\":%llu", frame_stats_isEnabled() ? "true" : "false",
+                          (unsigned long long)frames);
+        int dmaH = 0, dmaV = 0;
+        uint32_t dmaRecords = 0;
+        frame_stats_getDmaLayout(&dmaH, &dmaV, &dmaRecords);
+        remote_strAppendf(&s, ",\"dma_layout\":{\"hpos\":%d,\"vpos\":%d,\"records\":%u}", dmaH, dmaV, dmaRecords);
+        if (have) {
+            double fps = libretro_host_getTimingFps();
+            if (fps < 1.0) {
+                fps = 50.0;
+            }
+            remote_strAppendf(&s, ",\"oldest\":%llu,\"newest\":%llu,\"game_frames\":%llu,\"slow_game_frames\":%llu,"
+                                  "\"game_fps\":%.1f",
+                              (unsigned long long)oldest, (unsigned long long)newest, (unsigned long long)flips,
+                              (unsigned long long)slow, frames ? (double)flips * fps / (double)frames : 0.0);
+        }
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "frames") == 0) {
+        uint32_t from = 0, to = 0;
+        if (argc < 3 || !remote_parseU32(argv[2], &from) || (argc >= 4 && !remote_parseU32(argv[3], &to))) {
+            remote_replyError("usage: stats frames <from> [to]");
+            return;
+        }
+        if (argc < 4) {
+            to = from;
+        }
+        if (to < from || to - from >= 2000u) {
+            remote_replyError("give a range of at most 2000 frames");
+            return;
+        }
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true,\"records\":[");
+        int first = 1;
+        for (uint64_t f = from; f <= to; ++f) {
+            const frame_stats_record_t *r = frame_stats_get(f);
+            if (!r) {
+                continue;
+            }
+            if (!first) {
+                remote_strAppend(&s, ",");
+            }
+            remote_appendStatsRecord(&s, r);
+            first = 0;
+        }
+        remote_strAppend(&s, "]");
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "slow") == 0) {
+        uint32_t want = 10;
+        if (argc >= 3 && (!remote_parseU32(argv[2], &want) || want == 0 || want > 200)) {
+            remote_replyError("usage: stats slow [n<=200]");
+            return;
+        }
+        if (!frame_stats_range(&oldest, &newest)) {
+            remote_replyError("no statistics recorded (\"stats on\", then run)");
+            return;
+        }
+        /* the game frames that took longest (2..50 video frames; longer is a pause, not slowdown) */
+        typedef struct { uint64_t frame; unsigned took; } remote_slow_t;
+        remote_slow_t top[200];
+        size_t n = 0;
+        for (uint64_t f = oldest; f <= newest; ++f) {
+            const frame_stats_record_t *r = frame_stats_get(f);
+            if (!r || r->updateFrames < 2 || r->updateFrames > 50) {
+                continue;
+            }
+            size_t pos = n;
+            while (pos > 0 && top[pos - 1].took < r->updateFrames) {
+                pos--;
+            }
+            if (pos >= want) {
+                continue;
+            }
+            if (n < want) {
+                n++;
+            }
+            memmove(&top[pos + 1], &top[pos], (n - 1 - pos) * sizeof(top[0]));
+            top[pos].frame = f;
+            top[pos].took = r->updateFrames;
+        }
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true,\"slow\":[");
+        for (size_t i = 0; i < n; ++i) {
+            /* average the DMA load over the video frames this game frame took */
+            uint64_t sum[FRAME_STATS_OWNERS] = {0}, total = 0;
+            for (uint64_t f = top[i].frame + 1 - top[i].took; f <= top[i].frame; ++f) {
+                const frame_stats_record_t *r = frame_stats_get(f);
+                if (!r) {
+                    continue;
+                }
+                for (int k = 0; k < FRAME_STATS_OWNERS; ++k) {
+                    sum[k] += r->slots[k];
+                }
+                total += r->slotTotal;
+            }
+            remote_strAppendf(&s, "%s{\"ended\":%llu,\"started\":%llu,\"video_frames\":%u", i ? "," : "",
+                              (unsigned long long)top[i].frame,
+                              (unsigned long long)(top[i].frame + 1 - top[i].took), top[i].took);
+            if (total) {
+                remote_strAppend(&s, ",\"dma_percent\":{");
+                for (int k = 0; k < FRAME_STATS_OWNERS; ++k) {
+                    remote_strAppendf(&s, "%s\"%s\":%.1f", k ? "," : "", remote_statsOwnerNames[k],
+                                      100.0 * (double)sum[k] / (double)total);
+                }
+                remote_strAppend(&s, "}");
+            }
+            remote_strAppend(&s, "}");
+        }
+        remote_strAppend(&s, "]");
+        remote_sendReply(&s);
+        return;
+    }
+    remote_replyError("usage: stats [on|off|clear] | stats frames <from> [to] | stats slow [n]");
 }
 
 /* seek <frame> / rewind <n> */
@@ -2922,6 +3093,8 @@ remote_handleLine(char *line)
         remote_sendReply(&s);
     } else if (strcmp(cmd, "history") == 0) {
         remote_cmdHistory(argc, argv);
+    } else if (strcmp(cmd, "stats") == 0) {
+        remote_cmdStats(argc, argv);
     } else if (strcmp(cmd, "seek") == 0 || strcmp(cmd, "rewind") == 0) {
         remote_cmdSeek(cmd, argc, argv);
     } else if (strcmp(cmd, "smoke") == 0) {

@@ -4,7 +4,7 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   custom-register write log passed to remote control.
+ *   custom-register write log passed to remote control and frame statistics.
  *
  * See COPYING for license details
  */
@@ -19,6 +19,7 @@
 #include "debugger.h"
 #include "debugger_input_bindings.h"
 #include "remote.h"
+#include "frame_stats.h"
 #include "e9ui.h"
 #include "e9ui_range_bar.h"
 #include "amiga_blittervis.h"
@@ -761,6 +762,7 @@ emu_ami_onCustomLogFrame(const e9k_debug_ami_custom_log_entry_t *entries,
     (void)user;
     amiga_custom_log_captureFrame(entries, count, dropped, frameNo);
     remote_onCustomLogFrame(entries, count, dropped, frameNo);
+    frame_stats_onCustomLogFrame(entries, count);
 }
 
 static void

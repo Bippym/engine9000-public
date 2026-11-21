@@ -9,6 +9,7 @@
 #include "time_travel.h"
 
 #include "debugger.h"
+#include "frame_stats.h"
 #include "input_journal.h"
 #include "libretro_host.h"
 #include "machine.h"
@@ -97,6 +98,7 @@ time_travel_seek(uint64_t want, uint64_t *outRestored)
 void
 time_travel_beforeFrame(uint64_t frame)
 {
+    frame_stats_beforeFrame(frame);
     if (time_travel.seekPending) {
         time_travel.seekPending = 0;
         (void)state_buffer_trimAfterFrameNo(time_travel.seekFrame);

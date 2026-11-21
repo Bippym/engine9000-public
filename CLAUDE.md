@@ -64,6 +64,11 @@ before a crash. Every input reaching the core (window or remote) is journalled a
 after a seek, also after the UI's seek bar. The same commands are console commands in the UI (MCP
 `e9k_time_travel`; `make-md-test-rom.py --input` is an input-dependent test ROM).
 
+Frame statistics: `stats on` (per-frame Amiga DMA load by owner and game frame rate from display-buffer swaps;
+halves emulation speed), `stats slow` lists the longest game frames (MCP `e9k_stats`). In the GUI, console
+`stats on` opens a floating chart window (a line per bus owner, game frame rate; legend toggles; click to seek). `tools/make-amiga-test-adf.py`
+writes a bootable stress-test disk with known phases (light, blitter, copper, CPU).
+
 Tests: run `python e9k-debugger/tests/remote_test.py` after changing remote.c, module.c or the tools (add
 `--kickstarts <dir>` for the Amiga source-level checks). CI (`.github/workflows/remote-control.yml`) builds
 on Ubuntu and runs it on every push.
@@ -90,6 +95,8 @@ restart (or `/mcp` reconnect) to pick it up.
 - `e9k-debugger/console_cmd*.c`: console commands; `console_cmd_sendLine()` runs one line.
 - `e9k-debugger/libretro_host*.c`: core host API (memory, regs, breakpoints, input, save states, frame buffer).
 - `e9k-debugger/module.c`: relocatable symbol modules (hunk parser, RAM search, name lookups).
+- `e9k-debugger/frame_stats.c`: per-frame DMA and game-frame statistics (hooked from `time_travel_beforeFrame`
+  and the Amiga custom-register log in `emu_ami.c`); `frame_stats_ui.c`: the chart window (an e9ui overlay window).
 - `e9k-debugger/time_travel.c`, `input_journal.c`, `console_cmd_history.c`: seek/rewind over `state_buffer.c`,
   the input journal (hooked in libretro_host's input setters), and the console commands.
 - `e9k-debugger/cli.c`: command-line options. `debug.c`: console output (also forwarded to the remote log).
