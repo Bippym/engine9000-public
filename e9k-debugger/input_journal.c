@@ -44,6 +44,7 @@ static struct {
     int full;
     int replaying;        /* applying journal events: do not log them again */
     int noReplay;
+    uint64_t liveCount;   /* live (not replayed) inputs logged so far */
     input_journal_held_t held[INPUT_JOURNAL_HELD_MAX];   /* what is held now */
     size_t heldCount;
 } input_journal;
@@ -98,6 +99,7 @@ input_journal_releaseJoypads(void)
 static void
 input_journal_add(const input_journal_event_t *ev)
 {
+    input_journal.liveCount++;
     if (input_journal.cursor < input_journal.count) {
         input_journal.count = input_journal.cursor;   /* a new input: the recorded future is gone */
     }
@@ -323,4 +325,10 @@ input_journal_getInfo(input_journal_info_t *out)
     out->toReplay = input_journal.count - input_journal.cursor;
     out->complete = input_journal.full ? 0 : 1;
     out->replay = input_journal_getReplay();
+}
+
+uint64_t
+input_journal_getLiveCount(void)
+{
+    return input_journal.liveCount;
 }

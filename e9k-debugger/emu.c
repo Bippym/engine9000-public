@@ -688,10 +688,12 @@ emu_seekBarDragging(int dragging, float percent, void *user)
     state_buffer_setPaused(dragging ? 1 : 0);
     debugger_setSeeking(dragging ? 1 : 0);
     if (!dragging) {
-        state_buffer_trimAfterPercent(percent);
-        time_travel_uiSeeked(debugger.frameCounter);   /* replay the inputs that followed */
-        if (seek) {
-            e9ui_seek_bar_setPercent(seek, 1.0f);
+        /* With input replay the recorded frames after this point are kept and replayed. */
+        if (!time_travel_uiSeeked(debugger.frameCounter)) {
+            state_buffer_trimAfterPercent(percent);
+            if (seek) {
+                e9ui_seek_bar_setPercent(seek, 1.0f);
+            }
         }
     }
 }
@@ -1052,6 +1054,12 @@ emu_viewRender(e9ui_component_t *self, e9ui_context_t *ctx)
                     state->seekBarForcedHidden = 0;
                 }
                 e9ui_rect_t vid_bounds = { dst.x, dst.y, dst.w, dst.h };
+                if (!debugger_isSeeking()) {
+                    float pos = time_travel_positionPercent();   /* follows the current frame */
+                    if (pos >= 0.0f) {
+                        e9ui_seek_bar_setPercent(seek, pos);
+                    }
+                }
                 e9ui_seek_bar_layoutInParent(seek, ctx, vid_bounds);
                 e9ui_setAutoHideClip(seek, &self->bounds);
                 if (!e9ui_getHidden(seek) && seek->render) {

@@ -219,6 +219,8 @@ def test_time_travel(c, work):
         r = c.ok("seek before the press", f"seek {f0}")
         c.check("seek: exact", r.get("exact") is True and r.get("restored") == f0 and r.get("paused") is True, str(r))
         c.check("seek: machine is back at that moment", counter() == 0, "counter should still be 0")
+        h = c.ok("history after seek", "history")
+        c.check("seek: the recorded future is kept for the replay", h.get("newest", 0) >= end - 1, str(h.get("newest")))
         mismatches = 0
         for _ in range(end - f0):
             f = c.cmd("frames 1").get("frame")
@@ -235,6 +237,8 @@ def test_time_travel(c, work):
         c.ok("run on", f"frames {end - f0 - 5}")
         c.check("a new input discards the recorded future", 0 < counter() < seen[end] // 2,
                 f"{counter()} vs original {seen[end]}")
+        h = c.ok("history after the new timeline", "history")
+        c.check("new timeline: history ends at the current frame", h.get("newest", 0) <= h.get("frame", 0), str(h))
 
         r = c.ok("rewind", "rewind 10")
         c.check("rewind: ten frames back", r.get("exact") is True and r.get("paused") is True, str(r))

@@ -127,8 +127,8 @@ default is 512 MB). It is off while recording or replaying a smoke baseline.
   reaches further back but sparsely. `seconds_exact` says how long the exact part is (2 minutes of AGA needs
   about 1 GiB). `seek` on a thinned frame restores the nearest older one and replies `"exact":false`.
 - `seek <frame>` / `rewind <n>` pause and restore the machine to that frame. Registers, memory, screenshots
-  and disassembly then show that moment. The frames after it stay in the history until execution resumes, so
-  you can seek forward again; resuming drops them (as the UI's seek bar does).
+  and disassembly then show that moment. The frames after it stay: running on replays the recorded inputs and walks
+  along them (the seek bar follows), until it passes the old end or a new input starts a new timeline, which drops them.
 - Every input that reaches the core is logged with the frame it took effect on (`input_journal.c`, hooked
   into libretro_host's input functions): the window's keyboard, mouse and gamepad as well as `press`,
   `input`, `click`, `mouse` and `key`. After a seek, running on replays them on the same frames and restores

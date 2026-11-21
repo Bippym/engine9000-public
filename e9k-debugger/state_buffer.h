@@ -112,3 +112,7 @@ state_buffer_getInfo(state_buffer_info_t *out);
 /* Newest stored frame number that is <= frame_no (older history is thinned). */
 int
 state_buffer_findNearestFrameNo(uint64_t frame_no, uint64_t *out);
+
+/* While enabled, capture skips frames up to frame_no: they are a recorded stretch being replayed. */
+void
+state_buffer_setReplayUntil(int enabled, uint64_t frame_no);

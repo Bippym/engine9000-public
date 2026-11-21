@@ -177,7 +177,7 @@ TOOLS = [
           "older frames are thinned), capacity and seconds of exact history; history_on/history_off/history_clear. "
           "action=seek frame=N: pause and restore frame N (the nearest older one if thinned: exact=false). "
           "action=rewind frames=N: go N frames back from now. After a seek, reads/registers/screenshots show that "
-          "moment; the frames after it stay until you resume, so you can seek forward again. Resuming (e9k_run, "
+          "moment; the frames after it stay, so you can seek forward again. Resuming (e9k_run, "
           "e9k_run_until) re-runs the program and replays the inputs sent through this interface, so it behaves as "
           "it did. Typical use: e9k_run_until stops at a crash; rewind 100 frames; set a watchpoint or breakpoint "
           "(e9k_console / e9k_breakpoint); e9k_run_until again to see what caused it.",

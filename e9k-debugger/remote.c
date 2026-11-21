@@ -724,7 +724,7 @@ remote_cmdHelp(void)
         "breakpoints                  - list breakpoints (add them with: console break <addr|symbol|file:line>)",
         "unbreak <addr|all>           - remove one breakpoint or all of them",
         "history [on|off|clear|replay on|off] - rolling state history: range, capacity, enable; input replay",
-        "seek <frame> | rewind <n>    - pause and restore a recorded frame; frames after it are dropped on resume",
+        "seek <frame> | rewind <n>    - pause and restore a recorded frame; running on replays the recorded inputs and frames",
         "smoke [status|mark]          - smoke-test (regression baseline) mode; mark ends a --make-smoke recording at this frame",
         "module load|map|locate|base|sym|where|addr|list|unload ... - symbol modules (as the console command; quoted paths allowed)",
         "modules                      - loaded symbol modules and where they are (load with: console module load ...)",

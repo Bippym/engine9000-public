@@ -59,6 +59,10 @@ input_journal_getReplay(void);
 void
 input_journal_reset(void);
 
+/* Counts live inputs (not replayed ones): a change means the timeline diverged. */
+uint64_t
+input_journal_getLiveCount(void);
+
 typedef struct {
     size_t logged;       /* events in the journal */
     size_t toReplay;     /* events after the current point, waiting to be replayed */

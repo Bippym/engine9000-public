@@ -15,8 +15,9 @@
  * and the UI's seek bar. */
 
 /* Pause and restore the machine to recorded frame `want` (the nearest older one if the thinned
- * history no longer holds it). The frames after it stay in the history until execution resumes,
- * so seeking forward again works. Returns NULL on success, else an error message. */
+ * history no longer holds it). The frames after it stay: running on replays the recorded inputs
+ * and walks along them, until it passes the old end or a new input starts a new timeline (with
+ * replay off they are dropped when execution resumes). Returns NULL on success, else an error. */
 const char *
 time_travel_seek(uint64_t want, uint64_t *outRestored);
 
@@ -25,9 +26,14 @@ time_travel_seek(uint64_t want, uint64_t *outRestored);
 void
 time_travel_beforeFrame(uint64_t frame);
 
-/* The UI restored `frame` itself (seek bar, frame step back): replay the inputs after it. */
-void
+/* The UI restored `frame` itself (seek bar, frame step back): replay the inputs after it.
+ * Returns 1 when a replay started (keep the frames after it: do not trim the history). */
+int
 time_travel_uiSeeked(uint64_t frame);
+
+/* Where the current frame lies in the recorded range, 0..1 (-1: no history), for the seek bar. */
+float
+time_travel_positionPercent(void);
 
 /* history on / off / clear. */
 void

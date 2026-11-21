@@ -781,11 +781,17 @@ state_buffer_shutdown(void)
     state_buffer_reset(&state_buffer.save);
 }
 
+static int state_buffer_replayUntilValid;
+static uint64_t state_buffer_replayUntil;
+
 void
 state_buffer_capture(void)
 {
     if (state_buffer.current.paused || state_buffer.current.rollingPaused) {
         return;
+    }
+    if (state_buffer_replayUntilValid && state_buffer.current.currentFrameNo <= state_buffer_replayUntil) {
+        return;   /* replaying a recorded stretch (time_travel.c): its frames are already stored */
     }
     if (state_buffer.current.maxBytes == 0) {
         return;
@@ -1586,4 +1592,11 @@ state_buffer_findNearestFrameNo(uint64_t frame_no, uint64_t *out)
         *out = best;
     }
     return found;
+}
+
+void
+state_buffer_setReplayUntil(int enabled, uint64_t frame_no)
+{
+    state_buffer_replayUntilValid = enabled ? 1 : 0;
+    state_buffer_replayUntil = frame_no;
 }

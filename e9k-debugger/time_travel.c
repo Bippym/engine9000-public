@@ -16,9 +16,41 @@
 #include "state_buffer.h"
 
 static struct {
-    int seekPending;      /* a seek left the frames after seekFrame in the history */
+    int seekPending;      /* drop the history after seekFrame when execution moves on */
     uint64_t seekFrame;
+    int replaying;        /* walking along the recorded frames after a seek */
+    uint64_t replayEnd;   /* the newest recorded frame when the seek happened */
+    uint64_t liveCount;   /* input_journal_getLiveCount() at the seek */
 } time_travel;
+
+static void
+time_travel_stopReplay(void)
+{
+    time_travel.replaying = 0;
+    state_buffer_setReplayUntil(0, 0);
+}
+
+/* After the machine was restored to `frame`: with input replay on, keep the recorded frames after
+ * it and walk along them as the program re-runs (nothing is re-captured until it passes the old
+ * end, or a new input changes the timeline). Otherwise drop them once execution moves on.
+ * Returns 1 when a replay started. */
+static int
+time_travel_afterRestore(uint64_t frame)
+{
+    state_buffer_info_t info;
+    input_journal_seek(frame);
+    state_buffer_getInfo(&info);
+    if (input_journal_getReplay() && info.count > 0 && info.newestFrameNo > frame) {
+        time_travel.replaying = 1;
+        time_travel.replayEnd = info.newestFrameNo;
+        time_travel.liveCount = input_journal_getLiveCount();
+        time_travel.seekPending = 0;
+        state_buffer_setReplayUntil(1, info.newestFrameNo);
+        return 1;
+    }
+    time_travel_stopReplay();
+    return 0;
+}
 
 const char *
 time_travel_seek(uint64_t want, uint64_t *outRestored)
@@ -52,9 +84,10 @@ time_travel_seek(uint64_t want, uint64_t *outRestored)
     state_buffer_setPaused(0);
     (void)state_buffer_restoreFrameNo(target);
     debugger.frameCounter = target;
-    input_journal_seek(target);
-    time_travel.seekFrame = target;
-    time_travel.seekPending = 1;
+    if (!time_travel_afterRestore(target)) {
+        time_travel.seekFrame = target;
+        time_travel.seekPending = 1;
+    }
     if (outRestored) {
         *outRestored = target;
     }
@@ -68,21 +101,51 @@ time_travel_beforeFrame(uint64_t frame)
         time_travel.seekPending = 0;
         (void)state_buffer_trimAfterFrameNo(time_travel.seekFrame);
     }
+    if (time_travel.replaying) {
+        if (input_journal_getLiveCount() != time_travel.liveCount) {
+            /* a new input: from here on it is a new timeline, so the recorded future goes */
+            time_travel_stopReplay();
+            if (frame > 0) {
+                (void)state_buffer_trimAfterFrameNo(frame - 1);
+            }
+        } else if (frame > time_travel.replayEnd + 1) {
+            time_travel_stopReplay();   /* past the old end: recording carries on as normal */
+        }
+    }
     input_journal_replayFrame(frame);
 }
 
-void
+int
 time_travel_uiSeeked(uint64_t frame)
 {
-    time_travel.seekPending = 0;   /* the UI trims the history itself */
-    input_journal_seek(frame);
+    time_travel.seekPending = 0;
+    return time_travel_afterRestore(frame);
+}
+
+float
+time_travel_positionPercent(void)
+{
+    state_buffer_info_t info;
+    state_buffer_getInfo(&info);
+    if (info.count < 2 || info.newestFrameNo <= info.oldestFrameNo) {
+        return -1.0f;
+    }
+    uint64_t frame = debugger.frameCounter;
+    if (frame <= info.oldestFrameNo) {
+        return 0.0f;
+    }
+    if (frame >= info.newestFrameNo) {
+        return 1.0f;
+    }
+    return (float)((double)(frame - info.oldestFrameNo) / (double)(info.newestFrameNo - info.oldestFrameNo));
 }
 
 void
 time_travel_setHistory(int enabled)
 {
+    time_travel.seekPending = 0;
+    time_travel_stopReplay();
     if (!enabled) {
-        time_travel.seekPending = 0;
         state_buffer_setRollingPaused(1);
     } else if (state_buffer_isRollingPaused()) {
         state_buffer_setRollingPaused(0);   /* starts an empty history */
@@ -93,5 +156,6 @@ void
 time_travel_clearHistory(void)
 {
     time_travel.seekPending = 0;
+    time_travel_stopReplay();
     state_buffer_clearCurrent();
 }
