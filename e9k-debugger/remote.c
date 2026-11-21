@@ -6,7 +6,8 @@
  * need emulated time to pass (wait, frames, press) are completed from
  * remote_poll() on later loop iterations, so the UI never blocks.
  *
- * See COPYING for license details
+ * Copyright © 2026 Mark Green
+ * GNU General Public License version 2; see COPYING for license details.
  */
 
 #if !defined(_WIN32)

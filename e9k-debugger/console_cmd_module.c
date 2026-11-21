@@ -1,7 +1,8 @@
 /*
  * "module" console command: relocatable symbol modules (see module.h).
  *
- * See COPYING for license details
+ * Copyright © 2026 Mark Green
+ * GNU General Public License version 2; see COPYING for license details.
  */
 
 #include "console_cmd_internal.h"

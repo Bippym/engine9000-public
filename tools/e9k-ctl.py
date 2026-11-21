@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright © 2026 Mark Green. GNU General Public License version 2; see COPYING.
 """e9k-ctl - start, drive and stop e9k-debugger through its remote-control port.
 
 Usage:

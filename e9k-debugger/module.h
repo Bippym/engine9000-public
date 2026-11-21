@@ -10,7 +10,8 @@
  * Symbols come from the hunk file's HUNK_SYMBOL blocks and/or a map file with lines:
  *     OFFSET NAME [function|variable|unknown] [hunk=N]
  *
- * See COPYING for license details
+ * Copyright © 2026 Mark Green
+ * GNU General Public License version 2; see COPYING for license details.
  */
 
 #pragma once

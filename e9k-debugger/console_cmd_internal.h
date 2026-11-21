@@ -3,6 +3,9 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   module and history command declarations.
+ *
  * See COPYING for license details
  */
 

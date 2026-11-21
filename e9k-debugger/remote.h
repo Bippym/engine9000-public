@@ -5,7 +5,8 @@
  * one text command per line. Every command gets exactly one JSON reply line.
  * See docs/remote-control.md for the protocol.
  *
- * See COPYING for license details
+ * Copyright © 2026 Mark Green
+ * GNU General Public License version 2; see COPYING for license details.
  */
 
 #pragma once

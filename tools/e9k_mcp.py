@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright © 2026 Mark Green. GNU General Public License version 2; see COPYING.
 """MCP server for e9k-debugger (Amiga / Neo Geo / Mega Drive 68k debugger with built-in emulators).
 
 Exposes the debugger's remote-control port as MCP tools: launch a game, run frames, take

@@ -1,3 +1,5 @@
+# Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): remote control, symbol
+# module and time travel sources; -lws2_32 on Windows; mkdir before copying the exe.
 CC ?= cc
 PKG_CONFIG ?= pkg-config
 W64_CC ?= x86_64-w64-mingw32-gcc

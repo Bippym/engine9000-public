@@ -1,9 +1,9 @@
 /*
- * COPYRIGHT © 2026 Enable Software Pty Ltd - All Rights Reserved
+ * Time travel: seek, rewind and replay over the rolling state buffer.
  *
- * https://github.com/alpine9000/engine9000-public
- *
- * See COPYING for license details
+ * Copyright © 2026 Mark Green
+ * Part of engine9000 (https://github.com/alpine9000/engine9000-public).
+ * GNU General Public License version 2; see COPYING for license details.
  */
 
 #pragma once

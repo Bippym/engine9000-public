@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright © 2026 Mark Green. GNU General Public License version 2; see COPYING.
 """Write a tiny Mega Drive ROM for exercising the e9k-debugger remote control.
 
 It needs no BIOS and no toolchain. The default program is:

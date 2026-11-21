@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright © 2026 Mark Green. GNU General Public License version 2; see COPYING.
 """Automated test of e9k-debugger's remote-control interface.
 
 Needs only a built debugger and its Mega Drive core: it writes its own BIOS-free test ROMs

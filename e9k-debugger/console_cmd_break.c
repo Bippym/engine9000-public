@@ -3,6 +3,9 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   location lookup moved into console_cmd_break_resolveLocation(); module symbols.
+ *
  * See COPYING for license details
  */
 

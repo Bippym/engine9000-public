@@ -1,3 +1,4 @@
+# Copyright © 2026 Mark Green. GNU General Public License version 2; see COPYING.
 """Shared helpers for driving e9k-debugger's remote-control port.
 
 Used by e9k-ctl.py (command line) and e9k_mcp.py (MCP server). Standard library only.

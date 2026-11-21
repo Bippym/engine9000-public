@@ -3,6 +3,9 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   remote_poll(), debug-console text to the remote log, time-travel hooks.
+ *
  * See COPYING for license details
  */
 
