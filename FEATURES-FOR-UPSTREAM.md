@@ -1,12 +1,12 @@
 # engine9000: new features in the Bippym fork
 
 Branch `feature/remote-control` of [Bippym/engine9000-public](https://github.com/Bippym/engine9000-public) adds
-11 commits on top of upstream `77a20a1` (still the current `main`). The work makes e9k-debugger drivable by
-other programs, including AI coding assistants, and adds time-travel debugging to the GUI.
+14 commits on top of upstream `77a20a1` (still the current `main`). The work makes e9k-debugger drivable by
+other programs, including AI coding assistants, and adds time-travel debugging and a slowdown chart to the GUI.
 
-Most of it is new files: about 7,800 new lines. Changes to existing files come to 218 added and 23 removed
-lines across 18 files, almost all small hooks. The features come apart cleanly, so any of the first three
-parts below can be taken on its own.
+Most of it is new files: about 9,500 new lines. Changes to existing files come to 275 added and 23 removed
+lines across 18 files, almost all small hooks and GPLv2 change notices. The features come apart cleanly, so
+parts 1, 2 and 3 can each be taken on their own.
 
 | Part | What it gives | Depends on | Touches upstream files |
 | --- | --- | --- | --- |
@@ -14,6 +14,7 @@ parts below can be taken on its own.
 | 2. Symbol modules | Symbol names for relocated Amiga code (`module` console command) | nothing | `console_cmd_break.c`, console table |
 | 3. Remote control | Localhost TCP control of the debugger, a CLI client and an MCP server | parts 1 and 2 for their commands | `cli.c`, `debugger.c`, `runtime.c`, `debug.c`, `profile.c`, `emu_ami.c`, `Makefile` |
 | 4. Tests and CI | Automated test of the remote interface, Ubuntu workflow | part 3 | none |
+| 5. Frame statistics | Per-frame bus use by owner and the game's frame rate, in a chart window; finds slowdown | part 1 (recording hook, seeking from the chart) | `emu_ami.c` (one line), console table |
 
 ---
 
@@ -120,10 +121,47 @@ each frame's custom-register log), `Makefile` (sources, `-lws2_32` on Windows).
 
 - `e9k-debugger/tests/remote_test.py` checks every command group against generated Mega Drive ROMs: 110
   checks, including time travel (exact replay, diverging timelines, re-running to a crash at the same PC and
-  frame) and a smoke-baseline round trip. `--kickstarts DIR` adds 27 Amiga source-level checks on
-  `tests/amiga/vasm`.
+  frame) and a smoke-baseline round trip. `--kickstarts DIR` adds 41 Amiga checks: source-level debugging on
+  `tests/amiga/vasm` and the frame statistics on the stress-test disk (151 in all).
 - `.github/workflows/remote-control.yml` builds the debugger and the Mega Drive core on Ubuntu 24.04 and runs
   the test on every push. It passes; this also builds and runs the POSIX socket code.
+
+## 5. Frame statistics (finding slowdown)
+
+`stats on` (console, remote or MCP `e9k_stats`) records a small summary of every frame (`frame_stats.c`):
+
+- **Bus use by owner** (Amiga): DMA slots used by the CPU, copper, blitter, bitplanes, sprites, audio and disk,
+  counted from the core's existing DMA recorder, which recording switches on (it roughly halves emulation
+  speed, still well above real time in warp mode).
+- **Game frames**: a game frame ends when what is displayed changes, measured as a hash of every copper write
+  in the frame plus the bitplane pointers and copper list the CPU set. That covers double-buffered games and
+  copper-chunky 3D engines alike, and says how many video frames each game frame took.
+
+**In the GUI**, `stats on` opens a floating, resizable FRAME STATISTICS window (an e9ui overlay window, like the
+memory tracker): one line per bus owner on a 0-100% axis and the game frame rate (half-second rolling average)
+on a second axis, over the rolling history's time scale. Legend entries show or hide their line; hovering
+shows a frame's numbers; clicking or dragging seeks there, so the custom-chip and DMA viewers show that moment.
+It needs no `emu.c` changes (`frame_stats_ui.c`).
+
+**Remote**: `stats` (game frame rate, slow game frames), `stats frames <from> <to>` (raw records) and
+`stats slow [n]` (the longest game frames with their DMA mix).
+
+**Test disk**: `tools/make-amiga-test-adf.py` writes a bootable ADF whose boot block (assembled from
+hand-checked 68000 opcodes, so no assembler is needed) runs four phases of known load. The statistics read
+them back as expected:
+
+| Phase | Game fps | Bus |
+| --- | --- | --- |
+| light | 50 | nothing busy |
+| blitter-bound | 28 | blitter 45% |
+| copper-heavy | 50 | copper 12% |
+| CPU-bound | 25 | no blitter or copper |
+
+**On real games** (WHDLoad, drives mounted read-only): Stunt Car Racer runs at 8 game fps, every game frame
+taking exactly 6 video frames with the bus half idle; the profiler shows the CPU spinning on a flag, so it is
+frame-capped, not overloaded. Alien Breed 3D AGA runs at about 9 game fps (4-6 video frames per game frame,
+spikes up to 20) with the copper drawing the 3D view (25% of the bus), no blitter and the bus half idle, so it
+is CPU-bound: its code runs from fast RAM, which the bus figures do not show.
 
 ## Small fixes found along the way
 
@@ -138,10 +176,17 @@ each frame's custom-register log), `Makefile` (sources, `-lws2_32` on Windows).
 - C programs with gcc debug info (locals through `eval`) are untested: no gcc 68k toolchain was available.
 - Symbol modules under WHDLoad are untested live (the search doesn't depend on the loader).
 - Only Windows (MSYS2) and Linux (CI) have been built; macOS has not.
+- Frame statistics: bus figures are Amiga-only; CPU work from fast RAM does not show in them (use the
+  profiler); games that draw straight into the visible screen show no game frames, and copper colour cycling
+  on a static screen reads as full rate. The chart window does not remember its size and position yet.
+- Amiga save-state restores are close but not cycle-exact, so a long replay can drift in timing-dependent
+  values; Mega Drive replays are exact.
 
 ## Also in the branch
 
 - `CLAUDE.md`: notes for AI assistants working in the repository (build, run, remote control). Optional.
 - `.gitignore`: `CLAUDE.local.md` (machine-specific notes) and `__pycache__/`.
+- Licensing: new files carry their author's copyright and the project's GPLv2; upstream files that were changed
+  keep Enable Software's copyright and gain a short "Modified ... by" notice (GPLv2 section 2a).
 
-The fork is private. Access to the branch can be shared, or any part sent as patches.
+Any part can be sent as patches, or taken straight from the branch.
