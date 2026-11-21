@@ -35,18 +35,20 @@ time_travel_seek(uint64_t want, uint64_t *outRestored)
     if (!state_buffer_findNearestFrameNo(want, &target)) {
         target = info.oldestFrameNo;   /* before the start of the history: the oldest we have */
     }
-    if (libretro_host_debugPause()) {
-        machine_setRunning(&debugger.machine, 0);
-    }
     debugger_clearFrameStep();
     if (!state_buffer_restoreFrameNo(target)) {
         return "could not restore that frame";
     }
     /* Show the frame: run one frame with the history frozen (so the frame counter and history
-     * stay put), then put the machine back exactly on the target. */
+     * stay put), then pause and put the machine back exactly on the target. A paused core
+     * renders nothing, so it runs unpaused for that one frame. */
     state_buffer_setPaused(1);
     debugger.frameCounter = target;
+    (void)libretro_host_debugResume();
     runtime_executeFrame(DEBUGGER_RUNMODE_RESTORE, (int)target);
+    if (libretro_host_debugPause()) {
+        machine_setRunning(&debugger.machine, 0);
+    }
     state_buffer_setPaused(0);
     (void)state_buffer_restoreFrameNo(target);
     debugger.frameCounter = target;
