@@ -1,3 +1,4 @@
+/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): frame completion flag. */
 #ifndef LIBRETRO_CORE_H
 #define LIBRETRO_CORE_H
 
@@ -37,6 +38,7 @@ extern int retro_doublescan;
 extern bool video_productivity;
 extern bool retro_av_info_is_lace;
 extern bool libretro_frame_end;
+extern bool libretro_frame_completed;
 extern bool libretro_runloop_active;
 extern void libretro_do_restart(int argc, TCHAR **argv);
 

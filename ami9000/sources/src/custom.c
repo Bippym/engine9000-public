@@ -1,3 +1,4 @@
+/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): the first frame after a restore ends normally. */
 /*
 * UAE - The Un*x Amiga Emulator
 *
@@ -16492,6 +16493,17 @@ void custom_prepare_savestate(void)
 
 void restore_custom_finish(void)
 {
+#ifdef __LIBRETRO__
+	/* custom_reset() marked this as a first frame, whose end is never signalled, so the first
+	 * retro_run after a restore ran two frames. The saved machine is already part-way through. */
+	initial_frame = false;
+	/* States are saved at a frame's end, on the display-vsync line, but a reset leaves the beam on
+	 * line 0: lines 0-2 ran again, raising the vblank interrupt and ending the frame a second time. */
+	vpos = maxvpos_display_vsync + 1;
+	vpos_count = vpos;
+	vb_start_line = vpos + 2;
+	maxvpos_display_vsync_next = true;
+#endif
 	if ((bplcon0 & 2) && !currprefs.genlock) {
 		changed_prefs.genlock = currprefs.genlock = 1;
 		write_log(_T("statefile with BPLCON0 ERSY set without Genlock. Enabling Genlock.\n"));

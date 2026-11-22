@@ -1,3 +1,4 @@
+/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): count only completed frames; restores land on the saved moment. */
 #include "libretro.h"
 #include "libretro-core.h"
 #include "libretro-mapper.h"
@@ -70,6 +71,8 @@ static const TCHAR *csmode[] = { _T("ocs"), _T("ecs_agnus"), _T("ecs_denise"), _
 
 bool libretro_runloop_active = false;
 bool libretro_frame_end = false;
+bool libretro_frame_completed = false;   /* not a break or step part-way through a frame */
+bool libretro_restore_only = false;      /* m68k_go: return as soon as a restore is done */
 unsigned short int retro_bmp[RETRO_BMP_SIZE] = {0};
 unsigned int retro_bmp_offset = 0;
 unsigned short int defaultw = EMULATOR_DEF_WIDTH / 2;
@@ -8950,6 +8953,7 @@ void retro_run(void)
 
    /* Resume emulation for 1 frame (may_quit, resume) */
    libretro_runloop_active = true;
+   libretro_frame_completed = false;
    restart_pending = m68k_go(1, 1);
    retro_now += 1000000 / retro_refresh;
 
@@ -9036,7 +9040,8 @@ void retro_run(void)
       print_statusbar();
 
 #if E9K_HACK_DEBUGGER_HOST
-   e9k_vblank_notify();
+   if (libretro_frame_completed)
+      e9k_vblank_notify();
    video_cb((old_frame || e9k_debug_is_paused()) ? NULL : retro_bmp + retro_bmp_offset, retrow_crop, retroh_crop, retrow << (pix_bytes >> 1));
    e9k_debug_amiga_on_video_presented();
    if (e9k_debug_is_paused())
@@ -9248,7 +9253,16 @@ bool retro_unserialize(const void *data_, size_t size)
             unsigned max_frames    = 50;
 
             zfile_fseek(retro_deserialize_file, 0, SEEK_SET);
+#if E9K_HACK_DEBUGGER_HOST
+            /* Restore at the start of m68k_go() and return at once: waiting for the next vsync
+             * and then running to the end of a frame lands frames past the saved moment. */
+            savestate_state = STATE_RESTORE;
+            quit_program = UAE_RESET;
+            libretro_frame_end = false;
+            libretro_restore_only = true;
+#else
             savestate_state = STATE_DORESTORE;
+#endif
 
             /* For correct operation of the frontend,
              * the save state restore must be completed
@@ -9276,6 +9290,7 @@ bool retro_unserialize(const void *data_, size_t size)
             }
             libretro_runloop_active = true;
 #if E9K_HACK_DEBUGGER_HOST
+            libretro_restore_only = false;
             e9k_debug_reapply_memhooks();
 #endif
 

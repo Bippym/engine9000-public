@@ -1,3 +1,4 @@
+/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): flag frames that reached their end. */
 #include "libretro-core.h"
 #include "libretro-glue.h"
 #include "libretro-graph.h"
@@ -847,6 +848,7 @@ void unlockscr(struct vidbuffer *vb, int y_start, int y_end)
 
    /* Flag that we should end the frame, return out of retro_run */
    libretro_frame_end = true;
+   libretro_frame_completed = true;
    set_special(1);
 
    if (lightpen_enabled)

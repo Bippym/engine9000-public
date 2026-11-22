@@ -1,3 +1,4 @@
+/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): resuming does not count a frame that never ran. */
 #include "e9k_debug.h"
 #include "e9k_checkpoint.h"
 #include "e9k_debug_rom.h"
@@ -956,6 +957,8 @@ E9K_DEBUG_EXPORT void
 e9k_debug_resume(void)
 {
 	e9k_debug_paused = 0;
+	/* A pause between frames left this set: the next retro_run would end at once and count as a frame. */
+	libretro_frame_end = false;
 	e9k_debug_stepInstr = 0;
 	e9k_debug_stepInstrAfter = 0;
 	e9k_debug_stepLine = 0;

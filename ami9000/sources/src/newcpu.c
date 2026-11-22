@@ -1,3 +1,4 @@
+/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): m68k_go can return as soon as a restore is done. */
 /*
 * UAE - The Un*x Amiga Emulator
 *
@@ -26,6 +27,7 @@
 
 #ifdef __LIBRETRO__
 extern bool libretro_frame_end;
+extern bool libretro_restore_only;
 #endif
 
 #include "options.h"
@@ -7031,6 +7033,13 @@ void m68k_go (int may_quit)
 		if (restored) {
 			restored = 0;
 			savestate_restore_final();
+#ifdef __LIBRETRO__
+			if (libretro_restore_only) {
+				libretro_restore_only = false;
+				libretro_frame_end = false;
+				return 0;
+			}
+#endif
 		}
 #endif
 
