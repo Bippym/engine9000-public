@@ -276,6 +276,7 @@ void
 runtime_runLoop(void)
 {
     SDL_StartTextInput();
+    time_travel_reset();
     while (1) {
         if (e9ui->transition.inTransition < 0) {
             e9ui->transition.inTransition += 5;

@@ -1,20 +1,42 @@
 # engine9000: new features in the Bippym fork
 
-Branch `feature/remote-control` of [Bippym/engine9000-public](https://github.com/Bippym/engine9000-public) adds
-14 commits on top of upstream `77a20a1` (still the current `main`). The work makes e9k-debugger drivable by
-other programs, including AI coding assistants, and adds time-travel debugging and a slowdown chart to the GUI.
+Branch `feature/remote-control` of [Bippym/engine9000-public](https://github.com/Bippym/engine9000-public), on
+top of upstream `77a20a1`. The work makes e9k-debugger drivable by other programs, including AI coding
+assistants, and adds time-travel debugging and a slowdown chart to the GUI.
 
-Most of it is new files: about 9,500 new lines. Changes to existing files come to 275 added and 23 removed
-lines across 18 files, almost all small hooks and GPLv2 change notices. The features come apart cleanly, so
-parts 1, 2 and 3 can each be taken on their own.
+Most of it is new files: about 10,000 lines. Changes to existing debugger files come to about 300 added and 26
+removed lines in 19 files; the Amiga core gets about 45 lines in 6 files.
+
+**What changes without opting in:** inputs are always logged in memory, the seek bar keeps the recorded frames
+and replays them (`history replay off` restores the old behaviour), and the core fixes change how pauses,
+breakpoint stops and state loads count frames. Remote control and frame statistics do nothing until switched on.
 
 | Part | What it gives | Depends on | Touches upstream files |
 | --- | --- | --- | --- |
-| 1. Time travel | Rewind and replay in the GUI, with your inputs replayed | nothing | `state_buffer.c/.h` (new functions), `libretro_host.c`, `runtime.c`, `emu.c`, console table |
+| 0. Amiga core fixes | Pauses and steps don't count phantom frames; a state load lands on the saved moment | nothing | `ami9000`: 6 files |
+| 1. Time travel | Rewind and replay in the GUI, with your inputs replayed | nothing to build; part 0 to be accurate on the Amiga | `state_buffer.c/.h`, `libretro_host.c`, `runtime.c`, `emu.c`, console table |
 | 2. Symbol modules | Symbol names for relocated Amiga code (`module` console command) | nothing | `console_cmd_break.c`, console table |
-| 3. Remote control | Localhost TCP control of the debugger, a CLI client and an MCP server | parts 1 and 2 for their commands | `cli.c`, `debugger.c`, `runtime.c`, `debug.c`, `profile.c`, `emu_ami.c`, `Makefile` |
+| 3. Remote control | Localhost TCP control of the debugger, a CLI client and an MCP server | parts 1, 2 and 5 | `cli.c`, `debugger.c`, `runtime.c`, `debug.c`, `profile.c`, `emu_ami.c`, `Makefile` |
 | 4. Tests and CI | Automated test of the remote interface, Ubuntu workflow | part 3 | none |
-| 5. Frame statistics | Per-frame bus use by owner and the game's frame rate, in a chart window; finds slowdown | part 1 (recording hook, seeking from the chart) | `emu_ami.c` (one line), console table |
+| 5. Frame statistics | Per-frame bus use by owner and the rate the picture changes, in a chart window | part 1 | `emu_ami.c`, `amiga_custom_log.c`, console table |
+
+Parts 1, 2, and 1 with 5 were each built on a clean upstream `77a20a1` (build only; they are tested together).
+
+## 0. Amiga core fixes
+
+Found while testing replay, with the unmodified upstream core:
+
+- **Pause then resume counted a frame that never ran.** `e9k_debug_requestBreak` left `libretro_frame_end` set,
+  so running "1 frame" from a pause ran none.
+- **Breakpoint stops counted as video frames**, because `e9k_vblank_notify` ran after every `retro_run`.
+- **Loading a state landed about two frames after the saved moment**: `retro_unserialize` emulated on to
+  complete the restore. It now restores at once and returns.
+- **The first frame after a load was wrong**: a reset put the beam back on line 0, raising the vblank interrupt
+  again and ending the frame twice. It now resumes on the line frame-end states are saved on.
+
+Input recordings and smoke baselines made across pauses, steps or state loads with the old core may need
+re-recording. Uninterrupted runs are unchanged: pristine upstream reproduced four recordings made with this
+branch (frames and audio; a Mega Drive ROM, the stress disk, and upstream's `smoke` and `custom` test disks).
 
 ---
 
@@ -23,9 +45,9 @@ parts 1, 2 and 3 can each be taken on their own.
 Built on e9k's existing rolling state buffer (`state_buffer.c`) and seek bar.
 
 **What changes in the GUI**
-- **Your inputs are replayed.** Every input that reaches the core (window keyboard, mouse, gamepad, console,
+- **Your inputs are replayed.** Every input that reaches the core (window keyboard, mouse, gamepad,
   remote) is logged with the frame it took effect on. Drag the seek bar back and press play: the game replays
-  exactly what you did. Touch an input during the replay and a new timeline starts from there.
+  what you did. Touch an input during the replay and a new timeline starts from there.
 - **The seek bar stays where you drop it** and moves right as the replay runs, instead of trimming the future
   and jumping to the end. Recording carries on normally once the replay passes the old end.
 - **Frame step back** replays the same way, and the seek bar shows where you are.
@@ -49,17 +71,18 @@ Built on e9k's existing rolling state buffer (`state_buffer.c`) and seek bar.
   frame step back) and in `emu.c` (seek-bar release, and drawing the bar at the current frame).
 - `console_cmd_history.c` (new): the console commands.
 - `state_buffer.c`: three functions appended (`state_buffer_getInfo`, `state_buffer_findNearestFrameNo`,
-  `state_buffer_setReplayUntil`), plus a three-line check in `state_buffer_capture` so frames already stored
-  are not captured again during a replay.
+  `state_buffer_setReplayUntil`), plus a check in `state_buffer_capture`: frames already stored are still
+  serialized during a replay (saving settles the core's pending events) but not stored again.
 
 **Measured**
-- History cost: about 6 KB per frame on a Mega Drive test ROM, 60-130 KB per frame on an AGA Amiga game.
-  512 MB (e9k's default) keeps every AGA frame for roughly 30-60 seconds; older history is thinned as before.
-- Mega Drive replays are bit-exact (checked frame by frame).
-- On the Amiga (Captive AGA): rewinding from the briefcase screen to the title screen and replaying two
-  logged clicks reached the briefcase again with a byte-identical frame. Over longer stretches, a restore
-  is close but not cycle-exact: after 150 frames one register and some chip RAM differed from the original
-  run, although two replays from the same frame agree. This comes from the core's save-state restore.
+- History: about 6 KB per frame on a Mega Drive test ROM, 60-155 KB on an AGA Amiga game. At 155 KB, e9k's
+  default 512 MB keeps every frame for 35 seconds. It costs speed: Alien Breed 3D AGA fell from 60-73 to 24
+  video frames a second with history on.
+- Mega Drive test ROM: replays with identical 68000 RAM and registers on every frame.
+- Amiga stress disk (A500, cycle-exact A500, A600, A1200): exact restores, and identical chip RAM on replay
+  apart from a possible 2-cycle interrupt jitter in the first two frames (one stale stack byte).
+- Captive AGA, 810 frames with two clicks: the same screen, 475 bytes of 2 MB different. The same run without
+  the clicks differs by 288,635 bytes.
 
 ## 2. Symbol modules (relocated Amiga code)
 
@@ -85,7 +108,7 @@ first). Files: `module.c/.h`, `console_cmd_module.c`.
 ## 3. Remote control
 
 `--remote-port PORT` opens a TCP server on 127.0.0.1 only. One line of text in, one line of JSON out. It is
-polled once per main-loop pass (`remote_poll()` in `runtime.c`), so the UI never blocks; nothing changes unless
+polled once per main-loop pass (`remote_poll()` in `runtime.c`), so the UI never blocks; the server runs only when
 the option is given. Full reference: `e9k-debugger/docs/remote-control.md`.
 
 | Group | Commands |
@@ -119,20 +142,22 @@ each frame's custom-register log), `Makefile` (sources, `-lws2_32` on Windows).
 
 ## 4. Tests and CI
 
-- `e9k-debugger/tests/remote_test.py` checks every command group against generated Mega Drive ROMs: 110
-  checks, including time travel (exact replay, diverging timelines, re-running to a crash at the same PC and
-  frame) and a smoke-baseline round trip. `--kickstarts DIR` adds 41 Amiga checks: source-level debugging on
-  `tests/amiga/vasm` and the frame statistics on the stress-test disk (151 in all).
+- `e9k-debugger/tests/remote_test.py` checks every command group against generated Mega Drive ROMs: 133
+  checks, including replay compared on all of RAM and the registers, the input log's limit, and re-running to
+  a crash. `--kickstarts DIR` adds the Amiga checks (209 in all): source level, exact frames, restores and
+  replay, the statistics after a seek, and the stress-test disk's phases.
+- Upstream's three C unit tests pass (`smoke_prefetch` needed a relative temp path on Windows). Upstream's
+  recorded end-to-end tests could not be run: their baselines (`tests/results`) are not in the repository.
 - `.github/workflows/remote-control.yml` builds the debugger and the Mega Drive core on Ubuntu 24.04 and runs
-  the test on every push. It passes; this also builds and runs the POSIX socket code.
+  the test on every push, which also builds and runs the POSIX socket code. It does not build the Amiga core.
 
 ## 5. Frame statistics (finding slowdown)
 
 `stats on` (console, remote or MCP `e9k_stats`) records a small summary of every frame (`frame_stats.c`):
 
 - **Bus use by owner** (Amiga): DMA slots used by the CPU, copper, blitter, bitplanes, sprites, audio and disk,
-  counted from the core's existing DMA recorder, which recording switches on (it roughly halves emulation
-  speed, still well above real time in warp mode).
+  counted from the core's existing DMA recorder, which recording switches on (a third to a half
+  slower: Alien Breed 3D AGA ran at 49 instead of 73 video frames a second, 18 with history on too).
 - **Game frames**: a game frame ends when what is displayed changes, measured as a hash of every copper write
   in the frame plus the bitplane pointers and copper list the CPU set. That covers double-buffered games and
   copper-chunky 3D engines alike, and says how many video frames each game frame took.
@@ -141,7 +166,7 @@ each frame's custom-register log), `Makefile` (sources, `-lws2_32` on Windows).
 memory tracker): one line per bus owner on a 0-100% axis and the game frame rate (half-second rolling average)
 on a second axis, over the rolling history's time scale. Legend entries show or hide their line; hovering
 shows a frame's numbers; clicking or dragging seeks there, so the custom-chip and DMA viewers show that moment.
-It needs no `emu.c` changes (`frame_stats_ui.c`).
+The window is all in `frame_stats_ui.c`.
 
 **Remote**: `stats` (game frame rate, slow game frames), `stats frames <from> <to>` (raw records) and
 `stats slow [n]` (the longest game frames with their DMA mix).
@@ -157,11 +182,10 @@ them back as expected:
 | copper-heavy | 50 | copper 12% |
 | CPU-bound | 25 | no blitter or copper |
 
-**On real games** (WHDLoad, drives mounted read-only): Stunt Car Racer runs at 8 game fps, every game frame
-taking exactly 6 video frames with the bus half idle; the profiler shows the CPU spinning on a flag, so it is
-frame-capped, not overloaded. Alien Breed 3D AGA runs at about 9 game fps (4-6 video frames per game frame,
-spikes up to 20) with the copper drawing the 3D view (25% of the bus), no blitter and the bus half idle, so it
-is CPU-bound: its code runs from fast RAM, which the bus figures do not show.
+**On Alien Breed 3D AGA** (WHDLoad, drives read-only): while turning or walking, the picture changed every 3-5
+video frames (median 4, about 12 fps). The profiler's hottest addresses were mostly the renderer's pixel
+loops, with about 11% of sampled cycles in one poll of INTREQ, so it is mostly CPU work. Standing still reads
+as 0 fps, because an unchanged picture is not counted as a new frame.
 
 ## Small fixes found along the way
 
@@ -176,11 +200,12 @@ is CPU-bound: its code runs from fast RAM, which the bus figures do not show.
 - C programs with gcc debug info (locals through `eval`) are untested: no gcc 68k toolchain was available.
 - Symbol modules under WHDLoad are untested live (the search doesn't depend on the loader).
 - Only Windows (MSYS2) and Linux (CI) have been built; macOS has not.
-- Frame statistics: bus figures are Amiga-only; CPU work from fast RAM does not show in them (use the
-  profiler); games that draw straight into the visible screen show no game frames, and copper colour cycling
-  on a static screen reads as full rate. The chart window does not remember its size and position yet.
-- Amiga save-state restores are close but not cycle-exact, so a long replay can drift in timing-dependent
-  values; Mega Drive replays are exact.
+- Frame statistics: bus figures are Amiga-only; CPU work from fast RAM does not show in them; an unchanged
+  picture, or drawing straight into the visible screen, gives no new frames; copper colour cycling reads as
+  full rate. The chart window does not remember its size and position yet.
+- A state saved part-way through an Amiga frame can run on one frame out after loading.
+- Neo Geo is untested, and so are the Amiga core fixes on Linux and macOS.
+- The GUI seek bar and frame step back have not been retried by hand since the replay fixes.
 
 ## Also in the branch
 

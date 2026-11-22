@@ -768,9 +768,13 @@ state_buffer_findFrameByFrameNo(state_buffer_t *buf, uint64_t frameNo, int *outL
     return 0;
 }
 
+static int state_buffer_replayUntilValid;
+static uint64_t state_buffer_replayUntil;
+
 void
 state_buffer_init(size_t max_bytes)
 {
+    state_buffer_replayUntilValid = 0;
     memset(&state_buffer.current, 0, sizeof(state_buffer.current));
     state_buffer_configureLevelBudgets(&state_buffer.current, max_bytes);
     memset(&state_buffer.save, 0, sizeof(state_buffer.save));
@@ -784,17 +788,11 @@ state_buffer_shutdown(void)
     state_buffer_reset(&state_buffer.save);
 }
 
-static int state_buffer_replayUntilValid;
-static uint64_t state_buffer_replayUntil;
-
 void
 state_buffer_capture(void)
 {
     if (state_buffer.current.paused || state_buffer.current.rollingPaused) {
         return;
-    }
-    if (state_buffer_replayUntilValid && state_buffer.current.currentFrameNo <= state_buffer_replayUntil) {
-        return;   /* replaying a recorded stretch (time_travel.c): its frames are already stored */
     }
     if (state_buffer.current.maxBytes == 0) {
         return;
@@ -822,6 +820,17 @@ state_buffer_capture(void)
     }
 
     state_buffer_level_t *lvl0 = &state_buffer.current.levels[0];
+    /* These frames are serialized but not stored. Serializing must still happen: saving settles the
+     * core's pending events, so a replay without it would not run as the recorded run did. */
+    if (state_buffer_replayUntilValid && state_buffer.current.currentFrameNo <= state_buffer_replayUntil) {
+        return;   /* replaying a recorded stretch (time_travel.c): already stored */
+    }
+    if (lvl0->count > 0) {
+        state_frame_t *last = state_buffer_levelGetFrameAt(lvl0, lvl0->count - 1);
+        if (last && last->frame_no == state_buffer.current.currentFrameNo) {
+            return;   /* resuming part-way through a frame, or on the frame a seek went to: already stored */
+        }
+    }
     if (!state_buffer_levelAppendState(&state_buffer.current, lvl0, state_buffer.current.tempState, wrappedSize,
                                         state_buffer.current.currentFrameNo)) {
         return;
@@ -844,6 +853,7 @@ state_buffer_isPaused(void)
 void
 state_buffer_clearCurrent(void)
 {
+    state_buffer_replayUntilValid = 0;
     size_t maxBytes = state_buffer.current.maxBytes;
     int paused = state_buffer.current.paused ? 1 : 0;
     int rollingPaused = state_buffer.current.rollingPaused ? 1 : 0;

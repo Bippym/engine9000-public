@@ -64,6 +64,7 @@ typedef int remote_socket_t;
 #include "input_journal.h"
 #include "time_travel.h"
 #include "frame_stats.h"
+#include "amiga_logger.h"
 #include "target.h"
 #include "analyse.h"
 #include "smoke_test.h"
@@ -1058,6 +1059,7 @@ remote_cmdStats(int argc, char **argv)
         int dmaH = 0, dmaV = 0;
         uint32_t dmaRecords = 0;
         frame_stats_getDmaLayout(&dmaH, &dmaV, &dmaRecords);
+        remote_strAppendf(&s, ",\"custom_logger\":%s", amiga_logger_isOn() ? "true" : "false");
         remote_strAppendf(&s, ",\"dma_layout\":{\"hpos\":%d,\"vpos\":%d,\"records\":%u}", dmaH, dmaV, dmaRecords);
         if (have) {
             double fps = libretro_host_getTimingFps();
@@ -1840,7 +1842,7 @@ remote_cmdCustomLog(int argc, char **argv)
     }
     if (argc >= 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0)) {
         int on = strcmp(argv[1], "on") == 0;
-        if (!libretro_host_debugSetDebugOption(E9K_DEBUG_OPTION_AMIGA_CUSTOM_LOGGER, on ? 1u : 0u, NULL)) {
+        if (!amiga_logger_want(AMIGA_LOGGER_REMOTE, on)) {
             remote_replyError("the core does not offer the custom register logger");
             return;
         }

@@ -9,7 +9,6 @@
 #include "time_travel.h"
 
 #include "debugger.h"
-#include "frame_stats.h"
 #include "input_journal.h"
 #include "libretro_host.h"
 #include "machine.h"
@@ -22,7 +21,14 @@ static struct {
     int replaying;        /* walking along the recorded frames after a seek */
     uint64_t replayEnd;   /* the newest recorded frame when the seek happened */
     uint64_t liveCount;   /* input_journal_getLiveCount() at the seek */
+    const time_travel_observer_t *observer;
 } time_travel;
+
+void
+time_travel_setObserver(const time_travel_observer_t *observer)
+{
+    time_travel.observer = observer;
+}
 
 static void
 time_travel_stopReplay(void)
@@ -40,6 +46,9 @@ time_travel_afterRestore(uint64_t frame)
 {
     state_buffer_info_t info;
     input_journal_seek(frame);
+    if (time_travel.observer && time_travel.observer->seeked) {
+        time_travel.observer->seeked(frame);
+    }
     state_buffer_getInfo(&info);
     if (input_journal_getReplay() && info.count > 0 && info.newestFrameNo > frame) {
         time_travel.replaying = 1;
@@ -77,13 +86,19 @@ time_travel_seek(uint64_t want, uint64_t *outRestored)
      * renders nothing, so it runs unpaused for that one frame. */
     state_buffer_setPaused(1);
     debugger.frameCounter = target;
+    /* the inputs held at that moment, before the core reads them for that frame */
+    input_journal_seek(target);
     (void)libretro_host_debugResume();
     runtime_executeFrame(DEBUGGER_RUNMODE_RESTORE, (int)target);
     if (libretro_host_debugPause()) {
         machine_setRunning(&debugger.machine, 0);
     }
     state_buffer_setPaused(0);
-    (void)state_buffer_restoreFrameNo(target);
+    e9k_debug_watchbreak_t shown;
+    (void)libretro_host_debugConsumeWatchbreak(&shown);   /* a watchpoint in the frame run for display is no stop */
+    if (!state_buffer_restoreFrameNo(target)) {
+        return "could not restore that frame";
+    }
     debugger.frameCounter = target;
     if (!time_travel_afterRestore(target)) {
         time_travel.seekFrame = target;
@@ -98,7 +113,9 @@ time_travel_seek(uint64_t want, uint64_t *outRestored)
 void
 time_travel_beforeFrame(uint64_t frame)
 {
-    frame_stats_beforeFrame(frame);
+    if (time_travel.observer && time_travel.observer->beforeFrame) {
+        time_travel.observer->beforeFrame(frame);
+    }
     if (time_travel.seekPending) {
         time_travel.seekPending = 0;
         (void)state_buffer_trimAfterFrameNo(time_travel.seekFrame);
@@ -121,6 +138,8 @@ int
 time_travel_uiSeeked(uint64_t frame)
 {
     time_travel.seekPending = 0;
+    /* The UI ran a frame to show the picture: put the machine back exactly on `frame`. */
+    (void)state_buffer_restoreFrameNo(frame);
     return time_travel_afterRestore(frame);
 }
 
@@ -145,12 +164,16 @@ time_travel_positionPercent(void)
 void
 time_travel_setHistory(int enabled)
 {
+    if (enabled && !state_buffer_isRollingPaused()) {
+        return;   /* already on */
+    }
     time_travel.seekPending = 0;
     time_travel_stopReplay();
     if (!enabled) {
         state_buffer_setRollingPaused(1);
-    } else if (state_buffer_isRollingPaused()) {
+    } else {
         state_buffer_setRollingPaused(0);   /* starts an empty history */
+        input_journal_reset();
     }
 }
 
@@ -160,4 +183,13 @@ time_travel_clearHistory(void)
     time_travel.seekPending = 0;
     time_travel_stopReplay();
     state_buffer_clearCurrent();
+    input_journal_reset();
+}
+
+void
+time_travel_reset(void)
+{
+    time_travel.seekPending = 0;
+    time_travel_stopReplay();
+    input_journal_reset();
 }

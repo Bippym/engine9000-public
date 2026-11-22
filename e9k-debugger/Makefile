@@ -154,7 +154,10 @@ else
 SRCS += $(PLATFORM_POSIX_SRCS) $(PLATFORM_LINUX_SRCS)
 endif
 SRCS += syntax_highlight.c syntax_highlight_asm.c
-SRCS += remote.c module.c console_cmd_module.c input_journal.c time_travel.c console_cmd_history.c frame_stats.c frame_stats_ui.c
+SRCS += input_journal.c time_travel.c console_cmd_history.c
+SRCS += module.c console_cmd_module.c
+SRCS += frame_stats.c frame_stats_ui.c console_cmd_stats.c amiga_logger.c
+SRCS += remote.c
 
 TREE_SITTER_CORE_DIR = deps/tree-sitter/lib
 TREE_SITTER_C_DIR = deps/tree-sitter-c

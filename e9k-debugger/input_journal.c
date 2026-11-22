@@ -13,7 +13,7 @@
 
 #include "libretro_host.h"
 
-#define INPUT_JOURNAL_MAX 262144u
+#define INPUT_JOURNAL_MAX 262144u   /* E9K_INPUT_JOURNAL_MAX overrides */
 #define INPUT_JOURNAL_HELD_MAX 256
 
 typedef struct {
@@ -41,7 +41,13 @@ static struct {
     size_t count;
     size_t cap;
     size_t cursor;        /* events [0, cursor) have taken effect */
-    int full;
+    size_t max;
+    /* When the log is full its older half is folded into `base`: what was held after those events. */
+    input_journal_held_t base[INPUT_JOURNAL_HELD_MAX];
+    size_t baseCount;
+    int lost;
+    uint64_t lostThrough; /* inputs up to this frame can no longer be replayed */
+    int seekInexact;      /* the last seek went back further than the log reaches */
     int replaying;        /* applying journal events: do not log them again */
     int noReplay;
     uint64_t liveCount;   /* live (not replayed) inputs logged so far */
@@ -96,6 +102,69 @@ input_journal_releaseJoypads(void)
     input_journal.heldCount = w;
 }
 
+/* What is held after `count` events, starting from what `held` holds. */
+static size_t
+input_journal_fold(input_journal_held_t *held, size_t n, const input_journal_event_t *events, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        const input_journal_event_t *ev = &events[i];
+        if (ev->kind == INPUT_JOURNAL_MOUSE_MOTION) {
+            continue;
+        }
+        if (ev->kind == INPUT_JOURNAL_CLEAR) {
+            size_t w = 0;
+            for (size_t k = 0; k < n; ++k) {
+                if (held[k].kind != INPUT_JOURNAL_JOYPAD) {
+                    held[w++] = held[k];
+                }
+            }
+            n = w;
+            continue;
+        }
+        size_t k = 0;
+        while (k < n && !input_journal_sameHeld(&held[k], ev->kind, ev->port, ev->id)) {
+            k++;
+        }
+        if (ev->pressed && k == n && n < INPUT_JOURNAL_HELD_MAX) {
+            held[n].kind = ev->kind;
+            held[n].port = ev->port;
+            held[n].id = ev->id;
+            held[n].character = ev->character;
+            held[n].modifiers = ev->modifiers;
+            n++;
+        } else if (!ev->pressed && k < n) {
+            held[k] = held[--n];
+        }
+    }
+    return n;
+}
+
+static size_t
+input_journal_limit(void)
+{
+    if (input_journal.max == 0) {
+        const char *env = getenv("E9K_INPUT_JOURNAL_MAX");
+        unsigned long v = env ? strtoul(env, NULL, 10) : 0;
+        input_journal.max = (v >= 2 && v < INPUT_JOURNAL_MAX) ? (size_t)v : INPUT_JOURNAL_MAX;
+    }
+    return input_journal.max;
+}
+
+static void
+input_journal_dropOldest(void)
+{
+    size_t n = (input_journal.count + 1) / 2;
+    if (n == 0) {
+        return;
+    }
+    input_journal.baseCount = input_journal_fold(input_journal.base, input_journal.baseCount, input_journal.events, n);
+    input_journal.lost = 1;
+    input_journal.lostThrough = input_journal.events[n - 1].frame;
+    input_journal.count -= n;
+    memmove(input_journal.events, input_journal.events + n, input_journal.count * sizeof(*input_journal.events));
+    input_journal.cursor = input_journal.count;
+}
+
 static void
 input_journal_add(const input_journal_event_t *ev)
 {
@@ -103,19 +172,20 @@ input_journal_add(const input_journal_event_t *ev)
     if (input_journal.cursor < input_journal.count) {
         input_journal.count = input_journal.cursor;   /* a new input: the recorded future is gone */
     }
-    if (input_journal.count >= INPUT_JOURNAL_MAX) {
-        input_journal.full = 1;
-        return;
+    if (input_journal.count >= input_journal_limit()) {
+        input_journal_dropOldest();
     }
     if (input_journal.count == input_journal.cap) {
         size_t cap = input_journal.cap ? input_journal.cap * 2 : 1024;
         input_journal_event_t *grown = (input_journal_event_t *)realloc(input_journal.events, cap * sizeof(*grown));
-        if (!grown) {
-            input_journal.full = 1;
+        if (grown) {
+            input_journal.events = grown;
+            input_journal.cap = cap;
+        } else if (input_journal.count) {
+            input_journal_dropOldest();
+        } else {
             return;
         }
-        input_journal.events = grown;
-        input_journal.cap = cap;
     }
     input_journal.events[input_journal.count++] = *ev;
     input_journal.cursor = input_journal.count;
@@ -233,37 +303,8 @@ input_journal_seek(uint64_t frame)
     }
     /* what was held at `frame` */
     input_journal_held_t then[INPUT_JOURNAL_HELD_MAX];
-    size_t nThen = 0;
-    for (size_t i = 0; i < end; ++i) {
-        const input_journal_event_t *ev = &input_journal.events[i];
-        if (ev->kind == INPUT_JOURNAL_MOUSE_MOTION) {
-            continue;
-        }
-        if (ev->kind == INPUT_JOURNAL_CLEAR) {
-            size_t w = 0;
-            for (size_t k = 0; k < nThen; ++k) {
-                if (then[k].kind != INPUT_JOURNAL_JOYPAD) {
-                    then[w++] = then[k];
-                }
-            }
-            nThen = w;
-            continue;
-        }
-        size_t k = 0;
-        while (k < nThen && !input_journal_sameHeld(&then[k], ev->kind, ev->port, ev->id)) {
-            k++;
-        }
-        if (ev->pressed && k == nThen && nThen < INPUT_JOURNAL_HELD_MAX) {
-            then[nThen].kind = ev->kind;
-            then[nThen].port = ev->port;
-            then[nThen].id = ev->id;
-            then[nThen].character = ev->character;
-            then[nThen].modifiers = ev->modifiers;
-            nThen++;
-        } else if (!ev->pressed && k < nThen) {
-            then[k] = then[--nThen];
-        }
-    }
+    memcpy(then, input_journal.base, input_journal.baseCount * sizeof(then[0]));
+    size_t nThen = input_journal_fold(then, input_journal.baseCount, input_journal.events, end);
     /* release what is held now but was not then, press what was held then */
     input_journal_held_t now[INPUT_JOURNAL_HELD_MAX];
     size_t nNow = input_journal.heldCount;
@@ -292,7 +333,8 @@ input_journal_seek(uint64_t frame)
         input_journal.count = end;
     }
     input_journal.cursor = end;
-    return !input_journal.full;
+    input_journal.seekInexact = input_journal.lost && frame < input_journal.lostThrough;
+    return !input_journal.seekInexact;
 }
 
 void
@@ -312,7 +354,11 @@ input_journal_reset(void)
 {
     input_journal.count = 0;
     input_journal.cursor = 0;
-    input_journal.full = 0;
+    input_journal.lost = 0;
+    input_journal.lostThrough = 0;
+    input_journal.seekInexact = 0;
+    memcpy(input_journal.base, input_journal.held, input_journal.heldCount * sizeof(input_journal.base[0]));
+    input_journal.baseCount = input_journal.heldCount;
 }
 
 void
@@ -323,7 +369,8 @@ input_journal_getInfo(input_journal_info_t *out)
     }
     out->logged = input_journal.count;
     out->toReplay = input_journal.count - input_journal.cursor;
-    out->complete = input_journal.full ? 0 : 1;
+    out->complete = input_journal.seekInexact ? 0 : 1;
+    out->lostThrough = input_journal.lostThrough;
     out->replay = input_journal_getReplay();
 }
 

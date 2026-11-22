@@ -11,8 +11,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "amiga_logger.h"
 #include "e9k-lib.h"
 #include "libretro_host.h"
+#include "time_travel.h"
 
 #define FRAME_STATS_CAPACITY 32768u   /* about 11 minutes of PAL frames */
 
@@ -52,6 +54,10 @@ static struct {
     int havePrevDisplaySig;
     uint64_t lastFlipFrame;
     int haveLastFlip;
+    uint64_t lastEnded;
+    int haveLastEnded;
+    uint64_t keepFrame;   /* recorded before a seek: see frame_stats_seeked */
+    int haveKeep;
 } frame_stats;
 
 static void
@@ -72,8 +78,44 @@ frame_stats_clear(void)
     frame_stats.lastDmaFrameNumber = -1;
     frame_stats.havePrevDisplaySig = 0;
     frame_stats.haveLastFlip = 0;
+    frame_stats.haveLastEnded = 0;
+    frame_stats.haveKeep = 0;
+    frame_stats.copList = 0;
+    frame_stats.cpuBpl = 0;
     frame_stats_resetFrame();
 }
+
+static void
+frame_stats_loadTracking(const frame_stats_record_t *rec)
+{
+    frame_stats.havePrevDisplaySig = rec ? rec->haveSig : 0;
+    frame_stats.prevDisplaySig = rec ? rec->sig : 0;
+    frame_stats.copList = rec ? rec->copList : 0;
+    frame_stats.cpuBpl = rec ? rec->cpuBpl : 0;
+    frame_stats.haveLastFlip = rec ? rec->haveFlip : 0;
+    frame_stats.lastFlipFrame = rec ? rec->lastFlipFrame : 0;
+}
+
+/* The machine was put back at the end of `frame`: carry on as it stood there. A frame ends a few
+ * lines into the next one, so the first writes of frame + 1 (where the copper sets up the display)
+ * happened before the state was saved and are not logged again: keep that frame's record. */
+static void
+frame_stats_seeked(uint64_t frame)
+{
+    if (!frame_stats.enabled) {
+        return;
+    }
+    const frame_stats_record_t *rec = frame_stats_get(frame);
+    frame_stats.keepFrame = frame + 1;
+    frame_stats.haveKeep = frame_stats_get(frame + 1) != NULL;
+    frame_stats_resetFrame();   /* drops what the frame run to show the picture wrote */
+    frame_stats.lastDmaFrameNumber = -1;
+    frame_stats.lastEnded = frame;   /* its record is already right */
+    frame_stats.haveLastEnded = 1;
+    frame_stats_loadTracking(rec);
+}
+
+static const time_travel_observer_t frame_stats_observer = { frame_stats_beforeFrame, frame_stats_seeked };
 
 void
 frame_stats_setEnabled(int enabled)
@@ -93,7 +135,8 @@ frame_stats_setEnabled(int enabled)
             frame_stats.dmaForced = 1;
         }
         /* the custom register write log tells when the game shows a new frame */
-        (void)libretro_host_debugSetDebugOption(E9K_DEBUG_OPTION_AMIGA_CUSTOM_LOGGER, 1u, NULL);
+        (void)amiga_logger_want(AMIGA_LOGGER_STATS, 1);
+        time_travel_setObserver(&frame_stats_observer);
         frame_stats.enabled = 1;
     } else if (!enabled && frame_stats.enabled) {
         if (frame_stats.dmaForced && libretro_host_amiga_getDmaAddr(&debugDma) && debugDma &&
@@ -101,6 +144,8 @@ frame_stats_setEnabled(int enabled)
             *debugDma = frame_stats.dmaPrevMode;
         }
         frame_stats.dmaForced = 0;
+        (void)amiga_logger_want(AMIGA_LOGGER_STATS, 0);
+        time_travel_setObserver(NULL);
         frame_stats.enabled = 0;
     }
 }
@@ -222,9 +267,22 @@ frame_stats_beforeFrame(uint64_t frame)
         return;
     }
     uint64_t ended = frame - 1;   /* the frame that just finished */
+    if (frame_stats.haveLastEnded && ended == frame_stats.lastEnded) {
+        return;   /* resuming part-way through a frame, or just after a seek: nothing has ended */
+    }
+    frame_stats.lastEnded = ended;
+    frame_stats.haveLastEnded = 1;
     frame_stats_record_t *rec = frame_stats_slot(ended);
     if (!rec) {
         return;
+    }
+    if (frame_stats.haveKeep) {
+        frame_stats.haveKeep = 0;
+        if (ended == frame_stats.keepFrame && rec->valid && rec->frame == ended) {
+            frame_stats_loadTracking(rec);
+            frame_stats_resetFrame();
+            return;
+        }
     }
     memset(rec, 0, sizeof(*rec));
     rec->frame = ended;
@@ -245,6 +303,12 @@ frame_stats_beforeFrame(uint64_t frame)
         frame_stats.prevDisplaySig = frame_stats.displaySig;
         frame_stats.havePrevDisplaySig = 1;
     }
+    rec->haveSig = (uint8_t)frame_stats.havePrevDisplaySig;
+    rec->sig = frame_stats.prevDisplaySig;
+    rec->copList = frame_stats.copList;
+    rec->cpuBpl = frame_stats.cpuBpl;
+    rec->haveFlip = (uint8_t)frame_stats.haveLastFlip;
+    rec->lastFlipFrame = frame_stats.lastFlipFrame;
     frame_stats_resetFrame();
 }
 

@@ -217,7 +217,7 @@ def launch(args, port=DEFAULT_PORT, isolate_config=True, isolate_disks=True,
           live_hard_drives); HDFs too, unless copy_hdfs is set.
     system_dir: BIOS/Kickstart folder (else $E9K_SYSTEM_DIR, else the debugger's ./system).
     history: keep e9k's rolling state history on (the "history"/"seek"/"rewind" commands: time
-          travel). history_mb sizes it (unless $E9K_STATE_BUFFER_BYTES is set): about 60-85 KB per
+          travel). history_mb sizes it (unless $E9K_STATE_BUFFER_BYTES is set): about 60-155 KB per
           Amiga frame, 6 KB on the Mega Drive, and every frame is kept for the newest half of it.
     """
     if is_listening(port):

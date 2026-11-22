@@ -63,8 +63,8 @@ TOOLS = [
            "copy_hdfs": {"type": "boolean", "description": "Also copy HDF hard drive images (default false). "
                          "Hard drive folders are never copied: the result lists them in live_hard_drives."},
            "history": {"type": "boolean", "description": "Keep the rolling state history on, for e9k_time_travel "
-                         "(default true). Costs memory (see history_mb) and a little speed; false for the fastest runs."},
-           "history_mb": {"type": "integer", "description": "History size in MB (default 1024: about 2 minutes of "
+                         "(default true). Costs memory (see history_mb) and speed (an AGA game can drop to half of real time); false for the fastest runs."},
+           "history_mb": {"type": "integer", "description": "History size in MB (default 1024: about 70 seconds of "
                            "every Amiga frame, much longer on the Mega Drive / Neo Geo; older frames are thinned)."}},
           ["system"]),
     _tool("e9k_stop", "Quit the debugger (kills it if it does not exit)."),
@@ -189,9 +189,9 @@ TOOLS = [
     _tool("e9k_stats",
           "Find slowdown. Per-frame statistics: Amiga DMA load by owner (CPU, copper, blitter, bitplane, sprite, "
           "audio, disk) and the game's own frame rate (a 'game frame' ends when the display buffer changes). "
-          "action=on starts collecting (switches on the core's DMA recorder: about half speed), then run frames; "
+          "action=on starts collecting (switches on the core's DMA recorder: a third to half slower), then run frames; "
           "status gives game_fps and how many game frames took 2+ video frames; slow lists the longest game frames "
-          "with their DMA mix (lots of idle = waiting, e.g. a frame limiter; profile with e9k_profile to see where); "
+          "with their DMA mix (an unchanged picture is not a new frame, so measure while it moves; idle bus = CPU work in fast RAM or a wait, e9k_profile tells which); "
           "frames from/to gives the raw per-frame records. Seek there with e9k_time_travel to inspect the chipset "
           "(e9k_chipset) at that moment.",
           {"action": {"type": "string", "enum": ["on", "off", "clear", "status", "slow", "frames"]},

@@ -58,16 +58,19 @@ Regression baselines: launch with `--make-smoke DIR`, drive the game, `smoke mar
 after a change, `e9k_remote.smoke_compare()` replays the inputs against the new build and reports the first
 differing frame (MCP `e9k_regression` record/finish/compare).
 
-Time travel: `history` (rolling state buffer, on after `e9k_launch`, 1 GiB by default; AGA Amiga costs 60-85 KB per
-frame, so about 1 minute of exact frames per 512 MB), `seek <frame>` / `rewind <n>`, and `run rewind=N` re-run from
+Time travel: `history` (rolling state buffer, on after `e9k_launch`, 1 GiB by default; AGA Amiga costs 60-155 KB per
+frame, so as little as 35 s of exact frames per 512 MB, and can halve emulation speed), `seek <frame>` / `rewind <n>`, and `run rewind=N` re-run from
 before a crash. Every input reaching the core (window or remote) is journalled and replayed on the same frames
 after a seek, also after the UI's seek bar. The same commands are console commands in the UI (MCP
 `e9k_time_travel`; `make-md-test-rom.py --input` is an input-dependent test ROM).
 
 Frame statistics: `stats on` (per-frame Amiga DMA load by owner and game frame rate from display-buffer swaps;
-halves emulation speed), `stats slow` lists the longest game frames (MCP `e9k_stats`). In the GUI, console
+a third to half slower; an unchanged picture is not a new game frame), `stats slow` lists the longest game frames (MCP `e9k_stats`). In the GUI, console
 `stats on` opens a floating chart window (a line per bus owner, game frame rate; legend toggles; click to seek). `tools/make-amiga-test-adf.py`
 writes a bootable stress-test disk with known phases (light, blitter, copper, CPU).
+
+Exact frames and restores on the Amiga need this branch's ami9000 (`make -C ami9000 platform=win
+CC=x86_64-w64-mingw32-gcc`, about 9 minutes); rebuild it after switching from an upstream checkout.
 
 Tests: run `python e9k-debugger/tests/remote_test.py` after changing remote.c, module.c or the tools (add
 `--kickstarts <dir>` for the Amiga source-level checks). CI (`.github/workflows/remote-control.yml`) builds
@@ -99,6 +102,9 @@ restart (or `/mcp` reconnect) to pick it up.
   and the Amiga custom-register log in `emu_ami.c`); `frame_stats_ui.c`: the chart window (an e9ui overlay window).
 - `e9k-debugger/time_travel.c`, `input_journal.c`, `console_cmd_history.c`: seek/rewind over `state_buffer.c`,
   the input journal (hooked in libretro_host's input setters), and the console commands.
+- Dependencies between parts: `time_travel.c` knows nothing of its users (observer hook); frame statistics
+  build on it; `remote.c` uses all parts. Keep it that way so parts can be merged alone.
+- `e9k-debugger/amiga_logger.c`: the core's register logger switch, shared by the log window, remote and stats.
 - `e9k-debugger/cli.c`: command-line options. `debug.c`: console output (also forwarded to the remote log).
 - `e9k-debugger/tests/`: smoke and UI tests (`make test`, macOS/Linux oriented).
 

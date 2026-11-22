@@ -3,6 +3,9 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   the core's logger switch is shared through amiga_logger.
+ *
  * See COPYING for license details
  */
 
@@ -14,6 +17,7 @@
 #include <SDL.h>
 
 #include "aux_window.h"
+#include "amiga_logger.h"
 #include "config.h"
 #include "breakpoints.h"
 #include "amiga_custom_log.h"
@@ -965,9 +969,7 @@ static void
 amiga_custom_log_applyEnabledOption(int enabled)
 {
     amiga_custom_log_state_t *ui = &amiga_custom_log_state;
-    if (libretro_host_debugSetDebugOption(E9K_DEBUG_OPTION_AMIGA_CUSTOM_LOGGER,
-                                          enabled ? 1u : 0u,
-                                          NULL)) {
+    if (amiga_logger_want(AMIGA_LOGGER_WINDOW, enabled)) {
         ui->warnedMissingOption = 0;
         return;
     }

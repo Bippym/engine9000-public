@@ -123,10 +123,12 @@ e9k can keep a rolling history of the machine state (`state_buffer.c`: keyframes
 starts it (the launcher does this, and sizes it with `E9K_STATE_BUFFER_BYTES`, 1 GiB by default; e9k's own
 default is 512 MB). It is off while recording or replaying a smoke baseline.
 
-- Cost: about 6 KB per frame on the Mega Drive test ROM and 60-85 KB on an AGA Amiga game. Half of the budget
+- Cost: about 6 KB per frame on the Mega Drive test ROM and 60-155 KB on an AGA Amiga game. Half of the budget
   holds every frame (`exact_from` .. `newest`); older frames are thinned to every 2nd, 4th, ... so the history
-  reaches further back but sparsely. `seconds_exact` says how long the exact part is (2 minutes of AGA needs
-  about 1 GiB). `seek` on a thinned frame restores the nearest older one and replies `"exact":false`.
+  reaches further back but sparsely. `seconds_exact` says how long the exact part is (at 155 KB a frame: about
+  70 seconds in 1 GiB, 35 in 512 MB). `seek` on a thinned frame restores the nearest older one and replies
+  `"exact":false`. Saving a state every frame costs speed: Alien Breed 3D AGA fell from 60-73 to 24 video frames
+  a second with history on (real time is 50), so use `history off` (`history=false` at launch) when not needed.
 - `seek <frame>` / `rewind <n>` pause and restore the machine to that frame. Registers, memory, screenshots
   and disassembly then show that moment. The frames after it stay: running on replays the recorded inputs and walks
   along them (the seek bar follows), until it passes the old end or a new input starts a new timeline, which drops them.
@@ -135,14 +137,21 @@ default is 512 MB). It is off while recording or replaying a smoke baseline.
   `input`, `click`, `mouse` and `key`. After a seek, running on replays them on the same frames and restores
   the buttons that were held, so the program re-runs as it did. A new input after a seek discards the
   recorded future and starts a new timeline. `history replay off` makes a seek drop the future instead.
-  `loadstate` and memory `write`s are not logged. `inputs_exact` is false if the log overflowed (262144 events).
+  `loadstate` and memory `write`s are not logged. The log holds 262144 events (`E9K_INPUT_JOURNAL_MAX`); when
+  full its older half is dropped, and `inputs_exact` is false for a seek back into that part. `history clear`,
+  and `history on` from off, start a new log.
 - `history` also reports `replay`, `inputs_logged` and `inputs_to_replay` (events waiting to be replayed).
 - The same commands work in the UI's console (`history`, `seek <frame>`, `rewind <n>`; `console_cmd_history.c`),
   and the UI's seek bar and frame step back replay the inputs too (`time_travel.c` is shared by all three).
-- Exactness: on the Mega Drive a replay is bit-exact (the test checks every frame). On the Amiga, restoring a
-  state is close but not cycle-exact: after replaying 150 frames of an AGA game one register (a timing-dependent
-  value) and some chip RAM differed from the original run, although two replays from the same frame agree with
-  each other. A crash that depends on exact beam or CIA timing may therefore not reproduce; code-driven ones do.
+- Exactness, as tested: the Mega Drive test ROM replays with identical 68000 RAM and registers on every
+  frame. The Amiga stress disk restores exactly and replays with identical chip RAM (A500, cycle-exact A500,
+  A600, A1200), except that in the first two frames an interrupt can land 2 cycles off and leave another
+  stale byte below the stack. A real game is close, not identical: Captive AGA, 810 frames with two clicks,
+  ended on the same screen with 475 bytes of 2 MB different (288,635 without the clicks). Neo Geo is untested.
+- This needs the ami9000 built from this branch. With upstream's core each resume counts a frame that never
+  ran and each restore lands about two frames late.
+- History stores frame ends. A `savestate` made part-way through an Amiga frame (at a breakpoint) loads
+  exactly but can run on one frame out, because the core does not save the beam position.
 - `run rewind=N ...` rewinds N frames and then runs to the stop condition: after a crash, rewind past the
   cause, set a breakpoint or watchpoint (`console watch ...`), and `run` again to see what led to it.
 
@@ -152,14 +161,16 @@ default is 512 MB). It is off while recording or replaying a smoke baseline.
 
 - **DMA slots by owner** (Amiga): CPU, copper, audio, blitter, bitplane, sprite, disk, other (refresh,
   conflicts) and idle, counted from the core's DMA recorder. `stats on` switches that recorder on, which
-  roughly halves emulation speed (still well above real time in warp mode).
+  costs a third to a half of emulation speed, more with the history (Alien Breed 3D AGA: 73 video frames a
+  second plain, 49 with stats, 18 with stats and history; real time is 50).
 - **Custom register writes**, and how many came from the copper.
 - **Game frames**: a game frame ends when what the display shows changes: a hash of every register write the
   copper made that frame, plus bitplane pointers and copper lists the CPU set. That catches double-buffered
   games (bitplane pointers swap) and copper-chunky 3D engines such as Alien Breed 3D (the copper colours
   change). `update_frames` says how many video frames that game frame took (1 = 50 fps on PAL, 2 = 25 fps).
   Games that draw straight into the visible screen read as no game frames, and copper colour cycling on a
-  static screen reads as 50 fps.
+  static screen reads as 50 fps. An unchanged picture is not counted: a 3D game standing still reads as 0 fps,
+  and one facing a wall can look like a long game frame. Measure while the picture moves.
 
 | Command | Reply |
 | --- | --- |
@@ -167,9 +178,8 @@ default is 512 MB). It is off while recording or replaying a smoke baseline.
 | `stats frames <from> [to]` | `records`: per frame `frame`, `flip`, `update_frames`, `writes`, `copper_writes`, `dma` slot counts (at most 2000 frames) |
 | `stats slow [n]` | the n longest game frames (2-50 video frames): `started`, `ended`, `video_frames`, `dma_percent` averaged over them |
 
-Reading it: a slow game frame with a busy blitter is blitter-bound; one with little DMA but a busy CPU in the
-profiler is CPU-bound; a lot of idle time means the game is waiting (in Stunt Car Racer, for example, every game
-frame takes exactly 6 video frames because of a frame limiter: the profiler shows the CPU spinning on a flag).
+Reading it: these are clues, not verdicts. A slow game frame with a busy blitter points to the blitter. An idle
+bus means either CPU work in fast RAM or a wait (a frame limiter, say), and the profiler tells them apart.
 `seek` to a slow frame to inspect the chipset at that moment.
 
 **In the GUI**: type `stats on` in the console (also `stats`, `stats off`, `stats clear`, `stats window`). It
@@ -293,8 +303,8 @@ with `--smoke-no-audio` to find the first differing frame. `--smoke-threshold N`
 
 `python e9k-debugger/tests/remote_test.py` checks every command group against BIOS-free Mega Drive test ROMs:
 run control, memory, registers, disassembly, breakpoints, save states, screenshots, input, the log, symbol
-modules, the profiler, run-until exception catching, time travel (history, seek, input replay, re-running to
-a crash) and a smoke baseline round trip. With
+modules, the profiler, run-until exception catching, time travel (history, seek, input replay compared on all
+of RAM and the registers, the input log's limit, re-running to a crash) and a smoke baseline round trip. With
 `--kickstarts DIR` (a Kickstart 2.0+ ROM) it also checks source-level debugging and an Amiga address error on
 `tests/amiga/vasm`. `.github/workflows/remote-control.yml` builds the debugger and the Mega Drive core on
 Ubuntu and runs it on every push.

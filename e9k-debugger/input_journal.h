@@ -56,6 +56,7 @@ input_journal_setReplay(int enabled);
 int
 input_journal_getReplay(void);
 
+/* Forget the log (a new history). What is held now stays held. */
 void
 input_journal_reset(void);
 
@@ -66,7 +67,8 @@ input_journal_getLiveCount(void);
 typedef struct {
     size_t logged;       /* events in the journal */
     size_t toReplay;     /* events after the current point, waiting to be replayed */
-    int complete;        /* 0 if the journal overflowed and replays may differ */
+    int complete;        /* 0 if the last seek went back further than the journal reaches */
+    uint64_t lostThrough; /* inputs up to this frame were dropped when the journal filled (0: none) */
     int replay;          /* input_journal_getReplay() */
 } input_journal_info_t;
 

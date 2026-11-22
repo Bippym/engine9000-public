@@ -34,7 +34,13 @@ typedef struct frame_stats_record {
     uint8_t flip;                /* the game showed a new frame (display buffer changed) */
     uint8_t updateFrames;        /* at a flip: how many video frames that game frame took */
     uint8_t valid;
-    uint8_t reserved;
+    /* tracking as it stood at the end of this frame, so a seek can carry on from here */
+    uint8_t haveSig;
+    uint8_t haveFlip;
+    uint32_t sig;
+    uint32_t copList;
+    uint32_t cpuBpl;
+    uint64_t lastFlipFrame;
 } frame_stats_record_t;
 
 /* Start/stop collecting. Starting switches on the Amiga core's DMA recorder (it costs speed). */

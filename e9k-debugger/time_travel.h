@@ -35,6 +35,19 @@ time_travel_uiSeeked(uint64_t frame);
 float
 time_travel_positionPercent(void);
 
+/* Something that follows execution through seeks (the frame statistics). */
+typedef struct {
+    void (*beforeFrame)(uint64_t frame);
+    void (*seeked)(uint64_t frame);
+} time_travel_observer_t;
+
+void
+time_travel_setObserver(const time_travel_observer_t *observer);
+
+/* A (re)started debugger: forget seeks and inputs. */
+void
+time_travel_reset(void);
+
 /* history on / off / clear. */
 void
 time_travel_setHistory(int enabled);

@@ -270,6 +270,176 @@ def test_time_travel(c, work):
         e9k_remote.stop(c.port)
 
 
+def machine_snapshot(c, base, size):
+    """Every byte of RAM at base and every register: what a replay must reproduce."""
+    ram = b"".join(bytes.fromhex(c.cmd(f"read {a} 65536")["hex"]) for a in range(base, base + size, 0x10000))
+    return ram, repr(c.cmd("regs").get("processors"))
+
+
+def check_exact_replay(c, name, base, size, record, settle=0, settle_bytes=0):
+    """record() drives the machine and returns {frame: snapshot}; seek to its first frame and compare each one.
+
+    settle / settle_bytes: on the Amiga an interrupt can land 2 cycles off for the first frames after a
+    restore, leaving another return address below the stack; after `settle` frames it must be exact."""
+    seen = record()
+    frames = sorted(seen)
+    r = c.ok(f"{name}: seek", f"seek {frames[0]}")
+    c.check(f"{name}: seek lands on the frame", r.get("restored") == frames[0], str(r))
+    c.check(f"{name}: restore is exact (RAM and registers)", machine_snapshot(c, base, size) == seen[frames[0]])
+    bad, compared, frame = [], 0, frames[0]
+    while frame < frames[-1]:
+        frame = c.cmd("frames 1")["frame"]
+        if frame in seen:
+            compared += 1
+            ram, regs = machine_snapshot(c, base, size)
+            if (ram, regs) != seen[frame]:
+                if frame - frames[0] <= settle and sum(x != y for x, y in zip(ram, seen[frame][0])) <= settle_bytes:
+                    continue
+                bad.append((frame, sum(x != y for x, y in zip(ram, seen[frame][0])), regs != seen[frame][1]))
+    scope = f"from frame {settle + 1}" if settle else "on every frame"
+    c.check(f"{name}: replay is exact {scope} (RAM and registers)", not bad and compared == len(frames) - 1,
+            f"{len(bad)} of {compared} differ, first (frame, bytes, regs): {bad[:3]}")
+
+
+def test_replay_megadrive(c, work):
+    rom = os.path.join(work, "exact.bin")
+    with open(rom, "wb") as f:
+        f.write(mdrom.build("input"))
+    e9k_remote.launch(["--megadrive", "--rom", rom], port=c.port, headless=True)
+    try:
+        c.ok("md replay: pause", "pause")
+        c.ok("md replay: settle", "frames 20")
+
+        def record():
+            seen = {}
+            for line in ["frames 1"] * 5 + ["press b 7"] + ["frames 1"] * 10:
+                frame = c.cmd(line)["frame"]
+                if line.startswith("press"):
+                    frame = c.cmd("pause")["frame"]
+                seen[frame] = machine_snapshot(c, 0xFF0000, 0x10000)
+            return seen
+        check_exact_replay(c, "md", 0xFF0000, 0x10000, record)
+    finally:
+        e9k_remote.stop(c.port)
+
+
+def test_input_journal(c, work):
+    rom = os.path.join(work, "journal.bin")
+    with open(rom, "wb") as f:
+        f.write(mdrom.build("input"))
+    os.environ["E9K_INPUT_JOURNAL_MAX"] = "64"
+    try:
+        e9k_remote.launch(["--megadrive", "--rom", rom], port=c.port, headless=True)
+        try:
+            c.ok("journal: pause", "pause")
+            c.ok("journal: settle", "frames 10")
+            early = c.cmd("status")["frame"]
+            c.ok("journal: hold b", "input b 1")
+            c.ok("journal: run", "frames 3")
+            for _ in range(100):
+                c.cmd("mouse move 1 0")
+            c.ok("journal: run on", "frames 3")
+            late = c.cmd("status")["frame"]
+            held = c.cmd("read 0xFF0000 4")["hex"]
+            c.ok("journal: run held", "frames 5")
+            after = c.cmd("read 0xFF0000 4")["hex"]
+            h = c.ok("journal: history", "history")
+            c.check("journal: stays within its limit", h.get("inputs_logged", 999) <= 64, str(h.get("inputs_logged")))
+            r = c.ok("journal: seek to a moment still logged", f"seek {late}")
+            c.check("journal: a full log still replays recent moments exactly", r.get("inputs_exact") is True, str(r))
+            c.ok("journal: replay", "frames 5")
+            c.check("journal: a button held since a dropped event stays held",
+                    held != after and c.cmd("read 0xFF0000 4")["hex"] == after)
+            r = c.ok("journal: seek before the log", f"seek {early}")
+            c.check("journal: says when the inputs are no longer known", r.get("inputs_exact") is False, str(r))
+            c.ok("journal: history clear", "history clear")
+            h = c.ok("journal: history after clear", "history")
+            c.check("journal: history clear empties it", h.get("inputs_logged") == 0, str(h.get("inputs_logged")))
+        finally:
+            e9k_remote.stop(c.port)
+    finally:
+        del os.environ["E9K_INPUT_JOURNAL_MAX"]
+
+
+def launch_stress_disk(c, work, kickstarts, kickstart_file, extra=(), history=True):
+    spec = importlib.util.spec_from_file_location("make_amiga_test_adf", os.path.join(REPO, "tools", "make-amiga-test-adf.py"))
+    adfgen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adfgen)
+    adf = os.path.join(work, "stress2.adf")
+    with open(adf, "wb") as f:
+        f.write(adfgen.build_adf())
+    uae = os.path.join(work, "stress2.uae")
+    with open(uae, "w") as f:
+        f.write("\n".join(["nr_floppies=1", "floppy0=" + adf, "puae_floppy_speed=0", "puae_kickstart=" + kickstart_file,
+                           "puae_model=A600", "puae_model_fd=A600", ""]))
+    e9k_remote.launch(["--amiga", "--uae", uae, *extra], port=c.port, system_dir=kickstarts, headless=True,
+                      history=history)
+
+
+def test_amiga_exact(c, work, kickstarts, kickstart_file):
+    """The stress disk counts its own video frames at $7F000: e9k's frames and restores must agree with it."""
+    vblanks = lambda: int(c.cmd("read 0x7F000 4")["hex"], 16)
+    launch_stress_disk(c, work, kickstarts, kickstart_file)
+    try:
+        c.ok("amiga exact: pause", "pause")
+        c.ok("amiga exact: boot", "frames 320", timeout=120)
+        for n in (1, 1, 2, 7):
+            before = vblanks()
+            c.cmd(f"frames {n}")
+            c.check(f"amiga exact: frames {n} runs {n} video frames", vblanks() - before == n, str(vblanks() - before))
+
+        state = os.path.join(work, "exact.state")
+        saved = vblanks()
+        c.ok("amiga exact: savestate", f'savestate "{state}"')
+        c.ok("amiga exact: run away", "frames 5")
+        c.ok("amiga exact: loadstate", f'loadstate "{state}"')
+        c.check("amiga exact: loadstate lands on the saved moment", vblanks() == saved, f"{vblanks()} vs {saved}")
+        c.cmd("frames 1")
+        c.check("amiga exact: one frame after a restore is one frame", vblanks() == saved + 1, f"{vblanks() - saved}")
+
+        c.ok("amiga exact: new history", "history clear")
+        c.ok("amiga exact: run", "frames 5")
+
+        def record():
+            seen = {}
+            for _ in range(20):
+                frame = c.cmd("frames 1")["frame"]   # step first: the right side of an assignment runs first
+                seen[frame] = machine_snapshot(c, 0, 0x80000)
+            return seen
+        check_exact_replay(c, "amiga", 0, 0x80000, record, settle=2, settle_bytes=2)
+
+        c.ok("stats seek: on", "stats on")
+        c.ok("stats seek: settle", "frames 10")
+        start = c.cmd("status")["frame"]
+        c.ok("stats seek: record", "frames 40")
+        # the first frame after "stats on" has no predecessor, so compare from the settled frame on
+        fields = lambda: [(r["frame"], r["flip"], r.get("update_frames"), r["writes"], r["copper_writes"])
+                          for r in c.cmd(f"stats frames {start + 1} {start + 38}")["records"]]
+        original = fields()
+        c.ok("stats seek: seek", f"seek {start}")
+        c.ok("stats seek: replay", "frames 40")
+        again = fields()
+        c.check("stats: a replay records the same frames", original == again,
+                str([(a, b) for a, b in zip(original, again) if a != b][:2]))
+
+        c.ok("logger: customlog on", "customlog on")
+        c.ok("logger: customlog off", "customlog off")
+        mark = c.cmd("status")["frame"]
+        c.ok("logger: run", "frames 12")
+        recs = c.cmd(f"stats frames {mark + 2} {mark + 11}")["records"]
+        c.check("logger: customlog off leaves the statistics their log", sum(r["writes"] for r in recs) > 0, str(recs[:1]))
+        c.ok("logger: stats off", "stats off")
+        c.check("logger: stats off switches it off", c.cmd("stats").get("custom_logger") is False)
+        c.ok("logger: customlog on again", "customlog on")
+        c.ok("logger: stats on", "stats on")
+        c.ok("logger: stats off again", "stats off")
+        c.ok("logger: run on", "frames 2")
+        r = c.ok("logger: customlog", "customlog")
+        c.check("logger: stats off leaves customlog its log", len(r.get("entries", [])) > 0)
+    finally:
+        e9k_remote.stop(c.port)
+
+
 def test_amiga_stats(c, work, kickstarts, kickstart_file):
     """Frame statistics on the synthetic stress disk: four phases with known load and frame rate."""
     spec = importlib.util.spec_from_file_location("make_amiga_test_adf", os.path.join(REPO, "tools", "make-amiga-test-adf.py"))
@@ -377,9 +547,12 @@ def main():
     groups = [("Mega Drive commands", lambda: test_megadrive(c, work)),
               ("run until", lambda: test_run_until(c, work)),
               ("time travel", lambda: test_time_travel(c, work)),
+              ("exact replay", lambda: test_replay_megadrive(c, work)),
+              ("input journal", lambda: test_input_journal(c, work)),
               ("smoke baseline", lambda: test_smoke(c, work))]
     if opts.kickstarts:
         groups.append(("Amiga source level", lambda: test_amiga_source(c, work, opts.kickstarts, opts.kickstart_file)))
+        groups.append(("Amiga exact frames and replay", lambda: test_amiga_exact(c, work, opts.kickstarts, opts.kickstart_file)))
         groups.append(("Amiga frame statistics", lambda: test_amiga_stats(c, work, opts.kickstarts, opts.kickstart_file)))
     else:
         print("(Amiga source-level checks skipped: pass --kickstarts DIR)")
