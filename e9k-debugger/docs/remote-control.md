@@ -51,7 +51,7 @@ meantime are queued and handled afterwards.
 | `unbreak <addr\|all>` | Remove one breakpoint or all of them. |
 | `module load\|map\|locate\|base\|sym\|where\|addr\|list\|unload ...` | The `module` console command (see Symbol modules), handled directly so quoted paths with spaces work. |
 | `modules` | Loaded symbol modules, their hunks and where they were found (see Symbol modules). |
-| `stats [on\|off\|clear]` / `stats frames <from> [to]` / `stats slow [n]` | Per-frame statistics for finding slowdown (see Frame statistics). |
+| `stats [on\|off\|clear\|pause\|record]` / `stats keep [frames]` / `stats frames <from> [to]` / `stats slow [n]` | Per-frame statistics for finding slowdown (see Frame statistics). |
 | `history [on\|off\|clear\|replay on\|off]` | The rolling state history: `enabled`, `oldest` / `newest` frame, `exact_from`, `count`, `levels`, `used_bytes` / `max_bytes`, `seconds_exact` (see Time travel). `on` starts an empty history. |
 | `seek <frame>` / `rewind <n>` | Pause and restore a recorded frame (or `n` frames back); reply has `requested`, `restored`, `exact`, `inputs_exact`. |
 | `smoke [status\|mark]` | The smoke tester's mode (`none`, `record`, `compare`) and folder. `mark` ends a `--make-smoke` recording at this frame (see Regression baselines). |
@@ -164,31 +164,52 @@ default is 512 MB). It is off while recording or replaying a smoke baseline.
   costs a third to a half of emulation speed, more with the history (Alien Breed 3D AGA: 73 video frames a
   second plain, 49 with stats, 18 with stats and history; real time is 50).
 - **Custom register writes**, and how many came from the copper.
-- **Game frames**: a game frame ends when what the display shows changes: a hash of every register write the
-  copper made that frame, plus bitplane pointers and copper lists the CPU set. That catches double-buffered
-  games (bitplane pointers swap) and copper-chunky 3D engines such as Alien Breed 3D (the copper colours
-  change). `update_frames` says how many video frames that game frame took (1 = 50 fps on PAL, 2 = 25 fps).
-  Games that draw straight into the visible screen read as no game frames, and copper colour cycling on a
-  static screen reads as 50 fps. An unchanged picture is not counted: a 3D game standing still reads as 0 fps,
-  and one facing a wall can look like a long game frame. Measure while the picture moves.
+- **Game frames**: a game frame ends when the game shows a new picture. For double-buffered games that is
+  when the address the display fetches bitplane 1 from jumps by 4 KB or more (a buffer swap; scrolling moves it
+  by less), taken from the DMA recorder, so it is what was actually shown (`flip_by: "bitplanes"`). A game that
+  has not swapped bitplane buffers in the last 100 frames is judged instead by a hash of every register write
+  the copper made that frame plus the bitplane pointers and copper lists the CPU set (`flip_by: "copper"`): that
+  catches copper-chunky 3D engines such as Alien Breed 3D (the copper colours change). `update_frames` says how
+  many video frames that game frame took (1 = 50 fps on PAL, 2 = 25 fps). On Datastorm the bitplane rule
+  matched every one of the game's own buffer swaps; the copper hash alone had counted 30% too many. Games that
+  draw straight into the visible screen read as no game frames, and copper colour cycling on a static screen
+  reads as 50 fps. An unchanged picture is not counted: a 3D game standing still reads as 0 fps. Measure while
+  the picture moves.
 
 | Command | Reply |
 | --- | --- |
-| `stats` | `enabled`, `frames` recorded, `oldest` / `newest`, `game_frames`, `slow_game_frames` (took 2+ video frames), `game_fps` |
-| `stats frames <from> [to]` | `records`: per frame `frame`, `flip`, `update_frames`, `writes`, `copper_writes`, `dma` slot counts (at most 2000 frames) |
+| `stats` | `enabled`, `frames` recorded, `oldest` / `newest`, `game_frames`, `slow_game_frames` (took 2+ video frames), `game_fps`, `recording`, `keep_frames` / `keep_bytes` |
+| `stats pause` / `stats record` | pause stops recording (what was recorded stays; the DMA recorder goes off, so full speed again); record starts a fresh recording: clears the statistics and the time-travel history and inputs, so they cover only what follows (switches statistics on if needed). Both reply with the status |
+| `stats keep <frames>` | keeps that many frames (256 to 4M; default 32768, about 11 minutes PAL, 3.5 MB); clears what was recorded; replies with the status |
+| `stats frames <from> [to]` | `records`: per frame `frame`, `flip`, `flip_by` (`bitplanes` or `copper`), `update_frames`, `writes`, `copper_writes`, `bpl1` (first and last address bitplane 1 was fetched from), `dma` slot counts (at most 2000 frames) |
 | `stats slow [n]` | the n longest game frames (2-50 video frames): `started`, `ended`, `video_frames`, `dma_percent` averaged over them |
 
 Reading it: these are clues, not verdicts. A slow game frame with a busy blitter points to the blitter. An idle
 bus means either CPU work in fast RAM or a wait (a frame limiter, say), and the profiler tells them apart.
 `seek` to a slow frame to inspect the chipset at that moment.
 
-**In the GUI**: type `stats on` in the console (also `stats`, `stats off`, `stats clear`, `stats window`). It
-opens a floating, resizable FRAME STATISTICS window with a line chart on the rolling history's time scale: one
-line per bus owner as a share of all slots (CPU, copper, blitter, bitplanes, sprites, audio, disk; other and
-idle are off by default) on the left axis, and the game frame rate (a half-second rolling average) on the right
-axis. Click a legend entry to show or hide its line. A cyan line marks the current frame; hovering shows that
-frame's numbers; clicking or dragging in the chart seeks there (`seek`, so recorded inputs replay as usual)
+**In the GUI**: type `stats on` in the console (also `stats`, `stats off`, `stats clear`, `stats window`,
+`stats pause`, `stats record`, `stats span <seconds|all>`, `stats keep <seconds>`). It opens a floating, resizable FRAME STATISTICS window with
+a chart on the same frame numbers as the rolling history. By default (`Stacked`) the bus owners are stacked
+bands that add up to the whole bus (CPU, copper, blitter, bitplanes, sprites, audio, disk; other and idle are off
+by default, so the top of the stack is the busy part), with a `bus busy` line (100% minus idle) along the top;
+the `Stacked` button switches to one line per owner. The game frame rate is on the right axis: each video frame
+shows the rate of the game frame it belongs to (2 video frames: 25 fps on PAL), so it is flat when the game is
+steady. Game frames slower than usual (longer than the most common length over the recording) are tinted red,
+with a red strip along the foot of the chart. Click a legend entry to show or hide it. A cyan line marks the current frame; hovering shows that
+frame's numbers (bus busy, each owner, and how many video frames its game frame took); clicking or dragging in the chart seeks there (`seek`, so recorded inputs replay as usual)
 and the custom-chip and DMA viewers show that moment (`frame_stats_ui.c`).
+
+The chart shows a fixed span, 10 seconds by default, so it does not squash as the recording grows: it fills
+from the left, then scrolls with the newest frame. The mouse wheel zooms around the pointer, Shift+wheel (or a
+sideways wheel, or dragging with the right button) pans. The `-` and `+` buttons step the span (1, 2, 5, 10,
+20, 30 s, 1, 2, 5 min ...), `All` fits everything recorded, `Live` follows the newest frame again (scrolling back stops following; scrolling to the end resumes it). `stats span` sets the same from the console. Below the
+chart, an overview strip shows the whole recording (game frame rate and bus load) with a box for the part on
+the chart: drag the box, or click to move it there. A cyan bar along its bottom marks where the history can
+seek. `Pause` stops recording; the button turns into a red `Record`, which starts a fresh recording
+(clearing the statistics and the history, so they cover only what follows). For example: `stats on`, `stats pause`,
+boot the game, then press `Record` when the part to test starts. How much is kept is `stats keep <seconds>` (112 bytes a frame: 11 minutes, the default, is 3.5 MB;
+an hour is 19 MB); it clears the statistics.
 
 `tools/make-amiga-test-adf.py out.adf` writes a bootable test disk with known load: four phases of 250 frames
 (light, blitter-bound, copper-heavy, CPU-bound) at known frame rates. The test uses it with `--kickstarts`.

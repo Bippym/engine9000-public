@@ -11,6 +11,15 @@
 
 #pragma once
 
+#include <stddef.h>
+#include <stdint.h>
+
+#ifndef E9K_ENABLE_REMOTE
+#define E9K_ENABLE_REMOTE 1
+#endif
+
+#if E9K_ENABLE_REMOTE
+
 /* Start listening. Returns 1 on success. Safe to call when already running. */
 int
 remote_init(int port);
@@ -29,7 +38,42 @@ remote_onDebugOutput(int isError, const char *text);
 
 /* Called with each frame's Amiga custom register write log (entries are
  * e9k_debug_ami_custom_log_entry_t). Keeps a copy of the latest frame. */
-#include <stddef.h>
-#include <stdint.h>
 void
 remote_onCustomLogFrame(const void *entries, size_t count, uint32_t dropped, uint64_t frameNo);
+
+#else /* built without the remote control server (make E9K_ENABLE_REMOTE=0): the hooks do nothing */
+
+static inline int
+remote_init(int port)
+{
+    (void)port;
+    return 0;
+}
+
+static inline void
+remote_poll(void)
+{
+}
+
+static inline void
+remote_shutdown(void)
+{
+}
+
+static inline void
+remote_onDebugOutput(int isError, const char *text)
+{
+    (void)isError;
+    (void)text;
+}
+
+static inline void
+remote_onCustomLogFrame(const void *entries, size_t count, uint32_t dropped, uint64_t frameNo)
+{
+    (void)entries;
+    (void)count;
+    (void)dropped;
+    (void)frameNo;
+}
+
+#endif

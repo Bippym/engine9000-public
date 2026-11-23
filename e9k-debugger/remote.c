@@ -727,7 +727,7 @@ remote_cmdHelp(void)
         "breakpoints                  - list breakpoints (add them with: console break <addr|symbol|file:line>)",
         "unbreak <addr|all>           - remove one breakpoint or all of them",
         "history [on|off|clear|replay on|off] - rolling state history: range, capacity, enable; input replay",
-        "stats [on|off|clear] | stats frames <from> [to] | stats slow [n] - per-frame DMA load and game frame rate",
+        "stats [on|off|clear|pause|record] | stats keep [frames] | stats frames <from> [to] | stats slow [n] - per-frame DMA load and game frame rate",
         "seek <frame> | rewind <n>    - pause and restore a recorded frame; running on replays the recorded inputs and frames",
         "smoke [status|mark]          - smoke-test (regression baseline) mode; mark ends a --make-smoke recording at this frame",
         "module load|map|locate|base|sym|where|addr|list|unload ... - symbol modules (as the console command; quoted paths allowed)",
@@ -1017,6 +1017,12 @@ remote_appendStatsRecord(remote_str_t *s, const frame_stats_record_t *r)
         remote_strAppendf(s, ",\"update_frames\":%u", (unsigned)r->updateFrames);
     }
     remote_strAppendf(s, ",\"writes\":%u,\"copper_writes\":%u", r->customWrites, r->copperWrites);
+    if (r->haveBpl) {
+        remote_strAppendf(s, ",\"bpl1\":[%u,%u]", r->bplFirst, r->bplLast);
+    }
+    if (r->flip) {
+        remote_strAppendf(s, ",\"flip_by\":\"%s\"", r->byBitplanes ? "bitplanes" : "copper");
+    }
     if (r->slotTotal) {
         remote_strAppend(s, ",\"dma\":{");
         for (int i = 0; i < FRAME_STATS_OWNERS; ++i) {
@@ -1032,7 +1038,24 @@ remote_cmdStats(int argc, char **argv)
 {
     const char *sub = argc >= 2 ? argv[1] : "";
     uint64_t oldest = 0, newest = 0;
-    if (strcmp(sub, "on") == 0 || strcmp(sub, "off") == 0 || strcmp(sub, "clear") == 0 || sub[0] == '\0') {
+    if (strcmp(sub, "keep") == 0 && argc >= 3) {
+        uint32_t keep = 0;
+        if (!remote_parseU32(argv[2], &keep) || keep == 0) {
+            remote_replyError("usage: stats keep <frames>");
+            return;
+        }
+        if (!frame_stats_setCapacity(keep)) {
+            remote_replyError("not enough memory");
+            return;
+        }
+        sub = "";   /* reply with the status */
+    }
+    if (strcmp(sub, "pause") == 0 || strcmp(sub, "record") == 0) {
+        frame_stats_setRecording(strcmp(sub, "record") == 0);
+        sub = "";   /* reply with the status */
+    }
+    if (strcmp(sub, "on") == 0 || strcmp(sub, "off") == 0 || strcmp(sub, "clear") == 0 || strcmp(sub, "keep") == 0 ||
+        sub[0] == '\0') {
         if (strcmp(sub, "on") == 0) {
             frame_stats_setEnabled(1);
         } else if (strcmp(sub, "off") == 0) {
@@ -1059,6 +1082,9 @@ remote_cmdStats(int argc, char **argv)
         int dmaH = 0, dmaV = 0;
         uint32_t dmaRecords = 0;
         frame_stats_getDmaLayout(&dmaH, &dmaV, &dmaRecords);
+        remote_strAppendf(&s, ",\"recording\":%s", frame_stats_isRecording() ? "true" : "false");
+        remote_strAppendf(&s, ",\"keep_frames\":%zu,\"keep_bytes\":%zu", frame_stats_getCapacity(),
+                          frame_stats_getCapacity() * frame_stats_recordBytes());
         remote_strAppendf(&s, ",\"custom_logger\":%s", amiga_logger_isOn() ? "true" : "false");
         remote_strAppendf(&s, ",\"dma_layout\":{\"hpos\":%d,\"vpos\":%d,\"records\":%u}", dmaH, dmaV, dmaRecords);
         if (have) {

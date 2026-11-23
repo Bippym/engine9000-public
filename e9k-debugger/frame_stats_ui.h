@@ -10,8 +10,12 @@
 
 /* A floating, resizable window with a line chart of the per-frame statistics: bus use by owner
  * (CPU, copper, blitter, bitplanes, sprites, audio, disk, ...) and the game frame rate, on the
- * rolling history's time scale. Click a legend entry to show or hide its line; click or drag in
- * the chart to seek to that frame. */
+ * same frame scale as the rolling history. The chart shows a fixed span (10 s by default) that
+ * scrolls with the newest frame; the wheel zooms around the cursor, Shift+wheel or a right-button
+ * drag pans, and -, +, All and Live buttons change the span or follow the newest frame again. Pause
+ * stops recording; Record (the same button) starts a fresh recording. An
+ * overview strip below shows everything recorded with a box for the part on the chart (drag it).
+ * Click a legend entry to show or hide its line; click or drag in the chart to seek to that frame. */
 int
 frame_stats_ui_open(void);
 
@@ -20,3 +24,23 @@ frame_stats_ui_close(void);
 
 int
 frame_stats_ui_isOpen(void);
+
+/* The chart's span in seconds; 0 or less shows everything recorded. Both follow the newest frame. */
+void
+frame_stats_ui_setSpan(double seconds);
+
+/* The span in seconds, 0 when showing everything. */
+double
+frame_stats_ui_getSpan(void);
+
+/* Follow the newest frame again. */
+void
+frame_stats_ui_live(void);
+
+/* Pause recording (what was recorded stays), or start a fresh recording: that clears the statistics
+ * and the time-travel history first (frame_stats_setRecording). */
+void
+frame_stats_ui_setPaused(int paused);
+
+int
+frame_stats_ui_isPaused(void);

@@ -65,7 +65,8 @@ TOOLS = [
            "history": {"type": "boolean", "description": "Keep the rolling state history on, for e9k_time_travel "
                          "(default true). Costs memory (see history_mb) and speed (an AGA game can drop to half of real time); false for the fastest runs."},
            "history_mb": {"type": "integer", "description": "History size in MB (default 1024: about 70 seconds of "
-                           "every Amiga frame, much longer on the Mega Drive / Neo Geo; older frames are thinned)."}},
+                           "every Amiga frame, much longer on the Mega Drive / Neo Geo; older frames are thinned)."},
+           "audio": {"type": "boolean", "description": "Play sound, for a person playing in the window (default false: runs are silent)."}},
           ["system"]),
     _tool("e9k_stop", "Quit the debugger (kills it if it does not exit)."),
     _tool("e9k_status", "Current state: whether a game is loaded, paused, frame number, PC, ROM/config, screen size."),
@@ -192,9 +193,11 @@ TOOLS = [
           "action=on starts collecting (switches on the core's DMA recorder: a third to half slower), then run frames; "
           "status gives game_fps and how many game frames took 2+ video frames; slow lists the longest game frames "
           "with their DMA mix (an unchanged picture is not a new frame, so measure while it moves; idle bus = CPU work in fast RAM or a wait, e9k_profile tells which); "
-          "frames from/to gives the raw per-frame records. Seek there with e9k_time_travel to inspect the chipset "
+          "pause stops recording (keeps what was recorded, full speed again); record starts a fresh recording (clears the stats and the time-travel history, so both cover only what follows: start it when the part to test begins); "
+          "frames from/to gives the raw per-frame records; keep sets how many frames are kept (clears them; status shows keep_frames/keep_bytes, 112 bytes a frame). Seek there with e9k_time_travel to inspect the chipset "
           "(e9k_chipset) at that moment.",
-          {"action": {"type": "string", "enum": ["on", "off", "clear", "status", "slow", "frames"]},
+          {"action": {"type": "string", "enum": ["on", "off", "clear", "pause", "record", "status", "slow", "frames", "keep"]},
+           "frames": {"type": "integer", "description": "keep: frames to keep (default 32768, about 11 min PAL)."},
            "count": {"type": "integer", "description": "slow: how many (default 10)."},
            "from": {"type": "integer", "description": "frames: first frame."},
            "to": {"type": "integer", "description": "frames: last frame (at most 2000 frames)."}},
@@ -335,7 +338,8 @@ def t_launch(a, port):
                              headless=bool(a.get("headless", False)),
                              copy_hdfs=bool(a.get("copy_hdfs", False)),
                              history=a.get("history", True) is not False,
-                             history_mb=int(a.get("history_mb") or 1024))
+                             history_mb=int(a.get("history_mb") or 1024),
+                             audio=bool(a.get("audio", False)))
     return _text(info)
 
 
@@ -589,8 +593,12 @@ def t_stats(a, port):
     action = a["action"]
     if action == "status":
         return _text(_cmd("stats", port))
-    if action in ("on", "off", "clear"):
+    if action in ("on", "off", "clear", "pause", "record"):
         return _text(_cmd("stats " + action, port))
+    if action == "keep":
+        if a.get("frames") is None:
+            raise ToolError("keep needs frames")
+        return _text(_cmd(f"stats keep {int(a['frames'])}", port))
     if action == "slow":
         return _text(_cmd(f"stats slow {int(a.get('count') or 10)}", port))
     if a.get("from") is None:

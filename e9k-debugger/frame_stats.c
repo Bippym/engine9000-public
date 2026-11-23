@@ -16,7 +16,8 @@
 #include "libretro_host.h"
 #include "time_travel.h"
 
-#define FRAME_STATS_CAPACITY 32768u   /* about 11 minutes of PAL frames */
+#define FRAME_STATS_DEFAULT_CAPACITY 32768u   /* about 11 minutes of PAL frames, about 3 MB */
+#define FRAME_STATS_MAX_CAPACITY (4u * 1024u * 1024u)
 
 /* WinUAE DMA record types (sources/src/include/debug.h) */
 #define FRAME_STATS_REC_REFRESH 1
@@ -33,12 +34,25 @@
 #define FRAME_STATS_COP1LCL 0x082
 #define FRAME_STATS_BPL1PTH 0x0E0
 #define FRAME_STATS_BPL1PTL 0x0E2
+#define FRAME_STATS_BPL1DAT 0x110
+
+/* A new picture from double buffering moves where the display fetches bitplane 1 by a whole buffer;
+ * scrolling moves it by much less. */
+#define FRAME_STATS_BUFFER_JUMP 4096u
+/* A game that swapped bitplane buffers this recently is judged by them; else by the copper hash
+ * (copper-chunky engines never move the bitplanes). */
+#define FRAME_STATS_BPL_MEMORY 100u
 
 static struct {
     int enabled;
+    int paused;               /* on, but not recording (the records stay) */
     int dmaForced;            /* we switched the DMA recorder on */
     int dmaPrevMode;
     frame_stats_record_t *ring;
+    size_t capacity;          /* records in the ring (0: the default) */
+    /* the recorded range, kept up to date as records are written */
+    uint64_t lo, hi;
+    int haveRange;
     int32_t lastDmaFrameNumber;
     e9k_debug_ami_dma_debug_frame_info_t lastDmaInfo;
 
@@ -54,11 +68,27 @@ static struct {
     int havePrevDisplaySig;
     uint64_t lastFlipFrame;
     int haveLastFlip;
+    uint32_t prevBpl;         /* bitplane-1 start of the last frame that showed bitplanes */
+    int havePrevBpl;
+    uint64_t lastBplFlip;     /* last frame whose bitplane-1 start jumped a buffer */
+    int haveBplFlip;
     uint64_t lastEnded;
     int haveLastEnded;
     uint64_t keepFrame;   /* recorded before a seek: see frame_stats_seeked */
     int haveKeep;
 } frame_stats;
+
+size_t
+frame_stats_getCapacity(void)
+{
+    return frame_stats.capacity ? frame_stats.capacity : FRAME_STATS_DEFAULT_CAPACITY;
+}
+
+size_t
+frame_stats_recordBytes(void)
+{
+    return sizeof(frame_stats_record_t);
+}
 
 static void
 frame_stats_resetFrame(void)
@@ -73,11 +103,14 @@ void
 frame_stats_clear(void)
 {
     if (frame_stats.ring) {
-        memset(frame_stats.ring, 0, FRAME_STATS_CAPACITY * sizeof(frame_stats_record_t));
+        memset(frame_stats.ring, 0, frame_stats_getCapacity() * sizeof(frame_stats_record_t));
     }
+    frame_stats.haveRange = 0;
     frame_stats.lastDmaFrameNumber = -1;
     frame_stats.havePrevDisplaySig = 0;
     frame_stats.haveLastFlip = 0;
+    frame_stats.havePrevBpl = 0;
+    frame_stats.haveBplFlip = 0;
     frame_stats.haveLastEnded = 0;
     frame_stats.haveKeep = 0;
     frame_stats.copList = 0;
@@ -94,6 +127,10 @@ frame_stats_loadTracking(const frame_stats_record_t *rec)
     frame_stats.cpuBpl = rec ? rec->cpuBpl : 0;
     frame_stats.haveLastFlip = rec ? rec->haveFlip : 0;
     frame_stats.lastFlipFrame = rec ? rec->lastFlipFrame : 0;
+    frame_stats.havePrevBpl = rec ? rec->havePrevBpl : 0;
+    frame_stats.prevBpl = rec ? rec->prevBpl : 0;
+    frame_stats.haveBplFlip = rec ? rec->haveBplFlip : 0;
+    frame_stats.lastBplFlip = rec ? rec->lastBplFlip : 0;
 }
 
 /* The machine was put back at the end of `frame`: carry on as it stood there. A frame ends a few
@@ -117,18 +154,12 @@ frame_stats_seeked(uint64_t frame)
 
 static const time_travel_observer_t frame_stats_observer = { frame_stats_beforeFrame, frame_stats_seeked };
 
-void
-frame_stats_setEnabled(int enabled)
+/* Hook into the core (DMA recorder, register log, time travel) or let go; the records stay. */
+static void
+frame_stats_attach(int on)
 {
     int *debugDma = NULL;
-    if (enabled && !frame_stats.enabled) {
-        if (!frame_stats.ring) {
-            frame_stats.ring = (frame_stats_record_t *)calloc(FRAME_STATS_CAPACITY, sizeof(frame_stats_record_t));
-            if (!frame_stats.ring) {
-                return;
-            }
-        }
-        frame_stats_clear();
+    if (on) {
         if (libretro_host_amiga_getDmaAddr(&debugDma) && debugDma && *debugDma == 0) {
             frame_stats.dmaPrevMode = *debugDma;
             *debugDma = (int)E9K_DEBUG_AMI_DMA_DEBUG_MODE_COLLECT_ONLY;
@@ -137,8 +168,7 @@ frame_stats_setEnabled(int enabled)
         /* the custom register write log tells when the game shows a new frame */
         (void)amiga_logger_want(AMIGA_LOGGER_STATS, 1);
         time_travel_setObserver(&frame_stats_observer);
-        frame_stats.enabled = 1;
-    } else if (!enabled && frame_stats.enabled) {
+    } else {
         if (frame_stats.dmaForced && libretro_host_amiga_getDmaAddr(&debugDma) && debugDma &&
             *debugDma == (int)E9K_DEBUG_AMI_DMA_DEBUG_MODE_COLLECT_ONLY) {
             *debugDma = frame_stats.dmaPrevMode;
@@ -146,8 +176,59 @@ frame_stats_setEnabled(int enabled)
         frame_stats.dmaForced = 0;
         (void)amiga_logger_want(AMIGA_LOGGER_STATS, 0);
         time_travel_setObserver(NULL);
-        frame_stats.enabled = 0;
     }
+}
+
+void
+frame_stats_setEnabled(int enabled)
+{
+    if (enabled && !frame_stats.enabled) {
+        if (!frame_stats.ring) {
+            frame_stats.ring = (frame_stats_record_t *)calloc(frame_stats_getCapacity(), sizeof(frame_stats_record_t));
+            if (!frame_stats.ring) {
+                return;
+            }
+        }
+        frame_stats_clear();
+        frame_stats_attach(1);
+        frame_stats.enabled = 1;
+        frame_stats.paused = 0;
+    } else if (!enabled && frame_stats.enabled) {
+        if (!frame_stats.paused) {
+            frame_stats_attach(0);
+        }
+        frame_stats.enabled = 0;
+        frame_stats.paused = 0;
+    }
+}
+
+void
+frame_stats_setRecording(int recording)
+{
+    if (!frame_stats.enabled) {
+        if (!recording) {
+            return;
+        }
+        frame_stats_setEnabled(1);
+    } else if (recording && frame_stats.paused) {
+        frame_stats_clear();
+        frame_stats_attach(1);
+        frame_stats.paused = 0;
+    } else if (!recording && !frame_stats.paused) {
+        frame_stats_attach(0);
+        frame_stats.paused = 1;
+        return;
+    } else {
+        return;
+    }
+    /* a fresh recording: the history (and its inputs) start here too */
+    time_travel_clearHistory();
+}
+
+int
+frame_stats_isRecording(void)
+{
+    return frame_stats.enabled && !frame_stats.paused;
 }
 
 void
@@ -167,7 +248,7 @@ frame_stats_isEnabled(void)
 void
 frame_stats_onCustomLogFrame(const void *entries, size_t count)
 {
-    if (!frame_stats.enabled || !entries) {
+    if (!frame_stats.enabled || frame_stats.paused || !entries) {
         return;
     }
     /* What the display shows this frame, as one hash: every register write the copper program made
@@ -209,7 +290,7 @@ frame_stats_onCustomLogFrame(const void *entries, size_t count)
 static frame_stats_record_t *
 frame_stats_slot(uint64_t frame)
 {
-    return frame_stats.ring ? &frame_stats.ring[frame % FRAME_STATS_CAPACITY] : NULL;
+    return frame_stats.ring ? &frame_stats.ring[frame % frame_stats_getCapacity()] : NULL;
 }
 
 static void
@@ -256,14 +337,46 @@ frame_stats_countDma(frame_stats_record_t *rec)
             }
             rec->slots[owner]++;
             rec->slotTotal++;
+            if (owner == FRAME_STATS_BITPLANE && r->reg == FRAME_STATS_BPL1DAT) {
+                if (!rec->haveBpl) {
+                    rec->bplFirst = r->addr;
+                    rec->haveBpl = 1;
+                }
+                rec->bplLast = r->addr;
+            }
         }
+    }
+}
+
+/* Keep lo/hi current without scanning the ring: a record for `frame` was written, replacing one
+ * for `evictedFrame` if `evicted`. */
+static void
+frame_stats_noteWritten(uint64_t frame, int evicted, uint64_t evictedFrame)
+{
+    if (!frame_stats.haveRange) {
+        frame_stats.lo = frame_stats.hi = frame;
+        frame_stats.haveRange = 1;
+        return;
+    }
+    if (frame > frame_stats.hi) {
+        frame_stats.hi = frame;
+    }
+    if (frame < frame_stats.lo) {
+        frame_stats.lo = frame;
+    }
+    if (evicted && evictedFrame == frame_stats.lo) {
+        uint64_t f = evictedFrame + 1;
+        while (f < frame_stats.hi && !frame_stats_get(f)) {
+            f++;
+        }
+        frame_stats.lo = f;
     }
 }
 
 void
 frame_stats_beforeFrame(uint64_t frame)
 {
-    if (!frame_stats.enabled || frame == 0) {
+    if (!frame_stats.enabled || frame_stats.paused || frame == 0) {
         return;
     }
     uint64_t ended = frame - 1;   /* the frame that just finished */
@@ -284,25 +397,51 @@ frame_stats_beforeFrame(uint64_t frame)
             return;
         }
     }
+    int evicted = rec->valid && rec->frame != ended;
+    uint64_t evictedFrame = rec->frame;
     memset(rec, 0, sizeof(*rec));
     rec->frame = ended;
     rec->valid = 1;
+    frame_stats_noteWritten(ended, evicted, evictedFrame);
     rec->customWrites = frame_stats.customWrites;
     rec->copperWrites = frame_stats.copperWrites;
     frame_stats_countDma(rec);
+    /* a new game frame: the displayed bitplane buffer changed, or (for games that never swap
+     * bitplanes) what the copper set up for the display changed */
+    int hashFlip = frame_stats.haveDisplaySig && frame_stats.havePrevDisplaySig &&
+                   frame_stats.displaySig != frame_stats.prevDisplaySig;
     if (frame_stats.haveDisplaySig) {
-        if (frame_stats.havePrevDisplaySig && frame_stats.displaySig != frame_stats.prevDisplaySig) {
-            rec->flip = 1;
-            if (frame_stats.haveLastFlip && ended > frame_stats.lastFlipFrame) {
-                uint64_t took = ended - frame_stats.lastFlipFrame;
-                rec->updateFrames = (uint8_t)(took > 255 ? 255 : took);
-            }
-            frame_stats.lastFlipFrame = ended;
-            frame_stats.haveLastFlip = 1;
-        }
         frame_stats.prevDisplaySig = frame_stats.displaySig;
         frame_stats.havePrevDisplaySig = 1;
     }
+    int bplFlip = 0;
+    if (rec->haveBpl) {
+        if (frame_stats.havePrevBpl) {
+            uint32_t d = rec->bplFirst > frame_stats.prevBpl ? rec->bplFirst - frame_stats.prevBpl
+                                                             : frame_stats.prevBpl - rec->bplFirst;
+            if (d >= FRAME_STATS_BUFFER_JUMP) {
+                bplFlip = 1;
+                frame_stats.lastBplFlip = ended;
+                frame_stats.haveBplFlip = 1;
+            }
+        }
+        frame_stats.prevBpl = rec->bplFirst;
+        frame_stats.havePrevBpl = 1;
+    }
+    rec->byBitplanes = (uint8_t)(frame_stats.haveBplFlip && ended - frame_stats.lastBplFlip <= FRAME_STATS_BPL_MEMORY);
+    if (rec->byBitplanes ? bplFlip : hashFlip) {
+        rec->flip = 1;
+        if (frame_stats.haveLastFlip && ended > frame_stats.lastFlipFrame) {
+            uint64_t took = ended - frame_stats.lastFlipFrame;
+            rec->updateFrames = (uint8_t)(took > 255 ? 255 : took);
+        }
+        frame_stats.lastFlipFrame = ended;
+        frame_stats.haveLastFlip = 1;
+    }
+    rec->havePrevBpl = (uint8_t)frame_stats.havePrevBpl;
+    rec->prevBpl = frame_stats.prevBpl;
+    rec->haveBplFlip = (uint8_t)frame_stats.haveBplFlip;
+    rec->lastBplFlip = frame_stats.lastBplFlip;
     rec->haveSig = (uint8_t)frame_stats.havePrevDisplaySig;
     rec->sig = frame_stats.prevDisplaySig;
     rec->copList = frame_stats.copList;
@@ -325,31 +464,39 @@ frame_stats_get(uint64_t frame)
 int
 frame_stats_range(uint64_t *oldest, uint64_t *newest)
 {
-    int found = 0;
-    uint64_t lo = 0, hi = 0;
-    if (!frame_stats.ring) {
+    if (!frame_stats.ring || !frame_stats.haveRange) {
         return 0;
     }
-    for (size_t i = 0; i < FRAME_STATS_CAPACITY; ++i) {
-        const frame_stats_record_t *r = &frame_stats.ring[i];
-        if (!r->valid) {
-            continue;
-        }
-        if (!found || r->frame < lo) {
-            lo = r->frame;
-        }
-        if (!found || r->frame > hi) {
-            hi = r->frame;
-        }
-        found = 1;
+    if (oldest) {
+        *oldest = frame_stats.lo;
     }
-    if (found) {
-        if (oldest) {
-            *oldest = lo;
-        }
-        if (newest) {
-            *newest = hi;
-        }
+    if (newest) {
+        *newest = frame_stats.hi;
     }
-    return found;
+    return 1;
+}
+
+int
+frame_stats_setCapacity(size_t frames)
+{
+    if (frames < 256) {
+        frames = 256;
+    }
+    if (frames > FRAME_STATS_MAX_CAPACITY) {
+        frames = FRAME_STATS_MAX_CAPACITY;
+    }
+    if (frames == frame_stats_getCapacity() && frame_stats.ring) {
+        return 1;
+    }
+    if (frame_stats.ring) {
+        frame_stats_record_t *ring = (frame_stats_record_t *)calloc(frames, sizeof(frame_stats_record_t));
+        if (!ring) {
+            return 0;
+        }
+        free(frame_stats.ring);
+        frame_stats.ring = ring;
+    }
+    frame_stats.capacity = frames;
+    frame_stats_clear();
+    return 1;
 }

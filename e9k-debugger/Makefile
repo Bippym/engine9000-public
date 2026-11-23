@@ -8,6 +8,8 @@ E9K_ENABLE_AMIGA ?= 1
 E9K_ENABLE_NEOGEO ?= 1
 E9K_ENABLE_MEGADRIVE ?= 1
 E9K_ENABLE_GL_COMPOSITE ?= 1
+# remote control server (--remote-port, remote.c); 0 leaves it out
+E9K_ENABLE_REMOTE ?= 1
 
 UNAME_S := $(shell uname -s)
 MINGW_HOME ?= /usr/local/mingw
@@ -48,6 +50,7 @@ CFLAGS += -DE9K_ENABLE_AMIGA=$(E9K_ENABLE_AMIGA)
 CFLAGS += -DE9K_ENABLE_MEGADRIVE=$(E9K_ENABLE_MEGADRIVE)
 CFLAGS += -DE9K_ENABLE_NEOGEO=$(E9K_ENABLE_NEOGEO)
 CFLAGS += -DE9K_ENABLE_GL_COMPOSITE=$(E9K_ENABLE_GL_COMPOSITE)
+CFLAGS += -DE9K_ENABLE_REMOTE=$(E9K_ENABLE_REMOTE)
 CFLAGS += -DE9UI_ENABLE_GAMEPAD -DE9UI_ENABLE_DEBUG_FONT
 CFLAGS += $(INCLUDES)
 
@@ -91,6 +94,7 @@ W64_CFLAGS += -DE9K_ENABLE_AMIGA=$(E9K_ENABLE_AMIGA)
 W64_CFLAGS += -DE9K_ENABLE_MEGADRIVE=$(E9K_ENABLE_MEGADRIVE)
 W64_CFLAGS += -DE9K_ENABLE_NEOGEO=$(E9K_ENABLE_NEOGEO)
 W64_CFLAGS += -DE9K_ENABLE_GL_COMPOSITE=$(E9K_ENABLE_GL_COMPOSITE)
+W64_CFLAGS += -DE9K_ENABLE_REMOTE=$(E9K_ENABLE_REMOTE)
 W64_CFLAGS += -DE9UI_ENABLE_GAMEPAD -DE9UI_ENABLE_DEBUG_FONT
 W64_CFLAGS += $(W64_EXTRA_CFLAGS)
 W64_CFLAGS += -I../ami9000/libretro-common/include/compat/zlib
@@ -157,7 +161,9 @@ SRCS += syntax_highlight.c syntax_highlight_asm.c
 SRCS += input_journal.c time_travel.c console_cmd_history.c
 SRCS += module.c console_cmd_module.c
 SRCS += frame_stats.c frame_stats_ui.c console_cmd_stats.c amiga_logger.c
+ifeq ($(E9K_ENABLE_REMOTE),1)
 SRCS += remote.c
+endif
 
 TREE_SITTER_CORE_DIR = deps/tree-sitter/lib
 TREE_SITTER_C_DIR = deps/tree-sitter-c

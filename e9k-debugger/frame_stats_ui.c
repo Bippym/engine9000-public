@@ -25,9 +25,13 @@
 
 #define FRAME_STATS_UI_MAX_COLUMNS 4096
 #define FRAME_STATS_UI_FPS_SERIES (-1)
+#define FRAME_STATS_UI_BUSY_SERIES (-2)
+#define FRAME_STATS_UI_MIN_SPAN_FRAMES 50
+#define FRAME_STATS_UI_DEFAULT_SPAN 10.0   /* seconds */
+#define FRAME_STATS_UI_SAMPLES_PER_COLUMN 32  /* wider views read every n-th frame */
 
 typedef struct {
-    int owner;              /* FRAME_STATS_* slot owner, or FRAME_STATS_UI_FPS_SERIES */
+    int owner;              /* FRAME_STATS_* slot owner, FRAME_STATS_UI_FPS_SERIES or _BUSY_SERIES */
     const char *name;
     SDL_Color color;
     int visible;
@@ -35,6 +39,7 @@ typedef struct {
 
 static frame_stats_ui_series_t frame_stats_ui_series[] = {
     { FRAME_STATS_UI_FPS_SERIES, "game fps", { 245, 245, 245, 255 }, 1 },
+    { FRAME_STATS_UI_BUSY_SERIES, "bus busy", { 255, 120, 180, 255 }, 1 },
     { FRAME_STATS_CPU, "cpu", { 240, 200, 60, 255 }, 1 },
     { FRAME_STATS_COPPER, "copper", { 80, 205, 95, 255 }, 1 },
     { FRAME_STATS_BLITTER, "blitter", { 235, 75, 75, 255 }, 1 },
@@ -47,18 +52,54 @@ static frame_stats_ui_series_t frame_stats_ui_series[] = {
 };
 #define FRAME_STATS_UI_SERIES ((int)(sizeof(frame_stats_ui_series) / sizeof(frame_stats_ui_series[0])))
 
+enum {
+    FRAME_STATS_UI_BTN_OUT,
+    FRAME_STATS_UI_BTN_IN,
+    FRAME_STATS_UI_BTN_ALL,
+    FRAME_STATS_UI_BTN_PAUSE,
+    FRAME_STATS_UI_BTN_LIVE,
+    FRAME_STATS_UI_BTN_MODE,
+    FRAME_STATS_UI_BUTTONS
+};
+static const char *frame_stats_ui_buttonText[FRAME_STATS_UI_BUTTONS] = { "-", "+", "All", "Pause", "Live", "Stacked" };
+
+enum {
+    FRAME_STATS_UI_DRAG_NONE,
+    FRAME_STATS_UI_DRAG_SEEK,       /* left button in the chart */
+    FRAME_STATS_UI_DRAG_PAN,        /* right button in the chart */
+    FRAME_STATS_UI_DRAG_OVERVIEW    /* the viewport box in the overview */
+};
+
 static struct {
     e9ui_window_t *host;
     int open;
-    SDL_Rect plot;                                  /* chart area of the last render */
-    SDL_Rect legend[FRAME_STATS_UI_SERIES];         /* legend entries of the last render */
-    uint64_t lo, hi;                                /* frames spanned by the last render */
-    int canSeek;
+    /* the view: kept while the window is closed */
+    double spanSeconds;
+    int spanAll;            /* show everything recorded */
+    int follow;             /* keep the newest frame in view */
+    int lines;              /* bus owners as separate lines (else stacked to show the whole bus) */
+    /* the usual video frames per game frame over the recording (slower ones are marked) */
+    int usualUpdate;
+    uint64_t usualLo, usualHi;
+    double viewLo;          /* first frame shown when not following */
+    /* layout and range of the last render */
+    SDL_Rect plot;
+    SDL_Rect overview;
+    SDL_Rect legend[FRAME_STATS_UI_SERIES];
+    SDL_Rect button[FRAME_STATS_UI_BUTTONS];
+    uint64_t dataLo, dataHi;    /* recorded statistics */
+    uint64_t lo;                /* first frame of the chart */
+    uint64_t span;              /* frames across the chart */
+    uint64_t ovLo, ovSpan;      /* frames across the overview */
+    int haveData;
     int hover;
-    int dragging;
+    int hoverButton;
+    int drag;
+    int dragX;
+    double dragViewLo;
     int mouseX;
     int mouseY;
-} frame_stats_ui;
+} frame_stats_ui = { .spanSeconds = FRAME_STATS_UI_DEFAULT_SPAN, .follow = 1, .hoverButton = -1 };
 
 /* ------------------------------------------------------------------------ */
 
@@ -66,6 +107,15 @@ static TTF_Font *
 frame_stats_ui_font(e9ui_context_t *ctx)
 {
     return e9ui->theme.text.source ? e9ui->theme.text.source : ctx->font;
+}
+
+static int
+frame_stats_ui_textWidth(e9ui_context_t *ctx, const char *text)
+{
+    int tw = 0, th = 0;
+    (void)e9ui_text_cache_getText(ctx->renderer, frame_stats_ui_font(ctx), text, (SDL_Color){ 255, 255, 255, 255 },
+                                  &tw, &th);
+    return tw;
 }
 
 static int
@@ -95,33 +145,6 @@ frame_stats_ui_videoFps(void)
     return fps >= 1.0 ? fps : 50.0;
 }
 
-/* The frames the chart spans: the history when there is one (so clicking can seek), else the
- * statistics themselves. */
-static int
-frame_stats_ui_range(uint64_t *lo, uint64_t *hi, int *canSeek)
-{
-    state_buffer_info_t info;
-    state_buffer_getInfo(&info);
-    uint64_t slo = 0, shi = 0;
-    int haveStats = frame_stats_range(&slo, &shi);
-    if (!info.rollingPaused && info.count >= 2 && info.newestFrameNo > info.oldestFrameNo) {
-        *lo = info.oldestFrameNo;
-        *hi = info.newestFrameNo;
-        if (haveStats && slo > *lo && slo < *hi) {
-            *lo = slo;   /* start where the statistics start */
-        }
-        *canSeek = 1;
-        return 1;
-    }
-    *canSeek = 0;
-    if (!haveStats || shi <= slo) {
-        return 0;
-    }
-    *lo = slo;
-    *hi = shi;
-    return 1;
-}
-
 /* 1, 2, 5, 10, 20, 50, ... : the smallest that gives at most maxTicks ticks */
 static uint64_t
 frame_stats_ui_niceStep(uint64_t span, int maxTicks)
@@ -141,6 +164,338 @@ frame_stats_ui_niceStep(uint64_t span, int maxTicks)
 }
 
 /* ------------------------------------------------------------------------ */
+/* the view */
+
+static double
+frame_stats_ui_minSpanSeconds(void)
+{
+    return (double)FRAME_STATS_UI_MIN_SPAN_FRAMES / frame_stats_ui_videoFps();
+}
+
+static double
+frame_stats_ui_maxSpanSeconds(void)
+{
+    return (double)frame_stats_getCapacity() / frame_stats_ui_videoFps();
+}
+
+static void
+frame_stats_ui_clampSpan(void)
+{
+    double lo = frame_stats_ui_minSpanSeconds();
+    double hi = frame_stats_ui_maxSpanSeconds();
+    if (frame_stats_ui.spanSeconds < lo) {
+        frame_stats_ui.spanSeconds = lo;
+    }
+    if (frame_stats_ui.spanSeconds > hi) {
+        frame_stats_ui.spanSeconds = hi;
+    }
+}
+
+/* Frames across the chart for the current settings. */
+static uint64_t
+frame_stats_ui_spanFrames(void)
+{
+    if (frame_stats_ui.spanAll && frame_stats_ui.haveData) {
+        uint64_t n = frame_stats_ui.dataHi - frame_stats_ui.dataLo + 1;
+        return n < FRAME_STATS_UI_MIN_SPAN_FRAMES ? FRAME_STATS_UI_MIN_SPAN_FRAMES : n;
+    }
+    frame_stats_ui_clampSpan();
+    double f = frame_stats_ui.spanSeconds * frame_stats_ui_videoFps() + 0.5;
+    return f < FRAME_STATS_UI_MIN_SPAN_FRAMES ? FRAME_STATS_UI_MIN_SPAN_FRAMES : (uint64_t)f;
+}
+
+/* The first frame shown, given the recorded range and the span. Until the recording fills the
+ * chart it starts at the left edge; after that, following keeps the newest frame at the right. */
+static uint64_t
+frame_stats_ui_viewLo(uint64_t span)
+{
+    uint64_t lo = frame_stats_ui.dataLo, hi = frame_stats_ui.dataHi;
+    uint64_t newestLo = hi - lo + 1 > span ? hi - span + 1 : lo;
+    if (frame_stats_ui.spanAll || frame_stats_ui.follow) {
+        return newestLo;
+    }
+    double v = frame_stats_ui.viewLo;
+    if (v < (double)lo) {
+        v = (double)lo;
+    }
+    if (v > (double)newestLo) {
+        v = (double)newestLo;
+    }
+    return (uint64_t)(v + 0.5);
+}
+
+/* Put the first shown frame at `lo` (not following), or follow again when that reaches the end. */
+static void
+frame_stats_ui_setViewLo(double lo, uint64_t span)
+{
+    frame_stats_ui.spanAll = 0;
+    if (!frame_stats_ui.haveData) {
+        return;
+    }
+    double newestLo = frame_stats_ui.dataHi - frame_stats_ui.dataLo + 1 > span
+                          ? (double)(frame_stats_ui.dataHi - span + 1)
+                          : (double)frame_stats_ui.dataLo;
+    if (lo >= newestLo) {
+        frame_stats_ui.follow = 1;
+        return;
+    }
+    if (lo < (double)frame_stats_ui.dataLo) {
+        lo = (double)frame_stats_ui.dataLo;
+    }
+    frame_stats_ui.follow = 0;
+    frame_stats_ui.viewLo = lo;
+}
+
+/* Change the span, keeping the frame at fraction `anchor` (0 left .. 1 right) of the chart where
+ * it is. When following and anchored at the right, it keeps following. */
+static void
+frame_stats_ui_zoom(double newSeconds, double anchor)
+{
+    uint64_t oldSpan = frame_stats_ui.span ? frame_stats_ui.span : frame_stats_ui_spanFrames();
+    uint64_t oldLo = frame_stats_ui.haveData ? frame_stats_ui_viewLo(oldSpan) : 0;
+    int wasFollowing = frame_stats_ui.follow || frame_stats_ui.spanAll;
+    frame_stats_ui.spanAll = 0;
+    frame_stats_ui.spanSeconds = newSeconds;
+    frame_stats_ui_clampSpan();
+    uint64_t newSpan = frame_stats_ui_spanFrames();
+    if (wasFollowing && anchor >= 0.999) {
+        frame_stats_ui.follow = 1;
+        return;
+    }
+    double at = (double)oldLo + anchor * (double)oldSpan;
+    frame_stats_ui_setViewLo(at - anchor * (double)newSpan, newSpan);
+}
+
+/* 1, 2, 5, 10, 20, 30 s, 1, 2, 5, 10, 20, 30 min, 1 h ... */
+static double
+frame_stats_ui_nextSpan(double seconds, int longer)
+{
+    static const double ladder[] = { 1, 2, 5, 10, 20, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200, 14400, 28800 };
+    int n = (int)(sizeof(ladder) / sizeof(ladder[0]));
+    if (longer) {
+        for (int i = 0; i < n; ++i) {
+            if (ladder[i] > seconds * 1.01) {
+                return ladder[i];
+            }
+        }
+        return ladder[n - 1];
+    }
+    for (int i = n - 1; i >= 0; --i) {
+        if (ladder[i] < seconds * 0.99) {
+            return ladder[i];
+        }
+    }
+    return ladder[0];
+}
+
+static void
+frame_stats_ui_formatSpan(char *out, size_t cap, double seconds)
+{
+    if (seconds >= 120.0) {
+        snprintf(out, cap, "%.0f min", seconds / 60.0);
+    } else if (seconds >= 10.0) {
+        snprintf(out, cap, "%.0f s", seconds);
+    } else {
+        snprintf(out, cap, "%.1f s", seconds);
+    }
+}
+
+void
+frame_stats_ui_setSpan(double seconds)
+{
+    if (seconds <= 0.0) {
+        frame_stats_ui.spanAll = 1;
+        frame_stats_ui.follow = 1;
+        return;
+    }
+    frame_stats_ui.spanAll = 0;
+    frame_stats_ui.follow = 1;
+    frame_stats_ui.spanSeconds = seconds;
+    frame_stats_ui_clampSpan();
+}
+
+double
+frame_stats_ui_getSpan(void)
+{
+    if (frame_stats_ui.spanAll) {
+        return 0.0;
+    }
+    frame_stats_ui_clampSpan();
+    return frame_stats_ui.spanSeconds;
+}
+
+void
+frame_stats_ui_live(void)
+{
+    frame_stats_ui.follow = 1;
+}
+
+void
+frame_stats_ui_setPaused(int paused)
+{
+    frame_stats_setRecording(!paused);
+    if (!paused) {
+        frame_stats_ui.spanAll = 0;
+        frame_stats_ui.follow = 1;   /* a fresh recording: watch it come in */
+    }
+}
+
+int
+frame_stats_ui_isPaused(void)
+{
+    return frame_stats_isEnabled() && !frame_stats_isRecording();
+}
+
+/* ------------------------------------------------------------------------ */
+/* sampling */
+
+typedef struct {
+    double share[FRAME_STATS_UI_SERIES][FRAME_STATS_UI_MAX_COLUMNS];
+    double total[FRAME_STATS_UI_MAX_COLUMNS];
+    double fps[FRAME_STATS_UI_MAX_COLUMNS];     /* -1: none */
+    double busy[FRAME_STATS_UI_MAX_COLUMNS];    /* non-idle share, -1: none */
+    unsigned char slow[FRAME_STATS_UI_MAX_COLUMNS]; /* part of a game frame slower than usual */
+} frame_stats_ui_samples_t;
+
+/* The most common number of video frames a game frame takes over the whole recording, worked out
+ * again when the recording has grown or moved by a few seconds. */
+static int
+frame_stats_ui_usualUpdate(void)
+{
+    uint64_t lo = frame_stats_ui.dataLo, hi = frame_stats_ui.dataHi;
+    if (frame_stats_ui.usualUpdate && lo == frame_stats_ui.usualLo && hi >= frame_stats_ui.usualHi &&
+        hi < frame_stats_ui.usualHi + 250) {
+        return frame_stats_ui.usualUpdate;
+    }
+    unsigned counts[16] = { 0 };
+    for (uint64_t f = lo; f <= hi; ++f) {
+        const frame_stats_record_t *rec = frame_stats_get(f);
+        if (rec && rec->flip && rec->updateFrames >= 1 && rec->updateFrames < 16) {
+            counts[rec->updateFrames]++;
+        }
+    }
+    int best = 1;
+    for (int i = 1; i < 16; ++i) {
+        if (counts[i] > counts[best]) {
+            best = i;
+        }
+    }
+    frame_stats_ui.usualUpdate = best;
+    frame_stats_ui.usualLo = lo;
+    frame_stats_ui.usualHi = hi;
+    return best;
+}
+
+/* One value per series per column for frames lo .. lo + span - 1. The game frame rate of a video
+ * frame is the rate of the game frame it belongs to (2 video frames: half the video rate); when a
+ * column holds more than a game frame, it is the column's own rate (game frames / video frames).
+ * Columns between frames (zoomed in) carry the value before them. */
+static void
+frame_stats_ui_sample(frame_stats_ui_samples_t *s, int w, uint64_t lo, uint64_t span, double videoFps)
+{
+    static int fpsCount[FRAME_STATS_UI_MAX_COLUMNS];
+    static double frames[FRAME_STATS_UI_MAX_COLUMNS];
+    static double flips[FRAME_STATS_UI_MAX_COLUMNS];
+    for (int i = 0; i < FRAME_STATS_UI_SERIES; ++i) {
+        memset(s->share[i], 0, (size_t)w * sizeof(double));
+    }
+    memset(s->total, 0, (size_t)w * sizeof(double));
+    memset(s->fps, 0, (size_t)w * sizeof(double));
+    memset(fpsCount, 0, (size_t)w * sizeof(int));
+    memset(frames, 0, (size_t)w * sizeof(double));
+    memset(flips, 0, (size_t)w * sizeof(double));
+    memset(s->slow, 0, (size_t)w);
+
+    uint64_t stride = span / ((uint64_t)w * FRAME_STATS_UI_SAMPLES_PER_COLUMN) + 1;
+    int perColumn = (double)span / (double)w >= 8.0;
+    static int pending[256];     /* columns of the game frame in progress */
+    int pendingLen = 0;
+    uint64_t end = lo + span;
+    uint64_t scanEnd = perColumn ? end : end + 255;   /* look past the end for the game frame in progress */
+    for (uint64_t f = lo; f < scanEnd; f += stride) {
+        const frame_stats_record_t *rec = frame_stats_get(f);
+        if (!rec) {
+            pendingLen = 0;   /* a gap: that game frame's length is unknown */
+            if (f >= end) {
+                break;
+            }
+            continue;
+        }
+        if (f < end) {
+            int c = (int)((double)(f - lo) * (double)w / (double)span);
+            if (c >= w) {
+                c = w - 1;
+            }
+            if (rec->slotTotal) {
+                for (int i = 0; i < FRAME_STATS_UI_SERIES; ++i) {
+                    if (frame_stats_ui_series[i].owner >= 0) {
+                        s->share[i][c] += rec->slots[frame_stats_ui_series[i].owner];
+                    }
+                }
+                s->total[c] += rec->slotTotal;
+            }
+            frames[c] += 1.0;
+            flips[c] += rec->flip ? 1.0 : 0.0;
+            if (!perColumn && pendingLen < (int)(sizeof(pending) / sizeof(pending[0]))) {
+                pending[pendingLen++] = c;
+            }
+        }
+        if (!perColumn && rec->flip) {
+            if (rec->updateFrames && rec->updateFrames != 255) {
+                double rate = videoFps / (double)rec->updateFrames;
+                for (int k = 0; k < pendingLen; ++k) {
+                    s->fps[pending[k]] += rate;
+                    fpsCount[pending[k]]++;
+                }
+            }
+            pendingLen = 0;
+            if (f >= end) {
+                break;
+            }
+        }
+    }
+    int idle = -1;
+    for (int i = 0; i < FRAME_STATS_UI_SERIES; ++i) {
+        if (frame_stats_ui_series[i].owner == FRAME_STATS_IDLE) {
+            idle = i;
+        }
+    }
+    for (int c = 0; c < w; ++c) {
+        if (perColumn) {
+            s->fps[c] = frames[c] > 0.0 ? flips[c] * videoFps / frames[c] : -1.0;
+        } else {
+            s->fps[c] = fpsCount[c] ? s->fps[c] / (double)fpsCount[c] : -1.0;
+        }
+        if (frames[c] == 0.0 && c > 0 && frames[c - 1] > 0.0 && lo + (uint64_t)((double)c * (double)span / (double)w) <= frame_stats_ui.dataHi) {
+            /* zoomed in past one frame per column: carry the frame across its columns */
+            for (int i = 0; i < FRAME_STATS_UI_SERIES; ++i) {
+                s->share[i][c] = s->share[i][c - 1];
+            }
+            s->total[c] = s->total[c - 1];
+            s->fps[c] = s->fps[c - 1];
+            frames[c] = frames[c - 1];
+        }
+        s->busy[c] = s->total[c] > 0.0 && idle >= 0 ? 1.0 - s->share[idle][c] / s->total[c] : -1.0;
+    }
+    /* game frames slower than usual: mark the video frames they took */
+    if (span <= 200000) {
+        int usual = frame_stats_ui_usualUpdate();
+        for (uint64_t f = lo; f < end + 255; ++f) {
+            const frame_stats_record_t *rec = frame_stats_get(f);
+            if (!rec || !rec->flip || rec->updateFrames <= usual || rec->updateFrames == 255) {
+                continue;
+            }
+            uint64_t from = f >= rec->updateFrames ? f - rec->updateFrames + 1 : 0;
+            for (uint64_t g = from < lo ? lo : from; g <= f && g < end; ++g) {
+                int c = (int)((double)(g - lo) * (double)w / (double)span);
+                s->slow[c < w ? c : w - 1] = 1;
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* drawing */
 
 static void
 frame_stats_ui_layout(e9ui_component_t *self, e9ui_context_t *ctx, e9ui_rect_t bounds)
@@ -159,10 +514,7 @@ frame_stats_ui_drawLegend(e9ui_context_t *ctx, SDL_Rect area, int *outBottom)
     int y = area.y;
     for (int i = 0; i < FRAME_STATS_UI_SERIES; ++i) {
         frame_stats_ui_series_t *s = &frame_stats_ui_series[i];
-        int tw = 0, tth = 0;
-        SDL_Texture *tex = e9ui_text_cache_getText(ctx->renderer, frame_stats_ui_font(ctx), s->name,
-                                                   (SDL_Color){ 220, 220, 220, 255 }, &tw, &tth);
-        (void)tex;
+        int tw = frame_stats_ui_textWidth(ctx, s->name);
         int itemW = swatch + pad + tw + pad * 2;
         if (x + itemW > area.x + area.w && x > area.x) {
             x = area.x;
@@ -182,11 +534,172 @@ frame_stats_ui_drawLegend(e9ui_context_t *ctx, SDL_Rect area, int *outBottom)
     *outBottom = y + th;
 }
 
+static const char *
+frame_stats_ui_buttonLabel(int i)
+{
+    if (i == FRAME_STATS_UI_BTN_PAUSE && frame_stats_ui_isPaused()) {
+        return "Record";
+    }
+    return frame_stats_ui_buttonText[i];
+}
+
+/* The span and the zoom buttons, centred on row y. */
+static void
+frame_stats_ui_drawToolbar(e9ui_context_t *ctx, SDL_Rect area, int y)
+{
+    SDL_Renderer *r = ctx->renderer;
+    int th = frame_stats_ui_textHeight(ctx);
+    int pad = e9ui_scale_px(ctx, 6);
+    char spanText[48];
+    if (frame_stats_ui.spanAll) {
+        snprintf(spanText, sizeof(spanText), "all");
+    } else {
+        frame_stats_ui_formatSpan(spanText, sizeof(spanText), frame_stats_ui_getSpan());
+    }
+    char label[80];
+    snprintf(label, sizeof(label), frame_stats_ui_isPaused() ? "recording paused, showing %s" : "showing %s", spanText);
+    int labelW = frame_stats_ui_textWidth(ctx, label);
+    int widths[FRAME_STATS_UI_BUTTONS];
+    int total = labelW + pad;
+    for (int i = 0; i < FRAME_STATS_UI_BUTTONS; ++i) {
+        widths[i] = frame_stats_ui_textWidth(ctx, frame_stats_ui_buttonLabel(i)) + pad * 2;
+        if (widths[i] < th + pad) {
+            widths[i] = th + pad;
+        }
+        total += widths[i] + pad / 2;
+    }
+    int x = area.x + (area.w - total) / 2;
+    frame_stats_ui_text(ctx, label, x, y, (SDL_Color){ 200, 200, 200, 255 }, 0);
+    x += labelW + pad;
+    for (int i = 0; i < FRAME_STATS_UI_BUTTONS; ++i) {
+        SDL_Rect b = { x, y - 1, widths[i], th + 2 };
+        frame_stats_ui.button[i] = b;
+        int active = (i == FRAME_STATS_UI_BTN_LIVE && frame_stats_ui.follow && !frame_stats_ui.spanAll) ||
+                     (i == FRAME_STATS_UI_BTN_ALL && frame_stats_ui.spanAll) ||
+                     (i == FRAME_STATS_UI_BTN_MODE && !frame_stats_ui.lines);
+        int record = i == FRAME_STATS_UI_BTN_PAUSE && frame_stats_ui_isPaused();
+        int hot = frame_stats_ui.hoverButton == i;
+        if (record) {
+            SDL_SetRenderDrawColor(r, hot ? 190 : 160, 40, 40, 255);   /* red: press to record */
+        } else if (active) {
+            SDL_SetRenderDrawColor(r, 40, 120, 150, 255);
+        } else {
+            SDL_SetRenderDrawColor(r, hot ? 70 : 45, hot ? 70 : 45, hot ? 80 : 52, 255);
+        }
+        SDL_RenderFillRect(r, &b);
+        SDL_SetRenderDrawColor(r, 255, 255, 255, hot ? 160 : 80);
+        SDL_RenderDrawRect(r, &b);
+        int tw = frame_stats_ui_textWidth(ctx, frame_stats_ui_buttonLabel(i));
+        frame_stats_ui_text(ctx, frame_stats_ui_buttonLabel(i), b.x + (b.w - tw) / 2, y, (SDL_Color){ 235, 235, 235, 255 },
+                            0);
+        x += widths[i] + pad / 2;
+    }
+}
+
 static void
 frame_stats_ui_thickLine(SDL_Renderer *r, int x0, int y0, int x1, int y1)
 {
     SDL_RenderDrawLine(r, x0, y0, x1, y1);
     SDL_RenderDrawLine(r, x0, y0 + 1, x1, y1 + 1);
+}
+
+static int
+frame_stats_ui_historyRange(uint64_t *lo, uint64_t *hi)
+{
+    state_buffer_info_t info;
+    state_buffer_getInfo(&info);
+    if (info.rollingPaused || info.count < 2 || info.newestFrameNo <= info.oldestFrameNo) {
+        return 0;
+    }
+    *lo = info.oldestFrameNo;
+    *hi = info.newestFrameNo;
+    return 1;
+}
+
+static int
+frame_stats_ui_frameX(SDL_Rect rect, uint64_t lo, uint64_t span, uint64_t f)
+{
+    return rect.x + (int)(((double)f - (double)lo) * (double)rect.w / (double)span);
+}
+
+/* The whole recording, small, with a box for the part the chart shows. */
+static void
+frame_stats_ui_drawOverview(e9ui_context_t *ctx, SDL_Rect ov, double videoFps)
+{
+    SDL_Renderer *r = ctx->renderer;
+    static frame_stats_ui_samples_t samples;
+    SDL_SetRenderDrawColor(r, 14, 14, 18, 255);
+    SDL_RenderFillRect(r, &ov);
+    uint64_t lo = frame_stats_ui.dataLo;
+    uint64_t span = frame_stats_ui.dataHi - frame_stats_ui.dataLo + 1;
+    if (span < frame_stats_ui.span) {
+        span = frame_stats_ui.span;   /* a recording shorter than the chart fills the same share */
+    }
+    frame_stats_ui.ovLo = lo;
+    frame_stats_ui.ovSpan = span;
+    int w = ov.w > FRAME_STATS_UI_MAX_COLUMNS ? FRAME_STATS_UI_MAX_COLUMNS : ov.w;
+    frame_stats_ui_sample(&samples, w, lo, span, videoFps);
+
+    /* where seeking works (the rolling history) */
+    uint64_t hlo = 0, hhi = 0;
+    if (frame_stats_ui_historyRange(&hlo, &hhi)) {
+        int x0 = frame_stats_ui_frameX(ov, lo, span, hlo < lo ? lo : hlo);
+        int x1 = frame_stats_ui_frameX(ov, lo, span, hhi);
+        if (x1 > x0) {
+            SDL_SetRenderDrawColor(r, 80, 230, 255, 70);
+            SDL_Rect band = { x0, ov.y + ov.h - 3, x1 - x0, 3 };
+            SDL_RenderFillRect(r, &band);
+        }
+    }
+    /* bus busy as a filled area, game fps as a line */
+    SDL_RenderSetClipRect(r, &ov);
+    SDL_SetRenderDrawColor(r, 62, 62, 76, 255);   /* opaque: overlapping columns would stripe under scaling */
+    for (int c = 0; c < w; ++c) {
+        if (samples.busy[c] < 0.0) {
+            continue;
+        }
+        int hgt = (int)(samples.busy[c] * (double)(ov.h - 4));
+        SDL_RenderDrawLine(r, ov.x + c, ov.y + ov.h - 4, ov.x + c, ov.y + ov.h - 4 - hgt);
+    }
+    SDL_SetRenderDrawColor(r, 245, 245, 245, 200);
+    int prevX = -1, prevY = -1;
+    for (int c = 0; c < w; ++c) {
+        if (samples.fps[c] < 0.0) {
+            prevX = -1;
+            continue;
+        }
+        double v = samples.fps[c] / videoFps;
+        if (v > 1.0) {
+            v = 1.0;
+        }
+        int x = ov.x + c;
+        int y = ov.y + ov.h - 4 - (int)(v * (double)(ov.h - 6));
+        if (prevX >= 0) {
+            SDL_RenderDrawLine(r, prevX, prevY, x, y);
+        }
+        prevX = x;
+        prevY = y;
+    }
+    uint64_t now = debugger.frameCounter;
+    if (now >= lo && now < lo + span) {
+        int x = frame_stats_ui_frameX(ov, lo, span, now);
+        SDL_SetRenderDrawColor(r, 80, 230, 255, 255);
+        SDL_RenderDrawLine(r, x, ov.y, x, ov.y + ov.h - 1);
+    }
+    SDL_RenderSetClipRect(r, NULL);
+    /* the viewport */
+    int vx0 = frame_stats_ui_frameX(ov, lo, span, frame_stats_ui.lo);
+    int vx1 = frame_stats_ui_frameX(ov, lo, span, frame_stats_ui.lo + frame_stats_ui.span);
+    if (vx1 - vx0 < 4) {
+        vx1 = vx0 + 4;
+    }
+    SDL_Rect box = { vx0, ov.y, vx1 - vx0, ov.h };
+    SDL_SetRenderDrawColor(r, 255, 255, 255, 35);
+    SDL_RenderFillRect(r, &box);
+    SDL_SetRenderDrawColor(r, 255, 255, 255, 200);
+    SDL_RenderDrawRect(r, &box);
+    SDL_SetRenderDrawColor(r, 255, 255, 255, 70);
+    SDL_RenderDrawRect(r, &ov);
 }
 
 static void
@@ -205,17 +718,23 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
     SDL_Color axis = { 200, 200, 200, 255 };
     SDL_Color dim = { 140, 140, 140, 255 };
 
-    /* legend across the top */
+    /* legend across the top, then the toolbar row */
     SDL_Rect legendArea = { area.x + pad, area.y + pad, area.w - 2 * pad, th };
     int legendBottom = area.y + pad + th;
     frame_stats_ui_drawLegend(ctx, legendArea, &legendBottom);
+    int toolbarY = legendBottom + pad;
 
     int left = e9ui_scale_px(ctx, 48);
     int right = e9ui_scale_px(ctx, 48);
-    SDL_Rect plot = { area.x + left, legendBottom + pad + th + pad / 2, area.w - left - right, 0 };
-    plot.h = area.y + area.h - plot.y - th - pad * 2;
-    frame_stats_ui.plot = plot;
+    int ovH = th * 2 + pad;
+    SDL_Rect plot = { area.x + left, toolbarY + th + pad, area.w - left - right, 0 };
+    plot.h = area.y + area.h - plot.y - th - pad * 2 - ovH - pad;
+    SDL_Rect ov = { plot.x, plot.y + plot.h + th + pad, plot.w, ovH };
     frame_stats_ui.plot.w = 0;
+    frame_stats_ui.overview.w = 0;
+    for (int i = 0; i < FRAME_STATS_UI_BUTTONS; ++i) {
+        frame_stats_ui.button[i] = (SDL_Rect){ 0, 0, 0, 0 };
+    }
     if (plot.w < 40 || plot.h < 40) {
         SDL_SetRenderDrawBlendMode(r, prevBlend);
         return;
@@ -223,26 +742,31 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
     if (plot.w > FRAME_STATS_UI_MAX_COLUMNS) {
         plot.w = FRAME_STATS_UI_MAX_COLUMNS;
     }
+    frame_stats_ui_drawToolbar(ctx, (SDL_Rect){ plot.x, toolbarY, plot.w, th }, toolbarY);
+    frame_stats_ui_text(ctx, "bus use %", area.x + pad, toolbarY, dim, 0);
+    frame_stats_ui_text(ctx, "game fps", area.x + area.w - pad, toolbarY, dim, 1);
 
-    uint64_t lo = 0, hi = 0;
-    int canSeek = 0;
-    if (!frame_stats_isEnabled() && !frame_stats_range(&lo, &hi)) {
-        frame_stats_ui_text(ctx, "statistics are off: type \"stats on\" in the console, then run",
+    uint64_t dlo = 0, dhi = 0;
+    frame_stats_ui.haveData = frame_stats_range(&dlo, &dhi);
+    if (!frame_stats_ui.haveData) {
+        frame_stats_ui_text(ctx,
+                            frame_stats_isEnabled() ? "recording: run some frames"
+                                                    : "statistics are off: type \"stats on\" in the console, then run",
                             plot.x, plot.y, dim, 0);
         SDL_SetRenderDrawBlendMode(r, prevBlend);
         return;
     }
-    if (!frame_stats_ui_range(&lo, &hi, &canSeek)) {
-        frame_stats_ui_text(ctx, "recording: run some frames", plot.x, plot.y, dim, 0);
-        SDL_SetRenderDrawBlendMode(r, prevBlend);
-        return;
-    }
+    frame_stats_ui.dataLo = dlo;
+    frame_stats_ui.dataHi = dhi;
+    uint64_t span = frame_stats_ui_spanFrames();
+    uint64_t lo = frame_stats_ui_viewLo(span);
+    uint64_t hi = lo + span - 1;
     frame_stats_ui.plot = plot;
+    frame_stats_ui.overview = ov;
     frame_stats_ui.lo = lo;
-    frame_stats_ui.hi = hi;
-    frame_stats_ui.canSeek = canSeek;
-    uint64_t span = hi - lo + 1;
+    frame_stats_ui.span = span;
     double videoFps = frame_stats_ui_videoFps();
+    int w = plot.w;
 
     /* grid and axes: bus share 0-100% on the left, game fps on the right */
     for (int i = 0; i <= 5; ++i) {
@@ -255,84 +779,65 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
         snprintf(label, sizeof(label), "%.0f", videoFps * (double)i / 5.0);
         frame_stats_ui_text(ctx, label, plot.x + plot.w + pad / 2, y - th / 2, axis, 0);
     }
-    uint64_t step = frame_stats_ui_niceStep(span, plot.w / e9ui_scale_px(ctx, 70) > 1 ? plot.w / e9ui_scale_px(ctx, 70) : 2);
+    int maxTicks = plot.w / e9ui_scale_px(ctx, 70);
+    uint64_t step = frame_stats_ui_niceStep(span, maxTicks > 1 ? maxTicks : 2);
     for (uint64_t f = (lo + step - 1) / step * step; f <= hi; f += step) {
-        int x = plot.x + (int)((double)(f - lo) * (double)plot.w / (double)span);
+        int x = frame_stats_ui_frameX(plot, lo, span, f);
         SDL_SetRenderDrawColor(r, 255, 255, 255, 30);
         SDL_RenderDrawLine(r, x, plot.y, x, plot.y + plot.h);
         char label[32];
         snprintf(label, sizeof(label), "%llu", (unsigned long long)f);
-        int tw = 0, tth = 0;
-        e9ui_text_cache_getText(r, frame_stats_ui_font(ctx), label, axis, &tw, &tth);
-        frame_stats_ui_text(ctx, label, x - tw / 2, plot.y + plot.h + pad / 2, axis, 0);
-    }
-    frame_stats_ui_text(ctx, "bus use %", area.x + pad, plot.y - th - pad / 2, dim, 0);
-    frame_stats_ui_text(ctx, "game fps", area.x + area.w - pad, plot.y - th - pad / 2, dim, 1);
-
-    /* sample the statistics: one value per series per pixel column */
-    static double share[FRAME_STATS_UI_SERIES][FRAME_STATS_UI_MAX_COLUMNS];
-    static double total[FRAME_STATS_UI_MAX_COLUMNS];
-    static double fps[FRAME_STATS_UI_MAX_COLUMNS];
-    static int fpsCount[FRAME_STATS_UI_MAX_COLUMNS];
-    int w = plot.w;
-    for (int i = 0; i < FRAME_STATS_UI_SERIES; ++i) {
-        memset(share[i], 0, (size_t)w * sizeof(double));
-    }
-    memset(total, 0, (size_t)w * sizeof(double));
-    for (int c = 0; c < w; ++c) {
-        fps[c] = 0.0;
-        fpsCount[c] = 0;
-    }
-    int window = (int)(videoFps / 2.0 + 0.5);
-    if (window < 1) {
-        window = 1;
-    }
-    if (window > 64) {
-        window = 64;
-    }
-    unsigned char ring[64];
-    int ringLen = 0, ringPos = 0, ringFlips = 0;
-    for (uint64_t f = lo; f <= hi; ++f) {
-        const frame_stats_record_t *rec = frame_stats_get(f);
-        if (!rec) {
-            ringLen = ringPos = ringFlips = 0;   /* a gap: start the average again */
-            continue;
+        int tw = frame_stats_ui_textWidth(ctx, label);
+        if (x - tw / 2 >= plot.x - left / 2 && x + tw / 2 <= plot.x + plot.w + right / 2) {
+            frame_stats_ui_text(ctx, label, x - tw / 2, plot.y + plot.h + pad / 2, axis, 0);
         }
-        int c = (int)((double)(f - lo) * (double)w / (double)span);
-        if (c >= w) {
-            c = w - 1;
-        }
-        if (rec->slotTotal) {
-            for (int i = 0; i < FRAME_STATS_UI_SERIES; ++i) {
-                if (frame_stats_ui_series[i].owner >= 0) {
-                    share[i][c] += rec->slots[frame_stats_ui_series[i].owner];
-                }
-            }
-            total[c] += rec->slotTotal;
-        }
-        if (ringLen == window) {
-            ringFlips -= ring[ringPos];
-        } else {
-            ringLen++;
-        }
-        ring[ringPos] = rec->flip ? 1 : 0;
-        ringFlips += ring[ringPos];
-        ringPos = (ringPos + 1) % window;
-        if (ringLen == window) {
-            fps[c] += (double)ringFlips * videoFps / (double)window;
-            fpsCount[c]++;
-        }
-    }
-    for (int c = 0; c < w; ++c) {
-        fps[c] = fpsCount[c] ? fps[c] / (double)fpsCount[c] : -1.0;
     }
 
-    /* the lines (markers too when there is room for them) */
+    static frame_stats_ui_samples_t samples;
+    frame_stats_ui_sample(&samples, w, lo, span, videoFps);
+
     SDL_RenderSetClipRect(r, &plot);
+    /* slower game frames than usual: a red tint over the chart and a strip along its foot */
+    for (int c = 0; c < w; ++c) {
+        if (samples.slow[c]) {
+            SDL_SetRenderDrawColor(r, 255, 60, 60, 40);
+            SDL_RenderDrawLine(r, plot.x + c, plot.y, plot.x + c, plot.y + plot.h - 1);
+            SDL_SetRenderDrawColor(r, 255, 60, 60, 255);
+            SDL_RenderDrawLine(r, plot.x + c, plot.y + plot.h - 5, plot.x + c, plot.y + plot.h - 1);
+        }
+    }
+    /* stacked: the bus owners as bands that add up to the whole bus */
+    if (!frame_stats_ui.lines) {
+        for (int c = 0; c < w; ++c) {
+            if (samples.total[c] <= 0.0) {
+                continue;
+            }
+            double cum = 0.0;
+            for (int i = 0; i < FRAME_STATS_UI_SERIES; ++i) {
+                frame_stats_ui_series_t *s = &frame_stats_ui_series[i];
+                if (s->owner < 0 || !s->visible) {
+                    continue;
+                }
+                double v = samples.share[i][c] / samples.total[c];
+                if (v <= 0.0) {
+                    continue;
+                }
+                int y0 = plot.y + plot.h - 1 - (int)(cum * (double)(plot.h - 2));
+                cum += v;
+                if (cum > 1.0) {
+                    cum = 1.0;
+                }
+                int y1 = plot.y + plot.h - 1 - (int)(cum * (double)(plot.h - 2));
+                SDL_SetRenderDrawColor(r, s->color.r, s->color.g, s->color.b, 200);
+                SDL_RenderDrawLine(r, plot.x + c, y0, plot.x + c, y1);
+            }
+        }
+    }
+    /* the lines (markers too when there is room for them) */
     int markers = span * 6 <= (uint64_t)w;
     for (int i = FRAME_STATS_UI_SERIES - 1; i >= 0; --i) {
         frame_stats_ui_series_t *s = &frame_stats_ui_series[i];
-        if (!s->visible) {
+        if (!s->visible || (!frame_stats_ui.lines && s->owner >= 0)) {
             continue;
         }
         SDL_SetRenderDrawColor(r, s->color.r, s->color.g, s->color.b, 255);
@@ -340,15 +845,20 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
         for (int c = 0; c < w; ++c) {
             double v;
             if (s->owner == FRAME_STATS_UI_FPS_SERIES) {
-                if (fps[c] < 0.0) {
+                if (samples.fps[c] < 0.0) {
                     continue;
                 }
-                v = fps[c] / videoFps;
+                v = samples.fps[c] / videoFps;
+            } else if (s->owner == FRAME_STATS_UI_BUSY_SERIES) {
+                if (samples.busy[c] < 0.0) {
+                    continue;
+                }
+                v = samples.busy[c];
             } else {
-                if (total[c] <= 0.0) {
+                if (samples.total[c] <= 0.0) {
                     continue;
                 }
-                v = share[i][c] / total[c];
+                v = samples.share[i][c] / samples.total[c];
             }
             if (v > 1.0) {
                 v = 1.0;
@@ -366,10 +876,10 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
             prevY = y;
         }
     }
-    /* now, and the cursor */
+    /* now */
     uint64_t now = debugger.frameCounter;
     if (now >= lo && now <= hi) {
-        int x = plot.x + (int)((double)(now - lo) * (double)w / (double)span);
+        int x = frame_stats_ui_frameX(plot, lo, span, now);
         SDL_SetRenderDrawColor(r, 80, 230, 255, 255);
         SDL_RenderDrawLine(r, x, plot.y, x, plot.y + plot.h - 1);
     }
@@ -378,7 +888,9 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
     SDL_Rect frame = { plot.x, plot.y, plot.w, plot.h };
     SDL_RenderDrawRect(r, &frame);
 
-    if (frame_stats_ui.hover || frame_stats_ui.dragging) {
+    frame_stats_ui_drawOverview(ctx, ov, videoFps);
+
+    if (frame_stats_ui.hover || frame_stats_ui.drag == FRAME_STATS_UI_DRAG_SEEK) {
         int mx = frame_stats_ui.mouseX;
         SDL_SetRenderDrawColor(r, 255, 255, 255, 150);
         SDL_RenderDrawLine(r, mx, plot.y, mx, plot.y + plot.h - 1);
@@ -387,8 +899,27 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
         char text[320];
         int n = snprintf(text, sizeof(text), "frame %llu", (unsigned long long)f);
         int c = mx - plot.x;
-        if (c >= 0 && c < w && fps[c] > 0.0) {
-            n += snprintf(text + n, sizeof(text) - (size_t)n, "   game %.1f fps", fps[c]);
+        if (c >= 0 && c < w && samples.fps[c] > 0.0) {
+            n += snprintf(text + n, sizeof(text) - (size_t)n, "   game %.1f fps", samples.fps[c]);
+        }
+        /* the game frame this video frame belongs to: the next flip at or after it */
+        for (uint64_t g = f; g < f + 255; ++g) {
+            const frame_stats_record_t *fr = frame_stats_get(g);
+            if (!fr) {
+                break;
+            }
+            if (fr->flip) {
+                if (fr->updateFrames && g - f < fr->updateFrames) {
+                    n += snprintf(text + n, sizeof(text) - (size_t)n, "   game frame took %u video frames%s",
+                                  (unsigned)fr->updateFrames,
+                                  fr->updateFrames > frame_stats_ui.usualUpdate ? " (slow)" : "");
+                }
+                break;
+            }
+        }
+        if (rec && rec->slotTotal) {
+            n += snprintf(text + n, sizeof(text) - (size_t)n, "   bus busy %.0f%%",
+                          100.0 * (1.0 - (double)rec->slots[FRAME_STATS_IDLE] / (double)rec->slotTotal));
         }
         if (rec && rec->slotTotal) {
             for (int i = 0; i < FRAME_STATS_UI_SERIES && n < (int)sizeof(text) - 24; ++i) {
@@ -407,30 +938,126 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
     SDL_SetRenderDrawBlendMode(r, prevBlend);
 }
 
-static void
-frame_stats_ui_seekTo(int x)
+/* ------------------------------------------------------------------------ */
+/* input */
+
+static uint64_t
+frame_stats_ui_plotFrame(int x)
 {
     SDL_Rect p = frame_stats_ui.plot;
-    if (!frame_stats_ui.canSeek || p.w <= 0) {
-        return;
-    }
     if (x < p.x) {
         x = p.x;
     }
     if (x >= p.x + p.w) {
         x = p.x + p.w - 1;
     }
-    uint64_t span = frame_stats_ui.hi - frame_stats_ui.lo + 1;
-    uint64_t f = frame_stats_ui.lo + (uint64_t)((double)(x - p.x) * (double)span / (double)p.w);
+    return frame_stats_ui.lo + (uint64_t)((double)(x - p.x) * (double)frame_stats_ui.span / (double)p.w);
+}
+
+static void
+frame_stats_ui_seekTo(int x)
+{
+    uint64_t hlo = 0, hhi = 0;
+    if (frame_stats_ui.plot.w <= 0 || !frame_stats_ui_historyRange(&hlo, &hhi)) {
+        return;
+    }
+    uint64_t f = frame_stats_ui_plotFrame(x);
+    if (f < hlo) {
+        f = hlo;
+    }
+    if (f > hhi) {
+        f = hhi;
+    }
     uint64_t restored = 0;
     (void)time_travel_seek(f, &restored);
+}
+
+/* Centre the viewport box on overview x, less the grab offset. */
+static void
+frame_stats_ui_overviewMove(int x)
+{
+    SDL_Rect ov = frame_stats_ui.overview;
+    if (ov.w <= 0 || !frame_stats_ui.ovSpan) {
+        return;
+    }
+    double f = (double)frame_stats_ui.ovLo + (double)(x - ov.x) * (double)frame_stats_ui.ovSpan / (double)ov.w;
+    frame_stats_ui_setViewLo(f - frame_stats_ui.dragViewLo, frame_stats_ui.span);
+}
+
+static void
+frame_stats_ui_pressButton(int i)
+{
+    double seconds = frame_stats_ui.spanAll && frame_stats_ui.haveData
+                         ? (double)frame_stats_ui.span / frame_stats_ui_videoFps()
+                         : frame_stats_ui_getSpan();
+    double anchor = frame_stats_ui.follow || frame_stats_ui.spanAll ? 1.0 : 0.5;
+    switch (i) {
+    case FRAME_STATS_UI_BTN_OUT:
+        frame_stats_ui_zoom(frame_stats_ui_nextSpan(seconds, 1), anchor);
+        break;
+    case FRAME_STATS_UI_BTN_IN:
+        frame_stats_ui_zoom(frame_stats_ui_nextSpan(seconds, 0), anchor);
+        break;
+    case FRAME_STATS_UI_BTN_ALL:
+        frame_stats_ui.spanAll = !frame_stats_ui.spanAll;
+        frame_stats_ui.follow = 1;
+        break;
+    case FRAME_STATS_UI_BTN_PAUSE:
+        frame_stats_ui_setPaused(!frame_stats_ui_isPaused());
+        break;
+    case FRAME_STATS_UI_BTN_MODE:
+        frame_stats_ui.lines = !frame_stats_ui.lines;
+        break;
+    case FRAME_STATS_UI_BTN_LIVE:
+        frame_stats_ui.spanAll = 0;
+        frame_stats_ui.follow = 1;
+        break;
+    default:
+        break;
+    }
+}
+
+static int
+frame_stats_ui_handleWheel(e9ui_context_t *ctx, const e9ui_event_t *ev)
+{
+    SDL_Point pt = { ctx->mouseX, ctx->mouseY };
+    SDL_Rect p = frame_stats_ui.plot;
+    SDL_Rect ov = frame_stats_ui.overview;
+    int inPlot = p.w > 0 && SDL_PointInRect(&pt, &p);
+    int inOverview = ov.w > 0 && SDL_PointInRect(&pt, &ov);
+    if (!inPlot && !inOverview) {
+        return 0;
+    }
+    int dy = ev->wheel.y;   /* e9ui flips it: positive is towards the user */
+    int dx = ev->wheel.x;
+    if (SDL_GetModState() & KMOD_SHIFT) {
+        dx += dy;
+        dy = 0;
+    }
+    uint64_t span = frame_stats_ui.span;
+    if (dx != 0 && frame_stats_ui.haveData) {
+        double lo = (double)frame_stats_ui_viewLo(span);
+        frame_stats_ui_setViewLo(lo + (double)dx * (double)span / 8.0, span);
+    }
+    if (dy != 0) {
+        double seconds = frame_stats_ui.spanAll ? (double)span / frame_stats_ui_videoFps() : frame_stats_ui_getSpan();
+        double factor = pow(1.25, (double)dy);
+        double anchor = inPlot ? (double)(pt.x - p.x) / (double)p.w : 0.5;
+        if (anchor > 0.97 && (frame_stats_ui.follow || frame_stats_ui.spanAll)) {
+            anchor = 1.0;   /* zooming at the live edge keeps following */
+        }
+        frame_stats_ui_zoom(seconds * factor, anchor);
+    }
+    return 1;
 }
 
 static int
 frame_stats_ui_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_event_t *ev)
 {
     (void)self;
-    (void)ctx;
+    if (ev->type == SDL_MOUSEWHEEL) {
+        return frame_stats_ui_handleWheel(ctx, ev);
+    }
     int x, y;
     if (ev->type == SDL_MOUSEMOTION) {
         x = ev->motion.x;
@@ -443,33 +1070,84 @@ frame_stats_ui_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9
     }
     SDL_Point pt = { x, y };
     SDL_Rect p = frame_stats_ui.plot;
+    SDL_Rect ov = frame_stats_ui.overview;
     int inPlot = p.w > 0 && SDL_PointInRect(&pt, &p);
-    frame_stats_ui.hover = inPlot;
+    int inOverview = ov.w > 0 && SDL_PointInRect(&pt, &ov);
+    frame_stats_ui.hover = inPlot && frame_stats_ui.drag != FRAME_STATS_UI_DRAG_PAN;
     frame_stats_ui.mouseX = p.w > 0 ? (x < p.x ? p.x : (x >= p.x + p.w ? p.x + p.w - 1 : x)) : x;
     frame_stats_ui.mouseY = y;
-    if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
-        for (int i = 0; i < FRAME_STATS_UI_SERIES; ++i) {
-            if (SDL_PointInRect(&pt, &frame_stats_ui.legend[i])) {
-                frame_stats_ui_series[i].visible = !frame_stats_ui_series[i].visible;
+    frame_stats_ui.hoverButton = -1;
+    for (int i = 0; i < FRAME_STATS_UI_BUTTONS; ++i) {
+        if (frame_stats_ui.button[i].w > 0 && SDL_PointInRect(&pt, &frame_stats_ui.button[i])) {
+            frame_stats_ui.hoverButton = i;
+        }
+    }
+
+    if (ev->type == SDL_MOUSEBUTTONDOWN) {
+        if (ev->button.button == SDL_BUTTON_LEFT) {
+            if (frame_stats_ui.hoverButton >= 0) {
+                frame_stats_ui_pressButton(frame_stats_ui.hoverButton);
                 return 1;
             }
+            for (int i = 0; i < FRAME_STATS_UI_SERIES; ++i) {
+                if (SDL_PointInRect(&pt, &frame_stats_ui.legend[i])) {
+                    frame_stats_ui_series[i].visible = !frame_stats_ui_series[i].visible;
+                    return 1;
+                }
+            }
+            if (inPlot) {
+                frame_stats_ui.drag = FRAME_STATS_UI_DRAG_SEEK;
+                frame_stats_ui_seekTo(x);
+                return 1;
+            }
+            if (inOverview && frame_stats_ui.haveData) {
+                /* grab the box where it was clicked, or centre it on the click */
+                double f = (double)frame_stats_ui.ovLo + (double)(x - ov.x) * (double)frame_stats_ui.ovSpan / (double)ov.w;
+                double boxLo = (double)frame_stats_ui.lo;
+                if (f >= boxLo && f <= boxLo + (double)frame_stats_ui.span) {
+                    frame_stats_ui.dragViewLo = f - boxLo;
+                } else {
+                    frame_stats_ui.dragViewLo = (double)frame_stats_ui.span / 2.0;
+                }
+                frame_stats_ui.drag = FRAME_STATS_UI_DRAG_OVERVIEW;
+                frame_stats_ui_overviewMove(x);
+                return 1;
+            }
+            return 0;
         }
-        if (inPlot) {
-            frame_stats_ui.dragging = 1;
-            frame_stats_ui_seekTo(x);
+        if (ev->button.button == SDL_BUTTON_RIGHT && inPlot && frame_stats_ui.haveData) {
+            frame_stats_ui.drag = FRAME_STATS_UI_DRAG_PAN;
+            frame_stats_ui.dragX = x;
+            frame_stats_ui.dragViewLo = (double)frame_stats_ui.lo;
+            frame_stats_ui.hover = 0;
             return 1;
         }
-        return 0;
+        return inPlot || inOverview;
     }
-    if (ev->type == SDL_MOUSEMOTION && frame_stats_ui.dragging) {
-        frame_stats_ui_seekTo(x);
+    if (ev->type == SDL_MOUSEMOTION) {
+        switch (frame_stats_ui.drag) {
+        case FRAME_STATS_UI_DRAG_SEEK:
+            frame_stats_ui_seekTo(x);
+            return 1;
+        case FRAME_STATS_UI_DRAG_OVERVIEW:
+            frame_stats_ui_overviewMove(x);
+            return 1;
+        case FRAME_STATS_UI_DRAG_PAN:
+            if (p.w > 0) {
+                double moved = (double)(frame_stats_ui.dragX - x) * (double)frame_stats_ui.span / (double)p.w;
+                frame_stats_ui_setViewLo(frame_stats_ui.dragViewLo + moved, frame_stats_ui.span);
+            }
+            return 1;
+        default:
+            break;
+        }
+    }
+    if (ev->type == SDL_MOUSEBUTTONUP && frame_stats_ui.drag != FRAME_STATS_UI_DRAG_NONE) {
+        frame_stats_ui.drag = FRAME_STATS_UI_DRAG_NONE;
+        frame_stats_ui.hover = inPlot;
         return 1;
     }
-    if (ev->type == SDL_MOUSEBUTTONUP && ev->button.button == SDL_BUTTON_LEFT && frame_stats_ui.dragging) {
-        frame_stats_ui.dragging = 0;
-        return 1;
-    }
-    return inPlot;
+    return inPlot || inOverview;
 }
 
 static void
@@ -514,7 +1192,7 @@ frame_stats_ui_open(void)
     int winW = e9ui->ctx.winW > 0 ? e9ui->ctx.winW : 1280;
     int winH = e9ui->ctx.winH > 0 ? e9ui->ctx.winH : 800;
     e9ui_rect_t rect = { winW / 6, winH / 5, winW * 2 / 3, winH / 2 };
-    e9ui_windowSetMinSize(frame_stats_ui.host, e9ui_scale_px(&e9ui->ctx, 360), e9ui_scale_px(&e9ui->ctx, 220));
+    e9ui_windowSetMinSize(frame_stats_ui.host, e9ui_scale_px(&e9ui->ctx, 420), e9ui_scale_px(&e9ui->ctx, 280));
     if (!e9ui_windowOpen(frame_stats_ui.host, "FRAME STATISTICS", rect, body, frame_stats_ui_closeRequested, NULL,
                          &e9ui->ctx)) {
         e9ui_windowDestroy(frame_stats_ui.host);
@@ -533,7 +1211,8 @@ frame_stats_ui_close(void)
     }
     frame_stats_ui.open = 0;
     frame_stats_ui.hover = 0;
-    frame_stats_ui.dragging = 0;
+    frame_stats_ui.drag = FRAME_STATS_UI_DRAG_NONE;
+    frame_stats_ui.hoverButton = -1;
     if (frame_stats_ui.host) {
         e9ui_windowDestroy(frame_stats_ui.host);
         frame_stats_ui.host = NULL;

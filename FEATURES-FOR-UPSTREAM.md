@@ -111,6 +111,12 @@ first). Files: `module.c/.h`, `console_cmd_module.c`.
 polled once per main-loop pass (`remote_poll()` in `runtime.c`), so the UI never blocks; the server runs only when
 the option is given. Full reference: `e9k-debugger/docs/remote-control.md`.
 
+It sits behind a compile guard: `make E9K_ENABLE_REMOTE=0` (like `E9K_ENABLE_AMIGA`) leaves `remote.c` out of the
+build. `remote.h` then turns the five hooks (`remote_init`, `remote_poll`, `remote_shutdown`,
+`remote_onDebugOutput`, `remote_onCustomLogFrame`) into empty inline functions, so the call sites in
+`debugger.c`, `runtime.c`, `debug.c` and `emu_ami.c` need no `#if`, and `--remote-port` reports that remote
+control is not in the build. The default is on.
+
 | Group | Commands |
 | --- | --- |
 | Run control | `pause`, `resume`, `frames N`, `wait`, `status` |
@@ -158,17 +164,23 @@ each frame's custom-register log), `Makefile` (sources, `-lws2_32` on Windows).
 - **Bus use by owner** (Amiga): DMA slots used by the CPU, copper, blitter, bitplanes, sprites, audio and disk,
   counted from the core's existing DMA recorder, which recording switches on (a third to a half
   slower: Alien Breed 3D AGA ran at 49 instead of 73 video frames a second, 18 with history on too).
-- **Game frames**: a game frame ends when what is displayed changes, measured as a hash of every copper write
-  in the frame plus the bitplane pointers and copper list the CPU set. That covers double-buffered games and
-  copper-chunky 3D engines alike, and says how many video frames each game frame took.
+- **Game frames**: a game frame ends when the displayed bitplane buffer changes (the address the display
+  fetches bitplane 1 from jumps by a buffer, from the DMA recorder), or, for games that never swap bitplanes
+  such as copper-chunky 3D engines, when a hash of the copper's writes and the CPU-set display pointers changes.
+  It says how many video frames each game frame took.
 
 **In the GUI**, `stats on` opens a floating, resizable FRAME STATISTICS window (an e9ui overlay window, like the
-memory tracker): one line per bus owner on a 0-100% axis and the game frame rate (half-second rolling average)
-on a second axis, over the rolling history's time scale. Legend entries show or hide their line; hovering
-shows a frame's numbers; clicking or dragging seeks there, so the custom-chip and DMA viewers show that moment.
-The window is all in `frame_stats_ui.c`.
+memory tracker): the bus owners as stacked bands adding up to the whole bus, with a "bus busy" line (or one
+line per owner), and the game frame rate on a second axis, on the same frame numbers as the rolling history.
+Game frames slower than usual are marked in red. Legend entries show or hide a series; hovering shows a frame's
+numbers; clicking or dragging seeks there, so the custom-chip and DMA viewers show that moment. The chart shows
+a fixed span that scrolls with the newest frame (10 s by default; `-`/`+`/`All`/`Live` buttons, `stats span`);
+the wheel zooms around the pointer and Shift+wheel pans; an overview strip below shows the whole recording with
+a draggable box for the part on the chart. `Pause`/`Record` (`stats pause|record`) stops recording or starts a
+fresh one (statistics and history cover only what follows). `stats keep <seconds>` sets how much is kept
+(112 bytes a frame; the default 11 minutes is 3.5 MB). The window is all in `frame_stats_ui.c`.
 
-**Remote**: `stats` (game frame rate, slow game frames), `stats frames <from> <to>` (raw records) and
+**Remote**: `stats` (game frame rate, slow game frames), `stats keep <frames>`, `stats frames <from> <to>` (raw records) and
 `stats slow [n]` (the longest game frames with their DMA mix).
 
 **Test disk**: `tools/make-amiga-test-adf.py` writes a bootable ADF whose boot block (assembled from

@@ -480,10 +480,43 @@ def test_amiga_stats(c, work, kickstarts, kickstart_file):
         }
         for name, ok in found.items():
             c.check("stats: phase " + name, ok, str(windows[:4]))
+        c.check("stats: records carry the displayed bitplane address", any("bpl1" in r for r in recs))
+        c.check("stats: each game frame says how it was found",
+                all(r.get("flip_by") in ("bitplanes", "copper") for r in recs if r["flip"]),
+                str([r for r in recs if r["flip"]][:2]))
         out = c.ok("console stats", "console stats").get("output", [])
         c.check("stats: console command reports game frames", any("game frames" in l for l in out), str(out))
         slow = c.ok("stats slow", "stats slow 3").get("slow", [])
         c.check("stats: slow lists long game frames", len(slow) == 3 and slow[0].get("video_frames", 0) >= 2, str(slow[:1]))
+        st = c.ok("stats keep", "stats keep 1000")
+        c.check("stats: keep sets the size and clears", st.get("keep_frames") == 1000 and st.get("frames") == 0, str(st))
+        c.ok("stats: overfill the ring", "frames 1500", timeout=300)
+        st = c.ok("stats after overfill", "stats")
+        c.check("stats: a full ring keeps the newest frames",
+                st.get("frames") == 1000 and st.get("newest", 0) - st.get("oldest", 0) == 999, str(st))
+        out = c.ok("console stats span", "console stats span 20").get("output", [])
+        c.check("stats: console span", any("20.0 s" in l for l in out), str(out))
+        out = c.ok("console stats span all", "console stats span all").get("output", [])
+        c.check("stats: console span all", any("everything" in l for l in out), str(out))
+        st = c.ok("stats pause", "stats pause")
+        c.check("stats: pause stops recording", st.get("recording") is False and st.get("enabled") is True, str(st))
+        before = st.get("frames")
+        c.ok("stats: run while paused", "frames 20")
+        c.check("stats: nothing recorded while paused", c.cmd("stats").get("frames") == before)
+        c.check("stats: pause gives the DMA recorder back", c.cmd("stats").get("custom_logger") is False)
+        c.ok("stats: some history before recording", "frames 30")
+        st = c.ok("stats record", "stats record")
+        c.check("stats: record starts afresh", st.get("recording") is True and st.get("frames") == 0, str(st))
+        c.ok("stats: record some", "frames 10")
+        st, h = c.cmd("stats"), c.cmd("history")
+        c.check("stats: recording covers only what follows", st.get("frames") == 10 and h.get("count", 0) <= 12,
+                str((st.get("frames"), h.get("count"))))
+        out = c.ok("console stats pause", "console stats pause").get("output", [])
+        c.check("stats: console pause", any("recording paused" in l for l in out), str(out))
+        out = c.ok("console stats record", "console stats record").get("output", [])
+        c.check("stats: console record", any("recording (statistics" in l for l in out), str(out))
+        out = c.ok("console stats keep", "console stats keep 60").get("output", [])
+        c.check("stats: console keep reports memory", any("keeping 3000 frames" in l and "MB" in l for l in out), str(out))
     finally:
         e9k_remote.stop(c.port)
 

@@ -12,6 +12,8 @@ See README.md, Building. On Windows the build runs in an MSYS2 MINGW64 shell; fr
 $env:MSYSTEM='MINGW64'; $env:CHERE_INVOKING='1'
 & C:\msys64\usr\bin\bash.exe -lc "make w64 -j`$(nproc)"                  # everything (first build is long: ami9000 LTO)
 & C:\msys64\usr\bin\bash.exe -lc "make -C e9k-debugger w64 -j`$(nproc)"  # debugger only
+# E9K_ENABLE_REMOTE=0 leaves the remote control out (remote.h stubs its hooks); use a separate
+# W64_BUILD_DIR for it, since a changed flag does not rebuild existing objects.
 ```
 
 Run long builds in the background. The exe is locked while the debugger runs, so quit it
@@ -64,9 +66,10 @@ before a crash. Every input reaching the core (window or remote) is journalled a
 after a seek, also after the UI's seek bar. The same commands are console commands in the UI (MCP
 `e9k_time_travel`; `make-md-test-rom.py --input` is an input-dependent test ROM).
 
-Frame statistics: `stats on` (per-frame Amiga DMA load by owner and game frame rate from display-buffer swaps;
+Frame statistics: `stats on` (per-frame Amiga DMA load by owner and game frame rate from displayed bitplane-buffer swaps, copper hash for games that never swap;
 a third to half slower; an unchanged picture is not a new game frame), `stats slow` lists the longest game frames (MCP `e9k_stats`). In the GUI, console
-`stats on` opens a floating chart window (a line per bus owner, game frame rate; legend toggles; click to seek). `tools/make-amiga-test-adf.py`
+`stats on` opens a floating chart window (bus owners stacked to the whole bus with a bus-busy line, or lines; game frame rate; slow game frames in red; legend toggles; click to seek; 10 s span that
+scrolls, `stats span`, Pause/Record button / `stats pause|record` (record clears stats and history), wheel zoom, Shift+wheel pan, overview strip; `stats keep` sets how much is kept). `tools/make-amiga-test-adf.py`
 writes a bootable stress-test disk with known phases (light, blitter, copper, CPU).
 
 Exact frames and restores on the Amiga need this branch's ami9000 (`make -C ami9000 platform=win
