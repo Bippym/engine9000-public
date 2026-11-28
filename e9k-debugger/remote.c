@@ -3325,6 +3325,24 @@ remote_poll(void)
     }
 }
 
+int
+remote_isActive(void)
+{
+    return remote.active ? 1 : 0;
+}
+
+int
+remote_getPort(void)
+{
+    return remote.active ? remote.port : 0;
+}
+
+int
+remote_hasClient(void)
+{
+    return (remote.active && remote.clientSock != REMOTE_INVALID_SOCKET) ? 1 : 0;
+}
+
 void
 remote_shutdown(void)
 {

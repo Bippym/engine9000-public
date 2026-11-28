@@ -111,7 +111,9 @@ first). Files: `module.c/.h`, `console_cmd_module.c`.
 
 `--remote-port PORT` opens a TCP server on 127.0.0.1 only. One line of text in, one line of JSON out. It is
 polled once per main-loop pass (`remote_poll()` in `runtime.c`), so the UI never blocks; the server runs only when
-the option is given. Full reference: `e9k-debugger/docs/remote-control.md`.
+the option is given or the user turns it on with the **Remote** toolbar button (`remote_ui.c`: asks for the port,
+remembers the choice, pops up a reminder at the next start while it is on). Full reference:
+`e9k-debugger/docs/remote-control.md`.
 
 It sits behind a compile guard: `make E9K_ENABLE_REMOTE=1` builds `remote.c`; without it (like `E9K_ENABLE_AMIGA=0`) it is left out of the
 build. `remote.h` then turns the five hooks (`remote_init`, `remote_poll`, `remote_shutdown`,
@@ -216,7 +218,9 @@ as 0 fps, because an unchanged picture is not counted as a new frame.
 - Only Windows (MSYS2) and Linux (CI) have been built; macOS has not.
 - Frame statistics: bus figures are Amiga-only; CPU work from fast RAM does not show in them; an unchanged
   picture, or drawing straight into the visible screen, gives no new frames; copper colour cycling reads as
-  full rate. The chart window does not remember its size and position yet.
+  full rate. The chart window does not remember its size and position yet. The **Stats** button beside the
+  Amiga picture shows or hides the chart; recording starts with the chart's Record button and carries on with
+  the chart closed, while the button pulses red.
 - A state saved part-way through an Amiga frame can run on one frame out after loading.
 - Neo Geo is untested, and so are the Amiga core fixes on Linux and macOS.
 - The GUI seek bar and frame step back have not been retried by hand since the replay fixes.

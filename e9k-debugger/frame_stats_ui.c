@@ -343,7 +343,7 @@ frame_stats_ui_setPaused(int paused)
 int
 frame_stats_ui_isPaused(void)
 {
-    return frame_stats_isEnabled() && !frame_stats_isRecording();
+    return !frame_stats_isRecording();   /* also before the first recording: the button says Record */
 }
 
 /* ------------------------------------------------------------------------ */
@@ -751,7 +751,7 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
     if (!frame_stats_ui.haveData) {
         frame_stats_ui_text(ctx,
                             frame_stats_isEnabled() ? "recording: run some frames"
-                                                    : "statistics are off: type \"stats on\" in the console, then run",
+                                                    : "not recording: press Record (or type \"stats on\" in the console), then run",
                             plot.x, plot.y, dim, 0);
         SDL_SetRenderDrawBlendMode(r, prevBlend);
         return;
@@ -1223,4 +1223,62 @@ int
 frame_stats_ui_isOpen(void)
 {
     return frame_stats_ui.open;
+}
+
+/* ------------------------------------------------------------------------ */
+/* The "Stats" button beside the Amiga picture                              */
+/* ------------------------------------------------------------------------ */
+
+static e9ui_component_t *frame_stats_ui_button;
+static int frame_stats_ui_buttonState = -1;   /* what the button shows: 1 recording, 0 not */
+
+static void
+frame_stats_ui_buttonClicked(e9ui_context_t *ctx, void *user)
+{
+    (void)ctx;
+    (void)user;
+    if (frame_stats_ui_isOpen()) {
+        frame_stats_ui_close();   /* a recording carries on in the background */
+    } else {
+        (void)frame_stats_ui_open();   /* recording starts with the window's Record button */
+    }
+}
+
+e9ui_component_t *
+frame_stats_ui_makeButton(e9ui_component_t *focusTarget)
+{
+    frame_stats_ui_button = e9ui_button_make("Stats", frame_stats_ui_buttonClicked, NULL);
+    frame_stats_ui_buttonState = -1;
+    if (frame_stats_ui_button) {
+        e9ui_button_setMini(frame_stats_ui_button, 1);
+        e9ui_setFocusTarget(frame_stats_ui_button, focusTarget);
+        frame_stats_ui_refreshButton();
+    }
+    return frame_stats_ui_button;
+}
+
+void
+frame_stats_ui_refreshButton(void)
+{
+    if (!frame_stats_ui_button) {
+        return;
+    }
+    int recording = frame_stats_isRecording() ? 1 : 0;
+    if (recording == frame_stats_ui_buttonState) {
+        return;
+    }
+    frame_stats_ui_buttonState = recording;
+    if (recording) {
+        /* blinks while recording, also with the window closed: recording slows emulation */
+        e9ui_button_setLabel(frame_stats_ui_button, "Stats REC");
+        e9ui_button_setTheme(frame_stats_ui_button, e9ui_theme_button_preset_red());
+        e9ui_button_setGlowPulse(frame_stats_ui_button, 1);
+        e9ui_setTooltip(frame_stats_ui_button, "Frame statistics are recording (emulation runs slower). "
+                                               "Click to show or hide the chart; Pause in the chart stops recording.");
+    } else {
+        e9ui_button_setLabel(frame_stats_ui_button, "Stats");
+        e9ui_button_clearTheme(frame_stats_ui_button);
+        e9ui_button_setGlowPulse(frame_stats_ui_button, 0);
+        e9ui_setTooltip(frame_stats_ui_button, "Show or hide the frame statistics chart (Record in the chart starts recording).");
+    }
 }

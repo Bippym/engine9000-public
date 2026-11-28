@@ -4,7 +4,7 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   custom-register write log passed to remote control and frame statistics.
+ *   custom-register write log passed to remote control and frame statistics; Stats button.
  *
  * See COPYING for license details
  */
@@ -20,6 +20,7 @@
 #include "debugger_input_bindings.h"
 #include "remote.h"
 #include "frame_stats.h"
+#include "frame_stats_ui.h"
 #include "e9ui.h"
 #include "e9ui_range_bar.h"
 #include "amiga_blittervis.h"
@@ -2621,6 +2622,11 @@ emu_ami_createOverlays(e9ui_component_t* comp, e9ui_component_t* button_stack)
         void *customLogBtnMeta = alloc_strdup("custom_log");
         e9ui_child_add(button_stack, btnCustomLog, customLogBtnMeta);
     }
+
+    e9ui_component_t *btnStats = frame_stats_ui_makeButton(comp);
+    if (btnStats) {
+        e9ui_child_add(button_stack, btnStats, alloc_strdup("frame_stats"));
+    }
 }
 
 static void
@@ -2628,6 +2634,7 @@ emu_ami_render(e9ui_context_t *ctx, SDL_Rect* dst, const SDL_Rect *clipRect)
 {
     int rasterLineCount = 0;
     emu_ami_tryBindCustomLogFrameCallback();
+    frame_stats_ui_refreshButton();
     if (libretro_host_amiga_getRasterLineCount(&rasterLineCount)) {
         profile_checkpoints_renderScanlineOverlay(ctx,
                                                   dst,

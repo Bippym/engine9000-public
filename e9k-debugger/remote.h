@@ -32,6 +32,16 @@ remote_poll(void);
 void
 remote_shutdown(void);
 
+/* Whether the server is listening, on which port (0 when not), and whether a client is connected. */
+int
+remote_isActive(void);
+
+int
+remote_getPort(void);
+
+int
+remote_hasClient(void);
+
 /* Called by debug_printf/debug_error for every console output line. */
 void
 remote_onDebugOutput(int isError, const char *text);

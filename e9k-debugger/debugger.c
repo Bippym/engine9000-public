@@ -4,7 +4,7 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   remote-control server started and stopped.
+ *   remote-control server started and stopped (also from the saved Remote setting); replay setting.
  *
  * See COPYING for license details
  */
@@ -18,6 +18,7 @@
 #include "libretro_host.h"
 #include "debugger.h"
 #include "remote.h"
+#include "remote_ui.h"
 #include "profile.h"
 #include "analyse.h"
 #include "linebuf.h"
@@ -992,6 +993,9 @@ debugger_main(int argc, char **argv)
   }
   if (debugger.cliRemotePort > 0) {
     remote_init(debugger.cliRemotePort);
+    remote_ui_refresh();
+  } else {
+    remote_ui_startup();   /* on again if the user left it on (Remote button) */
   }
   transition_runIntro();
   runtime_runLoop();

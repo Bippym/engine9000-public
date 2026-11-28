@@ -3,6 +3,9 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   Replay and Remote toolbar buttons.
+ *
  * See COPYING for license details
  */
 
@@ -46,6 +49,7 @@
 #include "system_badge.h"
 #include "state_buffer.h"
 #include "input_journal.h"
+#include "remote_ui.h"
 #include "trainer.h"
 #include "console.h"
 #include "smoke_test.h"
@@ -1575,6 +1579,11 @@ ui_build(void)
     ui_btnReplay = btn_replay;
     e9ui_header_flow_add(toolbar, btn_replay);
     ui_replayRefreshButton();
+
+    e9ui_component_t *btn_remote = remote_ui_makeButton();   /* NULL when built without remote control */
+    if (btn_remote) {
+        e9ui_header_flow_add(toolbar, btn_remote);
+    }
 
     e9ui_component_t *btn_reset = e9ui_button_make("", ui_reset, NULL);
     hotkeys_registerButtonActionHotkey(btn_reset, &e9ui->ctx, "reset_core");

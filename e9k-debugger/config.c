@@ -3,10 +3,14 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   replay_enabled and remote control settings saved.
+ *
  * See COPYING for license details
  */
 
 #include "config.h"
+#include "remote_ui.h"
 #include "amiga_blit_info.h"
 #include "amiga_memview.h"
 #include "crt.h"
@@ -205,6 +209,7 @@ config_persistConfig(FILE *f)
     shader_ui_persistConfig(f);
     hex_convert_persistConfig(f);
     settings_persistConfig(f);
+    remote_ui_persistConfig(f);
 }
 
 void
@@ -463,6 +468,10 @@ config_loadConfigFile(const char *path)
         if (strncmp(key, "comp.settings.", 14) == 0) {
             const char *prop = key + 14;
             settings_loadConfigProperty(prop, value);
+            continue;
+        }
+        if (strncmp(key, "comp.remote.", 12) == 0) {
+            remote_ui_loadConfigProperty(key + 12, value);
             continue;
         }
     }

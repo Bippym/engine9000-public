@@ -10,6 +10,12 @@ e9k-debugger --megadrive --rom game.bin --remote-port 9000
 python tools/e9k-ctl.py status
 ```
 
+In the GUI the **Remote** toolbar button does the same without the option: it asks for the port
+(9000 unless changed) and starts the server; clicking it again stops it. The choice and the port
+are saved (`comp.remote.enabled`, `comp.remote.port`), so the next start turns it on again and
+shows a reminder; the button glows red while it is on. `--remote-port` takes precedence and does
+not change the saved choice. The button is there only in builds with `E9K_ENABLE_REMOTE=1`.
+
 ## Protocol
 
 - A request is one line of text: `command arg arg...`. Arguments containing

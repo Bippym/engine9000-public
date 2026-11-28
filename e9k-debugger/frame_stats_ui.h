@@ -44,3 +44,13 @@ frame_stats_ui_setPaused(int paused);
 
 int
 frame_stats_ui_isPaused(void);
+
+/* The "Stats" button for the Amiga's buttons beside the picture: shows or hides the chart (it does
+ * not start recording). While statistics are recording it turns red and pulses, also with the chart
+ * closed. Call frame_stats_ui_refreshButton() once a frame to keep it up to date. */
+struct e9ui_component;
+struct e9ui_component *
+frame_stats_ui_makeButton(struct e9ui_component *focusTarget);
+
+void
+frame_stats_ui_refreshButton(void);

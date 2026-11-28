@@ -34,7 +34,8 @@ before relinking. Outputs: `e9k-debugger/e9k-debugger(.exe)` and `e9k-debugger/s
 
 ## Driving it (remote control)
 
-`e9k-debugger/remote.c` is a localhost TCP server enabled by `--remote-port`. The `e9k` MCP
+`e9k-debugger/remote.c` is a localhost TCP server enabled by `--remote-port` or the GUI's Remote toolbar button
+(`remote_ui.c`; remembered in the user's settings, so with it left on, port 9000 is taken and `e9k_launch` needs another `port`). The `e9k` MCP
 server (`tools/e9k_mcp.py`) wraps it as `e9k_*` tools: prefer those when registered. From a shell:
 
 ```bash
@@ -68,7 +69,8 @@ after a seek, also after the UI's seek bar. The same commands are console comman
 `e9k_time_travel`; `make-md-test-rom.py --input` is an input-dependent test ROM).
 
 Frame statistics: `stats on` (per-frame Amiga DMA load by owner and game frame rate from displayed bitplane-buffer swaps, copper hash for games that never swap;
-a third to half slower; an unchanged picture is not a new game frame), `stats slow` lists the longest game frames (MCP `e9k_stats`). In the GUI, console
+a third to half slower; an unchanged picture is not a new game frame), `stats slow` lists the longest game frames (MCP `e9k_stats`). In the GUI, the Amiga's
+**Stats** button (beside Chipset Log; pulses red while recording, also with the chart closed) or console
 `stats on` opens a floating chart window (bus owners stacked to the whole bus with a bus-busy line, or lines; game frame rate; slow game frames in red; legend toggles; click to seek; 10 s span that
 scrolls, `stats span`, Pause/Record button / `stats pause|record` (record clears stats and history), wheel zoom, Shift+wheel pan, overview strip; `stats keep` sets how much is kept). `tools/make-amiga-test-adf.py`
 writes a bootable stress-test disk with known phases (light, blitter, copper, CPU).
