@@ -46,6 +46,11 @@ remote_hasClient(void);
 void
 remote_onDebugOutput(int isError, const char *text);
 
+/* Whether a running command's frame count ("frames", "run frames=") is reached. The main loop
+ * checks it between catch-up frames so it does not run past. */
+int
+remote_wantsFrameStop(void);
+
 /* Called with each frame's Amiga custom register write log (entries are
  * e9k_debug_ami_custom_log_entry_t). Keeps a copy of the latest frame. */
 void
@@ -75,6 +80,12 @@ remote_onDebugOutput(int isError, const char *text)
 {
     (void)isError;
     (void)text;
+}
+
+static inline int
+remote_wantsFrameStop(void)
+{
+    return 0;
 }
 
 static inline void

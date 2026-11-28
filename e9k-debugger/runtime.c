@@ -4,7 +4,8 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   remote_poll(), debug-console text to the remote log, time-travel hooks.
+ *   remote_poll(), debug-console text to the remote log, time-travel hooks,
+ *   main loop timing, catch-up frames and audio-queue pacing (runtime_runRealTimeFrames).
  *
  * See COPYING for license details
  */
@@ -33,6 +34,7 @@
 #include "debugger.h"
 #include "remote.h"
 #include "time_travel.h"
+#include "loop_timing.h"
 
 static void
 runtime_executeNextFrame(void);
@@ -272,12 +274,82 @@ runtime_executeNextFrame(void)
     }
 }
 
+enum {
+    RUNTIME_MAX_FRAMES_PER_PASS = 4,  /* catch-up limit for one pass of the main loop */
+};
+#define RUNTIME_AUDIO_TARGET_MS 60.0  /* sound kept queued, to ride over slow passes */
+#define RUNTIME_AUDIO_HIGH_MS   100.0 /* above this, wait for the sound to play */
+
+static int
+runtime_shouldStopCatchUp(void)
+{
+    int paused = 0;
+    if (libretro_host_debugIsPaused(&paused) && paused) {
+        return 1;
+    }
+    if (debugger.frameStepMode || debugger_isSeeking() || remote_wantsFrameStop()) {
+        return 1;
+    }
+    return 0;
+}
+
+/* Run the emulated frames real time asks for since the last pass. A pass can take longer
+ * than a frame (UI drawing, a vsync wait, history), so this runs several frames to catch up
+ * instead of letting the emulation fall behind. While sound is playing, the sound queue
+ * steers it: a little ahead when the queue runs low, waiting when it is well ahead (the
+ * sound card's clock and the system clock drift apart). */
+static void
+runtime_runRealTimeFrames(double dt)
+{
+    double fps = libretro_host_getTimingFps();
+    double frameTime = (fps > 1e-3) ? (1.0 / fps) : (1.0 / 60.0);
+    double aheadLimit = frameTime * 3.0;
+    loop_timing_setFrameTime(frameTime);
+    if (dt > frameTime * 8.0) {
+        /* A long stall (loading, a modal dialog, the window being dragged): do not race to catch up. */
+        loop_timing_addDropped(dt);
+        dt = 0.0;
+    }
+    debugger.frameTimeAccum += dt;
+    int ran = 0;
+    while (ran < RUNTIME_MAX_FRAMES_PER_PASS) {
+        int run = debugger.frameTimeAccum >= frameTime;
+        double queuedMs = 0.0;
+        if (libretro_host_getAudioQueuedMs(&queuedMs)) {
+            if (queuedMs > RUNTIME_AUDIO_HIGH_MS) {
+                run = 0;
+            } else if (queuedMs < RUNTIME_AUDIO_TARGET_MS && debugger.frameTimeAccum > -aheadLimit) {
+                run = 1;
+            }
+        }
+        if (!run) {
+            break;
+        }
+        runtime_executeNextFrame();
+        debugger.frameTimeAccum -= frameTime;
+        ++ran;
+        if (runtime_shouldStopCatchUp()) {
+            break;
+        }
+    }
+    if (debugger.frameTimeAccum < -aheadLimit) {
+        debugger.frameTimeAccum = -aheadLimit;
+    }
+    double behindLimit = frameTime * RUNTIME_MAX_FRAMES_PER_PASS;
+    if (debugger.frameTimeAccum > behindLimit) {
+        /* Further behind than catching up can recover: give the time up. */
+        loop_timing_addDropped(debugger.frameTimeAccum - behindLimit);
+        debugger.frameTimeAccum = behindLimit;
+    }
+}
+
 void
 runtime_runLoop(void)
 {
     SDL_StartTextInput();
     time_travel_reset();
     while (1) {
+        loop_timing_passBegin();
         if (e9ui->transition.inTransition < 0) {
             e9ui->transition.inTransition += 5;
             if (e9ui->transition.inTransition > 0) {
@@ -374,6 +446,8 @@ runtime_runLoop(void)
                 debugger.frameTimeAccum = 0.0;
             }
 
+            loop_timing_phaseEnd(LOOP_TIMING_EVENTS);
+            uint64_t framesBefore = debugger.frameCounter;
             if (!debugger_isSeeking() && !modalOpen) {
                 if (debugger.frameStepMode) {
                     if (debugger.frameStepPending) {
@@ -402,31 +476,36 @@ runtime_runLoop(void)
                                 runtime_executeFrame(DEBUGGER_RUNMODE_CAPTURE, 0);
                             }
                         } else {
-                            double fps = libretro_host_getTimingFps();
-                            double frameTime = (fps > 1e-3) ? (1.0 / fps) : (1.0 / 60.0);
-                            if (dt > frameTime * 4.0) {
-                                debugger.frameTimeAccum = 0.0;
-                                dt = 0.0;
-                            }
-                            debugger.frameTimeAccum += dt;
-                            if (debugger.frameTimeAccum >= frameTime) {
-                                runtime_executeNextFrame();
-                                debugger.frameTimeAccum -= frameTime;
-                            }
+                            runtime_runRealTimeFrames(dt);
                         }
                     }
                 }
             }
+            if (debugger.frameCounter > framesBefore) {
+                loop_timing_addFrames((uint32_t)(debugger.frameCounter - framesBefore));
+            }
             runtime_drainDebugText();
+            loop_timing_phaseEnd(LOOP_TIMING_EMU);
         }
         profile_drainStream();
         remote_poll();
+        loop_timing_phaseEnd(LOOP_TIMING_REMOTE);
         if (!(debugger.cliPerf && debugger.cliHeadless) && !(debugger.cliHeadless && debugger.smokeTestNoInput &&
               debugger.smokeTestMode == SMOKE_TEST_MODE_COMPARE)) {
             ui_updateSourceTitle();
             ui_updateWindowTitle();
+            uint64_t renderStart = SDL_GetPerformanceCounter();
             e9ui_renderFrame();
+            uint64_t renderTicks = SDL_GetPerformanceCounter() - renderStart;
+            uint64_t presentTicks = e9ui_getLastPresentTicks();
+            if (presentTicks > renderTicks) {
+                presentTicks = renderTicks;
+            }
+            loop_timing_mark();
+            loop_timing_addTicks(LOOP_TIMING_DRAW, renderTicks - presentTicks);
+            loop_timing_addTicks(LOOP_TIMING_PRESENT, presentTicks);
             aux_window_render();
+            loop_timing_phaseEnd(LOOP_TIMING_AUX);
         }
         if (debugger.smokeTestCompleted) {
             break;

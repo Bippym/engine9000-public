@@ -3151,6 +3151,18 @@ remote_handleLine(char *line)
     }
 }
 
+int
+remote_wantsFrameStop(void)
+{
+    if (remote.pending == REMOTE_PENDING_FRAMES) {
+        return debugger.frameCounter >= remote.pendingTargetFrame;
+    }
+    if (remote.pending == REMOTE_PENDING_RUN) {
+        return remote_run.frameLimit && debugger.frameCounter - remote_run.startFrame >= remote_run.frameLimit;
+    }
+    return 0;
+}
+
 static void
 remote_servicePending(void)
 {

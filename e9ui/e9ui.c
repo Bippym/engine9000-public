@@ -3,6 +3,9 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   e9ui_getLastPresentTicks() for main loop timing.
+ *
  * See COPYING for license details
  */
 
@@ -2464,6 +2467,9 @@ e9ui_isFullscreenComponent(const e9ui_component_t *comp)
     return comp && e9ui->fullscreen == comp;
 }
 
+/* Time the last e9ui_renderFrame() spent in SDL_RenderPresent (vsync wait), for main loop timing. */
+static uint64_t e9ui_lastPresentTicks;
+
 void
 e9ui_renderFrame(void)
 {
@@ -2502,10 +2508,19 @@ e9ui_renderFrame(void)
 
   uint64_t uiFrameId = e9ui_getNextUiFrameId(&e9ui->ctx);
   (void)e9ui_captureUiFrame(&e9ui->ctx, uiFrameId, e9ui->ctx.renderer);
+  e9ui_lastPresentTicks = 0;
   if (e9ui_shouldPresentFrame(&e9ui->ctx)) {
+    uint64_t presentStart = SDL_GetPerformanceCounter();
     SDL_RenderPresent(e9ui->ctx.renderer);
+    e9ui_lastPresentTicks = SDL_GetPerformanceCounter() - presentStart;
   }
   e9ui_commitUiFrameId(&e9ui->ctx, uiFrameId);
+}
+
+uint64_t
+e9ui_getLastPresentTicks(void)
+{
+  return e9ui_lastPresentTicks;
 }
 
 void

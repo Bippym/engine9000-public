@@ -70,6 +70,11 @@ libretro_host_getDisplayAspect(void);
 double
 libretro_host_getTimingFps(void);
 
+/* Milliseconds of sound queued for the audio device. Returns 0 when sound is not playing
+ * (no device, muted, or the core has not sent any lately), so it cannot be used for pacing. */
+int
+libretro_host_getAudioQueuedMs(double *outMs);
+
 void
 libretro_host_setJoypadState(unsigned port, unsigned id, int pressed);
 

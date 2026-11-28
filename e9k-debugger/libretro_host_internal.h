@@ -183,6 +183,7 @@ typedef struct {
     SDL_AudioDeviceID audioDev;
     int audioSampleRate;
     size_t audioMaxQueue;
+    uint32_t audioLastQueueTicks; /* SDL_GetTicks() when sound was last queued (0: never) */
     int audioEnabled;
     int audioVolumePercent;
     uint8_t *frameData;

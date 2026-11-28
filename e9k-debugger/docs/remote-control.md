@@ -161,6 +161,15 @@ default is 512 MB). It is off while recording or replaying a smoke baseline.
 - `run rewind=N ...` rewinds N frames and then runs to the stop condition: after a crash, rewind past the
   cause, set a breakpoint or watchpoint (`console watch ...`), and `run` again to see what led to it.
 
+## Main loop timing
+
+`console looptime` prints, for the last second of running: emulated frames per real second, main loop passes,
+the most frames run in one pass, slow passes (longer than a frame), real time given up, time per phase (avg/max
+ms: `events`, `emu`, `remote`, `draw`, `present` (the vsync wait), `aux` (extra windows)), and sound underruns,
+overflows and the queue level. Read it from the reply's `output` (or `log`). The loop runs up to 4 catch-up frames
+per pass and keeps about 60 ms of sound queued, so a slow UI lowers the picture rate, not the emulation speed; a
+`frames`/`run frames=` count still stops on its exact frame.
+
 ## Frame statistics
 
 `stats on` records a small summary of every frame (`frame_stats.c`), for finding slowdown:

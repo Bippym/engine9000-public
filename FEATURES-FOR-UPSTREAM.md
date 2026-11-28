@@ -8,7 +8,8 @@ Most of it is new files: about 10,000 lines. Changes to existing debugger files 
 removed lines in 19 files; the Amiga core gets about 45 lines in 6 files.
 
 **What changes without opting in:** inputs are always logged in memory, and the core fixes change how pauses,
-breakpoint stops and state loads count frames. Replay (seek bar keeps and replays the recorded frames), remote
+breakpoint stops and state loads count frames. Part 6 (real-time pacing) is a fix and is always on: the
+emulation keeps real time when the UI is slow, and the sound no longer drops out. Replay (seek bar keeps and replays the recorded frames), remote
 control and frame statistics do nothing until switched on.
 
 | Part | What it gives | Depends on | Touches upstream files |
@@ -19,6 +20,7 @@ control and frame statistics do nothing until switched on.
 | 3. Remote control | Localhost TCP control of the debugger, a CLI client and an MCP server | parts 1, 2 and 5 | `cli.c`, `debugger.c`, `runtime.c`, `debug.c`, `profile.c`, `emu_ami.c`, `Makefile` |
 | 4. Tests and CI | Automated test of the remote interface, Ubuntu workflow | part 3 | none |
 | 5. Frame statistics | Per-frame bus use by owner and the rate the picture changes, in a chart window | part 1 | `emu_ami.c`, `amiga_custom_log.c`, console table |
+| 6. Real-time pacing | No slowdown or audio dropouts while the UI is busy; `looptime` console command | nothing (`remote.h` hook when part 3 is present) | `runtime.c`, `libretro_host.c`, `e9ui.c/.h`, console table |
 
 Parts 1, 2, and 1 with 5 were each built on a clean upstream `77a20a1` (build only; they are tested together).
 
@@ -212,6 +214,33 @@ video frames (median 4, about 12 fps). The profiler's hottest addresses were mos
 loops, with about 11% of sampled cycles in one poll of INTREQ, so it is mostly CPU work. Standing still reads
 as 0 fps, because an unchanged picture is not counted as a new frame.
 
+## 6. Real-time pacing (no slowdown while the UI is busy)
+
+**The problem:** the main loop ran at most one emulated frame per pass, and each pass draws the UI and waits for
+vsync. When emulation plus drawing took longer than a screen refresh (16.7 ms at 60 Hz), with the disassembly
+or stats views open or with stats recording, the game ran slower than real time, typically 30-40 fps instead of
+50. The sound queue held only about one frame (10-20 ms), so any slow pass made the sound drop out (9-18 times a
+second in Ruff 'n' Tumble with stats recording).
+
+**The fix** (`runtime_runRealTimeFrames()` in `runtime.c`):
+
+- A pass runs up to 4 emulated frames to catch up, and the picture shows the newest. A slow UI lowers the
+  picture rate, not the emulation speed. It stops early at a breakpoint, frame step, seek, or when a remote
+  `frames`/`run frames=` count is reached (`remote_wantsFrameStop()`).
+- While sound is playing, the sound queue steers it: about 60 ms is kept queued (up to 3 frames ahead of the
+  clock), and above 100 ms it waits. This also absorbs drift between the sound card's clock and the system clock.
+  Muted or silent, it paces on the clock alone.
+- A full sound queue (fast-forward) now drops new sound instead of clearing everything queued (`libretro_host.c`).
+
+**Measured** (Ruff 'n' Tumble, GUI, history on): sound underruns went from 9-18 a second to 0. With an
+artificial 12 ms of extra drawing per pass, the emulation still ran at 50 fps (the old loop would have run at
+the pass rate, 35-40).
+
+**`looptime`** (console; `console looptime` remotely; `loop_timing.c`) reports the last second: emulated frames
+per real second, passes, the most frames in one pass, time per phase (events, emulation, remote, UI drawing,
+present/vsync wait, extra windows), and sound underruns, overflows and queue level. `e9ui_getLastPresentTicks()`
+is a small e9ui addition that gives the vsync wait.
+
 ## Small fixes found along the way
 
 - `Makefile`: `mkdir -p` before copying the exe; `make w64` failed on a fresh checkout without it.
@@ -233,6 +262,9 @@ as 0 fps, because an unchanged picture is not counted as a new frame.
 - A state saved part-way through an Amiga frame can run on one frame out after loading.
 - Neo Geo is untested, and so are the Amiga core fixes on Linux and macOS.
 - The GUI seek bar and frame step back have not been retried by hand since the replay fixes.
+- Real-time pacing: after fast-forward the full sound queue can hold the emulation for up to about 0.15 s while
+  it plays out (untested). With stats recording, single frames still take up to about 25 ms (history and
+  statistics work on the main thread); catching up hides it.
 
 ## Also in the branch
 

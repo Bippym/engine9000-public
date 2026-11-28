@@ -3,6 +3,9 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   e9ui_getLastPresentTicks() for main loop timing.
+ *
  * See COPYING for license details
  */
 
@@ -202,6 +205,10 @@ e9ui_debugDrawBounds(e9ui_component_t *c, e9ui_context_t *ctx, int depth);
 
 void
 e9ui_renderFrame(void);
+
+/* Performance-counter ticks the last e9ui_renderFrame() spent presenting (0 when it did not present). */
+uint64_t
+e9ui_getLastPresentTicks(void);
 
 void
 e9ui_renderFrameNoLayout(void);

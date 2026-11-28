@@ -86,6 +86,11 @@ Symbols for relocated code (Amiga programs load anywhere): `console module load 
 finds the program in RAM by its bytes; then names work in `break`, `read`, `disasm`, and replies
 carry `pc_sym`. `module.c` / `console_cmd_module.c`; MCP `e9k_module`.
 
+Main loop speed: console `looptime` reports the last second (emulated fps against real time, passes, ms per phase:
+events, emu, remote, draw, present/vsync, extra windows; audio underruns/overflows). `runtime_runRealTimeFrames()`
+runs up to 4 catch-up frames per pass and steers by the audio queue (~60 ms kept queued), so slow UI drawing lowers the
+picture rate, not the emulation speed (`loop_timing.c`).
+
 Insight beyond the CPU: `profile` (sampling profiler, report grouped by module symbols; MCP
 `e9k_profile action=run`), `checkpoints`, and for the Amiga `custom` (register values and who wrote
 them), `copper list|frame`, `customlog` (MCP `e9k_chipset`).

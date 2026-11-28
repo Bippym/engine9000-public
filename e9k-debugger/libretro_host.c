@@ -4,7 +4,8 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   inputs logged for time travel (input_journal).
+ *   inputs logged for time travel (input_journal); audio queue level for pacing and loop timing,
+ *   a full audio queue drops new sound instead of clearing what is queued.
  *
  * See COPYING for license details
  */
@@ -33,6 +34,7 @@
 #include "runtime.h"
 #include "state_wrap.h"
 #include "libretro_host_internal.h"
+#include "loop_timing.h"
 
 
 #define LIBRETRO_HOST_SAVE_STATE_MAX_BYTES (512u * 1024u * 1024u)
@@ -1352,10 +1354,10 @@ libretro_host_audioSample(int16_t left, int16_t right)
         sample[0] = libretro_host_clampToInt16(leftScaled);
         sample[1] = libretro_host_clampToInt16(rightScaled);
     }
+    libretro_host.audioLastQueueTicks = SDL_GetTicks();
     if (libretro_host.audioMaxQueue > 0) {
         size_t queued = SDL_GetQueuedAudioSize(libretro_host.audioDev);
         if (queued >= libretro_host.audioMaxQueue) {
-            SDL_ClearQueuedAudio(libretro_host.audioDev);
             return;
         }
     }
@@ -1377,10 +1379,22 @@ libretro_host_audioSampleBatch(const int16_t *data, size_t frames)
         return frames;
     }
     size_t bytes = frames * 2 * sizeof(int16_t);
-    if (libretro_host.audioMaxQueue > 0) {
+    {
+        static size_t lastQueued;
         size_t queued = SDL_GetQueuedAudioSize(libretro_host.audioDev);
-        if (queued >= libretro_host.audioMaxQueue) {
-            SDL_ClearQueuedAudio(libretro_host.audioDev);
+        if (libretro_host.audioSampleRate > 0) {
+            loop_timing_setAudioQueuedMs((double)queued * 1000.0 /
+                                         ((double)libretro_host.audioSampleRate * 2.0 * sizeof(int16_t)));
+        }
+        if (queued == 0 && lastQueued > 0) {
+            loop_timing_addAudioUnderrun();
+        }
+        lastQueued = queued;
+        libretro_host.audioLastQueueTicks = SDL_GetTicks();
+        if (libretro_host.audioMaxQueue > 0 && queued >= libretro_host.audioMaxQueue) {
+            /* Too far ahead (fast-forward): leave this batch out rather than clearing what is
+             * already queued, which would leave an audible gap. */
+            loop_timing_addAudioOverflow();
             return frames;
         }
     }
@@ -3036,6 +3050,23 @@ libretro_host_setAudioEnabled(int enabled)
         }
     }
     return true;
+}
+
+int
+libretro_host_getAudioQueuedMs(double *outMs)
+{
+    if (!libretro_host.audioDev || libretro_host.audioVolumePercent <= 0 ||
+        libretro_host.audioSampleRate <= 0 || !libretro_host.audioLastQueueTicks) {
+        return 0;
+    }
+    if (SDL_GetTicks() - libretro_host.audioLastQueueTicks > 250u) {
+        return 0;
+    }
+    size_t queued = SDL_GetQueuedAudioSize(libretro_host.audioDev);
+    if (outMs) {
+        *outMs = (double)queued * 1000.0 / ((double)libretro_host.audioSampleRate * 2.0 * sizeof(int16_t));
+    }
+    return 1;
 }
 
 void

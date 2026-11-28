@@ -4,7 +4,7 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   module, history, seek, rewind and stats commands registered.
+ *   module, history, seek, rewind, stats and looptime commands registered.
  *
  * See COPYING for license details
  */
@@ -47,6 +47,7 @@ static const console_cmd_entry_t console_cmd_entries[] = {
     { "seek", NULL, "seek <frame>", "Pause and restore a recorded frame; running on replays the inputs that followed it.", console_cmd_history_seekCommand, NULL },
     { "rewind", NULL, "rewind <frames>", "Go back that many frames (see seek).", console_cmd_history_seekCommand, NULL },
     { "stats", NULL, "stats\nstats on|off|clear|window|pause|record\nstats span <seconds|all>\nstats keep <seconds>", "Per-frame statistics (bus use by owner, game frame rate) in a chart window. span sets the chart's time span (default 10 s; the wheel zooms, Shift+wheel pans); keep sets how much is kept (clears it; reports the memory used); pause stops recording; record starts a fresh recording (clears the statistics and the history). Click a legend entry to show or hide it, click the chart to seek.", console_cmd_stats_command, NULL },
+    { "looptime", NULL, "looptime", "Main loop timing over the last second: emulated frames per real second, passes, time per phase (events, emulation, remote, UI drawing, present/vsync, extra windows), audio queue underruns and overflows.", console_cmd_looptime_command, NULL },
     { "module", NULL, "module list\nmodule load <name> <hunk-or-binary> [mapfile]\nmodule map <name> <mapfile>\nmodule locate <name> [start end]\nmodule base <name> <addr> [hunk]\nmodule sym [filter]\nmodule where <addr>\nmodule addr <symbol>\nmodule unload <name|all>", "Load a program file and its symbols, find it in memory, and use its symbol names wherever it was loaded.", console_cmd_module_command, NULL },
     { "symbols", "y", "symbols export <path>\nsymbols load <path>\nsymbols save\nsymbols list\nsymbols show <symbol>\nsymbols lookup <addr>\nsymbols add <symbol> <addr> <function|variable|unknown>\nsymbols delete <symbol>\nsymbols reset", "Export, load, and edit text-map symbols.", console_cmd_symbols_command, NULL },
     { "train", NULL, "train <from> <to> [size=8|16|32]\ntrain ignore\ntrain clear", "Train by breaking on a value transition (from/to accept decimal or 0x... or $...).", console_cmd_train_command, NULL },    
