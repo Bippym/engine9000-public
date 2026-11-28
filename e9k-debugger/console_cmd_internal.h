@@ -68,6 +68,9 @@ int
 console_cmd_history_seekCommand(int argc, char **argv);
 
 int
+console_cmd_history_speedCommand(int argc, char **argv);
+
+int
 console_cmd_stats_command(int argc, char **argv);
 
 int

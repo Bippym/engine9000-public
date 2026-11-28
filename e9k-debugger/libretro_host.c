@@ -1345,7 +1345,7 @@ libretro_host_audioSample(int16_t left, int16_t right)
         return;
     }
     int volume = libretro_host.audioVolumePercent;
-    if (volume <= 0) {
+    if (volume <= 0 || libretro_host.audioSuppressed) {
         return;
     }
     if (volume < 100) {
@@ -1375,7 +1375,7 @@ libretro_host_audioSampleBatch(const int16_t *data, size_t frames)
         return frames;
     }
     int volume = libretro_host.audioVolumePercent;
-    if (volume <= 0) {
+    if (volume <= 0 || libretro_host.audioSuppressed) {
         return frames;
     }
     size_t bytes = frames * 2 * sizeof(int16_t);
@@ -3052,10 +3052,20 @@ libretro_host_setAudioEnabled(int enabled)
     return true;
 }
 
+void
+libretro_host_setAudioSuppressed(int suppressed)
+{
+    suppressed = suppressed ? 1 : 0;
+    if (suppressed && !libretro_host.audioSuppressed && libretro_host.audioDev) {
+        SDL_ClearQueuedAudio(libretro_host.audioDev);   /* silence now, not after what is queued */
+    }
+    libretro_host.audioSuppressed = suppressed;
+}
+
 int
 libretro_host_getAudioQueuedMs(double *outMs)
 {
-    if (!libretro_host.audioDev || libretro_host.audioVolumePercent <= 0 ||
+    if (!libretro_host.audioDev || libretro_host.audioVolumePercent <= 0 || libretro_host.audioSuppressed ||
         libretro_host.audioSampleRate <= 0 || !libretro_host.audioLastQueueTicks) {
         return 0;
     }

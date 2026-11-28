@@ -75,6 +75,10 @@ libretro_host_getTimingFps(void);
 int
 libretro_host_getAudioQueuedMs(double *outMs);
 
+/* Drop the core's sound (playback speed away from 1x, where it would not match the picture). */
+void
+libretro_host_setAudioSuppressed(int suppressed);
+
 void
 libretro_host_setJoypadState(unsigned port, unsigned id, int pressed);
 

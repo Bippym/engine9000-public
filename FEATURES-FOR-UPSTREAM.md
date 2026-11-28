@@ -75,6 +75,7 @@ Built on e9k's existing rolling state buffer (`state_buffer.c`) and seek bar.
 | `history replay on\|off` | Whether a rewind replays the recorded inputs |
 | `seek <frame>` | Pause and restore that frame (screen, registers, memory) |
 | `rewind <n>` | Go back n frames |
+| `speed [factor]` | Playback speed, 0.05-8 (1 = real time); also the toolbar speed button (1x, 0.5x, 0.25x, 0.1x, 2x, 4x; Shift+click steps back). Sound is muted away from 1x; above 1x it runs as fast as the PC manages |
 
 **How it is built**
 - `input_journal.c` (new): the input log. Hooked with one line beside each existing `input_record_record*` call

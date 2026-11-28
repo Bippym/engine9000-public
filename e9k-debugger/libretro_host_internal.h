@@ -186,6 +186,7 @@ typedef struct {
     uint32_t audioLastQueueTicks; /* SDL_GetTicks() when sound was last queued (0: never) */
     int audioEnabled;
     int audioVolumePercent;
+    int audioSuppressed;   /* playback away from 1x: the core's sound is dropped */
     uint8_t *frameData;
     size_t frameCapacity;
     size_t framePitch;

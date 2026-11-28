@@ -5,7 +5,8 @@
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
  *   remote_poll(), debug-console text to the remote log, time-travel hooks,
- *   main loop timing, catch-up frames and audio-queue pacing (runtime_runRealTimeFrames).
+ *   main loop timing, catch-up frames and audio-queue pacing (runtime_runRealTimeFrames);
+ *   playback speed (runtime_setPlaybackSpeed).
  *
  * See COPYING for license details
  */
@@ -280,6 +281,31 @@ enum {
 #define RUNTIME_AUDIO_TARGET_MS 60.0  /* sound kept queued, to ride over slow passes */
 #define RUNTIME_AUDIO_HIGH_MS   100.0 /* above this, wait for the sound to play */
 
+static double runtime_playbackSpeed = 1.0;   /* 1 = real time; 0.5 = half speed (slow motion) */
+
+void
+runtime_setPlaybackSpeed(double speed)
+{
+    if (speed < RUNTIME_PLAYBACK_SPEED_MIN) {
+        speed = RUNTIME_PLAYBACK_SPEED_MIN;
+    } else if (speed > RUNTIME_PLAYBACK_SPEED_MAX) {
+        speed = RUNTIME_PLAYBACK_SPEED_MAX;
+    }
+    if (speed > 0.999 && speed < 1.001) {
+        speed = 1.0;
+    }
+    runtime_playbackSpeed = speed;
+    /* The sound would not match the picture away from 1x: drop it until back at real time. */
+    libretro_host_setAudioSuppressed(speed != 1.0);
+    debugger.frameTimeAccum = 0.0;
+}
+
+double
+runtime_getPlaybackSpeed(void)
+{
+    return runtime_playbackSpeed;
+}
+
 static int
 runtime_shouldStopCatchUp(void)
 {
@@ -303,6 +329,12 @@ runtime_runRealTimeFrames(double dt)
 {
     double fps = libretro_host_getTimingFps();
     double frameTime = (fps > 1e-3) ? (1.0 / fps) : (1.0 / 60.0);
+    frameTime /= runtime_playbackSpeed;
+    /* above real time a pass may need more frames (4x on a 60 Hz screen is about 3.3 a pass) */
+    int maxFrames = RUNTIME_MAX_FRAMES_PER_PASS;
+    if (runtime_playbackSpeed > 1.0) {
+        maxFrames = (int)(RUNTIME_MAX_FRAMES_PER_PASS * runtime_playbackSpeed + 0.5);
+    }
     double aheadLimit = frameTime * 3.0;
     loop_timing_setFrameTime(frameTime);
     if (dt > frameTime * 8.0) {
@@ -312,7 +344,7 @@ runtime_runRealTimeFrames(double dt)
     }
     debugger.frameTimeAccum += dt;
     int ran = 0;
-    while (ran < RUNTIME_MAX_FRAMES_PER_PASS) {
+    while (ran < maxFrames) {
         int run = debugger.frameTimeAccum >= frameTime;
         double queuedMs = 0.0;
         if (libretro_host_getAudioQueuedMs(&queuedMs)) {
@@ -335,7 +367,7 @@ runtime_runRealTimeFrames(double dt)
     if (debugger.frameTimeAccum < -aheadLimit) {
         debugger.frameTimeAccum = -aheadLimit;
     }
-    double behindLimit = frameTime * RUNTIME_MAX_FRAMES_PER_PASS;
+    double behindLimit = frameTime * maxFrames;
     if (debugger.frameTimeAccum > behindLimit) {
         /* Further behind than catching up can recover: give the time up. */
         loop_timing_addDropped(debugger.frameTimeAccum - behindLimit);

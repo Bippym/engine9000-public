@@ -4,7 +4,7 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   Replay and Remote toolbar buttons.
+ *   Replay, playback speed and Remote toolbar buttons.
  *
  * See COPYING for license details
  */
@@ -50,6 +50,7 @@
 #include "state_buffer.h"
 #include "input_journal.h"
 #include "remote_ui.h"
+#include "runtime.h"
 #include "trainer.h"
 #include "console.h"
 #include "smoke_test.h"
@@ -75,6 +76,7 @@ static e9ui_component_t *ui_btnRestoreState = NULL;
 static e9ui_component_t *ui_btnAudio = NULL;
 static e9ui_component_t *ui_btnRecord = NULL;
 static e9ui_component_t *ui_btnReplay = NULL;
+static e9ui_component_t *ui_btnPlaybackSpeed = NULL;
 static e9ui_component_t *ui_btnSettings = NULL;
 static e9ui_component_t *ui_btnReset = NULL;
 static e9ui_component_t *ui_btnRestart = NULL;
@@ -556,6 +558,7 @@ ui_refreshHotkeyTooltips(void)
     ui_validateToolbarButtonRef(&ui_btnAudio);
     ui_validateToolbarButtonRef(&ui_btnRecord);
     ui_validateToolbarButtonRef(&ui_btnReplay);
+    ui_validateToolbarButtonRef(&ui_btnPlaybackSpeed);
     ui_validateToolbarButtonRef(&ui_btnSettings);
     ui_validateToolbarButtonRef(&ui_btnReset);
     ui_validateToolbarButtonRef(&ui_btnRestart);
@@ -1166,6 +1169,54 @@ ui_replayToggle(e9ui_context_t *ctx, void *user)
     config_saveConfig();
 }
 
+/* Playback speed: click steps 1x -> 0.5x -> 0.25x -> 0.1x -> 2x -> 4x -> 1x, Shift+click steps back. */
+static const double ui_playbackSpeeds[] = { 1.0, 0.5, 0.25, 0.1, 2.0, 4.0 };
+static char ui_playbackSpeedLabel[16];
+
+void
+ui_refreshPlaybackSpeedButton(void)
+{
+    ui_validateToolbarButtonRef(&ui_btnPlaybackSpeed);
+    if (!ui_btnPlaybackSpeed) {
+        return;
+    }
+    double speed = runtime_getPlaybackSpeed();
+    snprintf(ui_playbackSpeedLabel, sizeof(ui_playbackSpeedLabel), "%gx", speed);
+    e9ui_button_setLabel(ui_btnPlaybackSpeed, ui_playbackSpeedLabel);
+    if (speed != 1.0) {
+        e9ui_button_setTheme(ui_btnPlaybackSpeed, e9ui_theme_button_preset_profile_active());
+        e9ui_setTooltip(ui_btnPlaybackSpeed, "Playback speed (sound muted away from 1x). Click: next speed, "
+                                             "Shift+click: previous. Console: speed <factor>");
+    } else {
+        e9ui_button_clearTheme(ui_btnPlaybackSpeed);
+        e9ui_setTooltip(ui_btnPlaybackSpeed, "Playback speed: real time. Click for slow motion (0.5x, 0.25x, 0.1x) "
+                                             "or faster (2x, 4x); Shift+click goes back. Console: speed <factor>");
+    }
+}
+
+static void
+ui_playbackSpeedClicked(e9ui_context_t *ctx, void *user)
+{
+    (void)ctx;
+    (void)user;
+    const int count = (int)(sizeof(ui_playbackSpeeds) / sizeof(ui_playbackSpeeds[0]));
+    double speed = runtime_getPlaybackSpeed();
+    int index = 0;
+    for (int i = 0; i < count; ++i) {
+        if (ui_playbackSpeeds[i] > speed - 0.001 && ui_playbackSpeeds[i] < speed + 0.001) {
+            index = i;
+            break;
+        }
+    }
+    int back = (SDL_GetModState() & KMOD_SHIFT) != 0;
+    index = back ? (index + count - 1) % count : (index + 1) % count;
+    runtime_setPlaybackSpeed(ui_playbackSpeeds[index]);
+    ui_refreshPlaybackSpeedButton();
+    char msg[32];
+    snprintf(msg, sizeof(msg), "SPEED %gX", ui_playbackSpeeds[index]);
+    e9ui_showTransientMessage(msg);
+}
+
 static void
 ui_saveState(e9ui_context_t *ctx, void *user)
 {
@@ -1579,6 +1630,12 @@ ui_build(void)
     ui_btnReplay = btn_replay;
     e9ui_header_flow_add(toolbar, btn_replay);
     ui_replayRefreshButton();
+
+    e9ui_component_t *btn_playback_speed = e9ui_button_make("1x", ui_playbackSpeedClicked, NULL);
+    e9ui_button_setLargestLabel(btn_playback_speed, "0.25x");
+    ui_btnPlaybackSpeed = btn_playback_speed;
+    e9ui_header_flow_add(toolbar, btn_playback_speed);
+    ui_refreshPlaybackSpeedButton();
 
     e9ui_component_t *btn_remote = remote_ui_makeButton();   /* NULL when built without remote control */
     if (btn_remote) {

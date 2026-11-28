@@ -3,6 +3,9 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   playback speed button refresh.
+ *
  * See COPYING for license details
  */
 
@@ -53,6 +56,10 @@ ui_refreshHotkeyTooltips(void);
 
 void
 ui_toggleRollingSavePauseResume(void);
+
+/* Show the current playback speed on the toolbar's speed button (after `speed` in the console). */
+void
+ui_refreshPlaybackSpeedButton(void);
 
 int
 ui_runFullscreenTransition(e9ui_context_t *ctx,

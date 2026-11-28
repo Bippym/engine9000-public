@@ -68,7 +68,8 @@ Time travel: `history` (rolling state buffer, on after `e9k_launch`, 1 GiB by de
 frame, so as little as 35 s of exact frames per 512 MB, and can halve emulation speed), `seek <frame>` / `rewind <n>`, and `run rewind=N` re-run from
 before a crash. Every input reaching the core (window or remote) is journalled and replayed on the same frames
 after a seek, also after the UI's seek bar. The same commands are console commands in the UI (MCP
-`e9k_time_travel`; `make-md-test-rom.py --input` is an input-dependent test ROM).
+`e9k_time_travel`; `make-md-test-rom.py --input` is an input-dependent test ROM). Console `speed <factor>` (or the
+toolbar speed button) plays at 0.05x-8x, sound muted away from 1x (`runtime_setPlaybackSpeed`).
 
 Frame statistics: `stats on` (per-frame Amiga DMA load by owner and game frame rate from displayed bitplane-buffer swaps, copper hash for games that never swap;
 a third to half slower; an unchanged picture is not a new game frame), `stats slow` lists the longest game frames (MCP `e9k_stats`). In the GUI, the Amiga's

@@ -18,6 +18,8 @@
 #include "libretro_host.h"
 #include "state_buffer.h"
 #include "time_travel.h"
+#include "runtime.h"
+#include "ui.h"
 
 static int
 console_cmd_history_parseU64(const char *text, uint64_t *out)
@@ -116,5 +118,28 @@ console_cmd_history_seekCommand(int argc, char **argv)
         debug_printf("%s: at frame %llu (frame %llu is no longer kept)", argv[0],
                      (unsigned long long)restored, (unsigned long long)want);
     }
+    return 1;
+}
+
+
+/* speed [factor] */
+int
+console_cmd_history_speedCommand(int argc, char **argv)
+{
+    if (argc >= 2) {
+        char *end = NULL;
+        double speed = strtod(argv[1], &end);
+        if (end && (*end == 'x' || *end == 'X')) {
+            end++;
+        }
+        if (!end || end == argv[1] || *end != '\0' || speed <= 0.0) {
+            debug_error("speed: usage: speed <factor>, e.g. speed 0.25 (0.05 to 8)");
+            return 0;
+        }
+        runtime_setPlaybackSpeed(speed);
+        ui_refreshPlaybackSpeedButton();
+    }
+    double speed = runtime_getPlaybackSpeed();
+    debug_printf("speed: %gx%s", speed, speed != 1.0 ? " (sound muted)" : "");
     return 1;
 }
