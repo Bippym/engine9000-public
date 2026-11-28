@@ -112,14 +112,14 @@ console_cmd_stats_command(int argc, char **argv)
         if (r) {
             frames++;
             flips += r->flip;
-            slow += r->updateFrames >= 2;
+            slow += r->updateFrames >= 2 && r->updateFrames <= 50;   /* longer is a pause */
         }
     }
     double fps = libretro_host_getTimingFps();
     if (fps < 1.0) {
         fps = 50.0;
     }
-    debug_printf("stats: %s, frames %llu-%llu: %llu game frames (%.1f fps), %llu took 2+ video frames",
+    debug_printf("stats: %s, frames %llu-%llu: %llu game frames (%.1f fps), %llu took 2-50 video frames",
                  frame_stats_isRecording() ? "on" : (frame_stats_isEnabled() ? "paused" : "off"), (unsigned long long)lo, (unsigned long long)hi,
                  (unsigned long long)flips, frames ? (double)flips * fps / (double)frames : 0.0,
                  (unsigned long long)slow);

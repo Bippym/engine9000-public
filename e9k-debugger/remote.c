@@ -1073,7 +1073,7 @@ remote_cmdStats(int argc, char **argv)
                 }
                 frames++;
                 flips += r->flip;
-                slow += (r->updateFrames >= 2) ? 1 : 0;
+                slow += (r->updateFrames >= 2 && r->updateFrames <= 50) ? 1 : 0;   /* longer is a pause */
             }
         }
         remote_str_t s = {0};

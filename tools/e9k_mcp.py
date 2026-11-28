@@ -191,7 +191,7 @@ TOOLS = [
           "Find slowdown. Per-frame statistics: Amiga DMA load by owner (CPU, copper, blitter, bitplane, sprite, "
           "audio, disk) and the game's own frame rate (a 'game frame' ends when the display buffer changes). "
           "action=on starts collecting (switches on the core's DMA recorder: a third to half slower), then run frames; "
-          "status gives game_fps and how many game frames took 2+ video frames; slow lists the longest game frames "
+          "status gives game_fps and how many game frames took 2-50 video frames; slow lists the longest game frames "
           "with their DMA mix (an unchanged picture is not a new frame, so measure while it moves; idle bus = CPU work in fast RAM or a wait, e9k_profile tells which); "
           "pause stops recording (keeps what was recorded, full speed again); record starts a fresh recording (clears the stats and the time-travel history, so both cover only what follows: start it when the part to test begins); "
           "frames from/to gives the raw per-frame records; keep sets how many frames are kept (clears them; status shows keep_frames/keep_bytes, 112 bytes a frame). Seek there with e9k_time_travel to inspect the chipset "

@@ -178,7 +178,7 @@ default is 512 MB). It is off while recording or replaying a smoke baseline.
 
 | Command | Reply |
 | --- | --- |
-| `stats` | `enabled`, `frames` recorded, `oldest` / `newest`, `game_frames`, `slow_game_frames` (took 2+ video frames), `game_fps`, `recording`, `keep_frames` / `keep_bytes` |
+| `stats` | `enabled`, `frames` recorded, `oldest` / `newest`, `game_frames`, `slow_game_frames` (took 2-50 video frames; longer is a pause), `game_fps`, `recording`, `keep_frames` / `keep_bytes` |
 | `stats pause` / `stats record` | pause stops recording (what was recorded stays; the DMA recorder goes off, so full speed again); record starts a fresh recording: clears the statistics and the time-travel history and inputs, so they cover only what follows (switches statistics on if needed). Both reply with the status |
 | `stats keep <frames>` | keeps that many frames (256 to 4M; default 32768, about 11 minutes PAL, 3.5 MB); clears what was recorded; replies with the status |
 | `stats frames <from> [to]` | `records`: per frame `frame`, `flip`, `flip_by` (`bitplanes` or `copper`), `update_frames`, `writes`, `copper_writes`, `bpl1` (first and last address bitplane 1 was fetched from), `dma` slot counts (at most 2000 frames) |
