@@ -804,8 +804,15 @@ This should create:
 
 ## Additional copyright information
 
+Binary releases also contain the emulator cores, fonts and (on Windows) runtime libraries such as SDL; all of
+them, with their licences and where their source is, are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 - `geo9000/` Copyright © 2022-2024 Rupert Carmichael - BSD-3-Clause license (see below). See https://github.com/libretro/geolith-libretro
 - `ami9000/` Copyright © 1995- Bernd Schmidt et al - Various - see https://github.com/libretro/libretro-uae
+- `mega9000/` (submodule) PicoDrive, Copyright © notaz, fDave, Chui, irixxxx and contributors - PicoDrive license: may not be sold or used commercially, and modified binaries must be distributed with their complete source - see `mega9000/COPYING` and https://git.libretro.com/libretro/picodrive
+- `e9k-debugger/assets/RobotoMono-*.ttf` Roboto Mono by Christian Robertson / Google - Apache License 2.0
+- `e9k-debugger/tools/profileui/static/PixelOperator*.ttf` Pixel Operator by Jayvee Enaguas - CC0 1.0 (see the LICENSE.txt beside them)
+- Remote control, time travel, symbol modules and frame statistics (`feature/remote-control` branch) Copyright © 2026 Mark Green - GNU General Public License version 2
 - `tools/amiga/v-hunk/addr2line.c` Thanks to Frank Wille for the amiga line debug 
 - `e9k-debugger/deps/miniz/` Copyright © 2010-2014 Rich Geldreich and Tenacious Software LLC and Copyright © 2013-2014 RAD Game Tools and Valve Software - MIT license - see https://github.com/richgel999/miniz
 - `e9k-debugger/deps/tree-sitter*/` Copyright © 2018 Max Brunsfeld - MIT license - see https://github.com/tree-sitter/tree-sitter
