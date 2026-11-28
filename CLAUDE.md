@@ -10,10 +10,11 @@ See README.md, Building. On Windows the build runs in an MSYS2 MINGW64 shell; fr
 
 ```powershell
 $env:MSYSTEM='MINGW64'; $env:CHERE_INVOKING='1'
-& C:\msys64\usr\bin\bash.exe -lc "make w64 -j`$(nproc)"                  # everything (first build is long: ami9000 LTO)
-& C:\msys64\usr\bin\bash.exe -lc "make -C e9k-debugger w64 -j`$(nproc)"  # debugger only
-# E9K_ENABLE_REMOTE=0 leaves the remote control out (remote.h stubs its hooks); use a separate
-# W64_BUILD_DIR for it, since a changed flag does not rebuild existing objects.
+& C:\msys64\usr\bin\bash.exe -lc "make w64 E9K_ENABLE_REMOTE=1 -j`$(nproc)"                  # everything (first build is long: ami9000 LTO)
+& C:\msys64\usr\bin\bash.exe -lc "make -C e9k-debugger w64 E9K_ENABLE_REMOTE=1 -j`$(nproc)"  # debugger only
+# The remote control is opt-in: without E9K_ENABLE_REMOTE=1 it is left out (remote.h stubs its hooks) and
+# --remote-port, e9k-ctl.py and the e9k MCP server cannot connect. Use a separate W64_BUILD_DIR when
+# switching, since a changed flag does not rebuild existing objects.
 ```
 
 Run long builds in the background. The exe is locked while the debugger runs, so quit it

@@ -39,6 +39,7 @@
 #include "print_eval.h"
 #include "hunk_fileline_cache.h"
 #include "state_buffer.h"
+#include "input_journal.h"
 #include "state_wrap.h"
 #include "snapshot.h"
 #include "rom_config.h"
@@ -772,6 +773,7 @@ debugger_ctor(void)
   debugger.config.crtEnabled = 0;
   debugger.config.logsEnabled = 0;
   debugger.config.recordEnabled = 0;
+  debugger.config.replayEnabled = 0;
   debugger.config.logosEnabled = 1;
   snprintf(debugger.config.neogeo.libretro.toolchainPrefix, sizeof(debugger.config.neogeo.libretro.toolchainPrefix), "m68k-neogeo-elf");
   snprintf(debugger.config.amiga.libretro.toolchainPrefix, sizeof(debugger.config.amiga.libretro.toolchainPrefix), "m68k-amigaos-");
@@ -861,6 +863,7 @@ debugger_main(int argc, char **argv)
     target_setTargetIndex(debugger.cliTargetIndex);
   }
   state_buffer_setRollingPaused(debugger.config.recordEnabled ? 0 : 1);
+  input_journal_setReplay(debugger.config.replayEnabled);
   if (debugger.smokeTestMode != SMOKE_TEST_MODE_NONE || ui_test_getMode() != UI_TEST_MODE_NONE ||
       debugger.cliHeadless || debugger.cliDisableRollingRecord) {
     state_buffer_setRollingPaused(1);

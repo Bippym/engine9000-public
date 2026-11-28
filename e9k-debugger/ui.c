@@ -45,6 +45,7 @@
 #include "status_bar.h"
 #include "system_badge.h"
 #include "state_buffer.h"
+#include "input_journal.h"
 #include "trainer.h"
 #include "console.h"
 #include "smoke_test.h"
@@ -69,6 +70,7 @@ static e9ui_component_t *ui_btnSaveState = NULL;
 static e9ui_component_t *ui_btnRestoreState = NULL;
 static e9ui_component_t *ui_btnAudio = NULL;
 static e9ui_component_t *ui_btnRecord = NULL;
+static e9ui_component_t *ui_btnReplay = NULL;
 static e9ui_component_t *ui_btnSettings = NULL;
 static e9ui_component_t *ui_btnReset = NULL;
 static e9ui_component_t *ui_btnRestart = NULL;
@@ -549,6 +551,7 @@ ui_refreshHotkeyTooltips(void)
     ui_validateToolbarButtonRef(&ui_btnRestoreState);
     ui_validateToolbarButtonRef(&ui_btnAudio);
     ui_validateToolbarButtonRef(&ui_btnRecord);
+    ui_validateToolbarButtonRef(&ui_btnReplay);
     ui_validateToolbarButtonRef(&ui_btnSettings);
     ui_validateToolbarButtonRef(&ui_btnReset);
     ui_validateToolbarButtonRef(&ui_btnRestart);
@@ -1129,6 +1132,36 @@ ui_recordToggle(e9ui_context_t *ctx, void *user)
     ui_toggleRollingSavePauseResume();
 }
 
+/* Time-travel replay after a seek: off by default; the choice is saved in the settings. */
+static void
+ui_replayRefreshButton(void)
+{
+    ui_validateToolbarButtonRef(&ui_btnReplay);
+    if (!ui_btnReplay) {
+        return;
+    }
+    if (input_journal_getReplay()) {
+        e9ui_button_setTheme(ui_btnReplay, e9ui_theme_button_preset_profile_active());
+        e9ui_setTooltip(ui_btnReplay, "Replay on: after a seek, the recorded inputs are replayed");
+    } else {
+        e9ui_button_clearTheme(ui_btnReplay);
+        e9ui_setTooltip(ui_btnReplay, "Replay off: a seek drops the recorded future");
+    }
+}
+
+static void
+ui_replayToggle(e9ui_context_t *ctx, void *user)
+{
+    (void)ctx;
+    (void)user;
+    int on = input_journal_getReplay() ? 0 : 1;
+    input_journal_setReplay(on);
+    debugger.config.replayEnabled = on;
+    ui_replayRefreshButton();
+    e9ui_showTransientMessage(on ? "REPLAY ON" : "REPLAY OFF");
+    config_saveConfig();
+}
+
 static void
 ui_saveState(e9ui_context_t *ctx, void *user)
 {
@@ -1537,6 +1570,11 @@ ui_build(void)
     ui_btnRecord = btn_record;
     e9ui_header_flow_add(toolbar, btn_record);
     ui_recordRefreshButton();
+
+    e9ui_component_t *btn_replay = e9ui_button_make("Replay", ui_replayToggle, NULL);
+    ui_btnReplay = btn_replay;
+    e9ui_header_flow_add(toolbar, btn_replay);
+    ui_replayRefreshButton();
 
     e9ui_component_t *btn_reset = e9ui_button_make("", ui_reset, NULL);
     hotkeys_registerButtonActionHotkey(btn_reset, &e9ui->ctx, "reset_core");

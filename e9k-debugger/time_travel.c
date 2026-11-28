@@ -137,6 +137,9 @@ time_travel_beforeFrame(uint64_t frame)
 int
 time_travel_uiSeeked(uint64_t frame)
 {
+    if (!input_journal_getReplay()) {
+        return 0;   /* replay off: the seek bar and frame step behave as upstream */
+    }
     time_travel.seekPending = 0;
     /* The UI ran a frame to show the picture: put the machine back exactly on `frame`. */
     (void)state_buffer_restoreFrameNo(frame);

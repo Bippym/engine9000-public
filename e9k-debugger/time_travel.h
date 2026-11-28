@@ -27,7 +27,7 @@ void
 time_travel_beforeFrame(uint64_t frame);
 
 /* The UI restored `frame` itself (seek bar, frame step back): replay the inputs after it.
- * Returns 1 when a replay started (keep the frames after it: do not trim the history). */
+ * Does nothing with replay off (the seek bar then behaves as upstream). Returns 1 when a replay started (keep the frames after it: do not trim the history). */
 int
 time_travel_uiSeeked(uint64_t frame);
 

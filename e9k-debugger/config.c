@@ -168,6 +168,7 @@ config_persistConfig(FILE *f)
     fprintf(f, "comp.config.crt_enabled=%d\n", debugger.config.crtEnabled ? 1 : 0);
     fprintf(f, "comp.config.logs_enabled=%d\n", debugger.config.logsEnabled ? 1 : 0);
     fprintf(f, "comp.config.record_enabled=%d\n", debugger.config.recordEnabled ? 1 : 0);
+    fprintf(f, "comp.config.replay_enabled=%d\n", debugger.config.replayEnabled ? 1 : 0);
     if (!debugger.config.logosEnabled) {
         fprintf(f, "comp.config.logos_enabled=0\n");
     }
@@ -329,6 +330,8 @@ config_loadConfigFile(const char *path)
                 debugger.config.logsEnabled = atoi(value) ? 1 : 0;
             } else if (strcmp(prop, "record_enabled") == 0) {
                 debugger.config.recordEnabled = atoi(value) ? 1 : 0;
+            } else if (strcmp(prop, "replay_enabled") == 0) {
+                debugger.config.replayEnabled = atoi(value) ? 1 : 0;
             } else if (strcmp(prop, "logos_enabled") == 0) {
                 debugger.config.logosEnabled = atoi(value) ? 1 : 0;
             } else if (strcmp(prop, "controller_guid") == 0) {

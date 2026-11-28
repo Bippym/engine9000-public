@@ -20,6 +20,7 @@
 #include "debug.h"
 #include "state_buffer.h"
 #include "time_travel.h"
+#include "input_journal.h"
 #include "debugger.h"
 #include "debugger_input_bindings.h"
 #include "ui.h"
@@ -1057,7 +1058,7 @@ emu_viewRender(e9ui_component_t *self, e9ui_context_t *ctx)
                     state->seekBarForcedHidden = 0;
                 }
                 e9ui_rect_t vid_bounds = { dst.x, dst.y, dst.w, dst.h };
-                if (!debugger_isSeeking()) {
+                if (input_journal_getReplay() && !debugger_isSeeking()) {
                     float pos = time_travel_positionPercent();   /* follows the current frame */
                     if (pos >= 0.0f) {
                         e9ui_seek_bar_setPercent(seek, pos);

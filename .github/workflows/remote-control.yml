@@ -29,7 +29,7 @@ jobs:
         run: make mega9000 JOBS=-j$(nproc)
 
       - name: Build e9k-debugger
-        run: make -C e9k-debugger -j$(nproc)
+        run: make -C e9k-debugger E9K_ENABLE_REMOTE=1 -j$(nproc)
 
       - name: Remote-control test
         env:

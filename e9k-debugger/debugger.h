@@ -88,6 +88,7 @@ typedef struct e9k_system_config {
     e9k_megadrive_config_t megadrive;
     int logsEnabled;
     int recordEnabled;
+    int replayEnabled;   /* time-travel replay after a seek (default off) */
     int logosEnabled;
     int crtEnabled;
 } e9k_system_config_t;

@@ -49,7 +49,7 @@ static struct {
     uint64_t lostThrough; /* inputs up to this frame can no longer be replayed */
     int seekInexact;      /* the last seek went back further than the log reaches */
     int replaying;        /* applying journal events: do not log them again */
-    int noReplay;
+    int replay;           /* replay the recorded inputs after a seek (default off) */
     uint64_t liveCount;   /* live (not replayed) inputs logged so far */
     input_journal_held_t held[INPUT_JOURNAL_HELD_MAX];   /* what is held now */
     size_t heldCount;
@@ -329,7 +329,7 @@ input_journal_seek(uint64_t frame)
     }
     memcpy(input_journal.held, then, nThen * sizeof(then[0]));
     input_journal.heldCount = nThen;
-    if (input_journal.noReplay) {
+    if (!input_journal.replay) {
         input_journal.count = end;
     }
     input_journal.cursor = end;
@@ -340,13 +340,13 @@ input_journal_seek(uint64_t frame)
 void
 input_journal_setReplay(int enabled)
 {
-    input_journal.noReplay = enabled ? 0 : 1;
+    input_journal.replay = enabled ? 1 : 0;
 }
 
 int
 input_journal_getReplay(void)
 {
-    return input_journal.noReplay ? 0 : 1;
+    return input_journal.replay ? 1 : 0;
 }
 
 void

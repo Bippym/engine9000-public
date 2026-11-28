@@ -980,7 +980,7 @@ cli_parseArgs(int argc, char **argv)
         }
         if (strcmp(argv[i], "--remote-port") == 0) {
 #if !E9K_ENABLE_REMOTE
-            cli_setError("remote-port: remote control is disabled in this build (E9K_ENABLE_REMOTE=0)");
+            cli_setError("remote-port: remote control is not built in (rebuild with E9K_ENABLE_REMOTE=1)");
             return;
 #endif
             if (i + 1 >= argc) {

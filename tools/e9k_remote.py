@@ -229,10 +229,13 @@ def launch(args, port=DEFAULT_PORT, isolate_config=True, isolate_disks=True,
         args = list(args) + ["--volume", "100"]
     exe, args, env, session, copied, live = _prepare(args, _session_dir(port), isolate_config, isolate_disks,
                                                      system_dir, headless, copy_hdfs)
-    if audio and isolate_config:
+    if isolate_config:
         with open(os.path.join(session, "appdata", "e9k-debugger.cfg"), "w", encoding="utf-8", newline="\n") as f:
-            for system in ("amiga", "neogeo", "megadrive"):
-                f.write(f"comp.config.{system}.audio_enabled=1\n")
+            # input replay after a seek is off by default in e9k; the tools rely on it
+            f.write("comp.config.replay_enabled=1\n")
+            if audio:
+                for system in ("amiga", "neogeo", "megadrive"):
+                    f.write(f"comp.config.{system}.audio_enabled=1\n")
     args = _set_arg(args, "--remote-port", str(port))
     if "--make-smoke" in args or "--smoke-test" in args:
         history = False   # e9k keeps the rolling history off while recording/replaying a baseline

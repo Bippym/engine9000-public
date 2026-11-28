@@ -8,8 +8,8 @@ E9K_ENABLE_AMIGA ?= 1
 E9K_ENABLE_NEOGEO ?= 1
 E9K_ENABLE_MEGADRIVE ?= 1
 E9K_ENABLE_GL_COMPOSITE ?= 1
-# remote control server (--remote-port, remote.c); 0 leaves it out
-E9K_ENABLE_REMOTE ?= 1
+# remote control server (--remote-port, remote.c); off by default, build with E9K_ENABLE_REMOTE=1
+E9K_ENABLE_REMOTE ?= 0
 
 UNAME_S := $(shell uname -s)
 MINGW_HOME ?= /usr/local/mingw

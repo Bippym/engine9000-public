@@ -7,9 +7,9 @@ assistants, and adds time-travel debugging and a slowdown chart to the GUI.
 Most of it is new files: about 10,000 lines. Changes to existing debugger files come to about 300 added and 26
 removed lines in 19 files; the Amiga core gets about 45 lines in 6 files.
 
-**What changes without opting in:** inputs are always logged in memory, the seek bar keeps the recorded frames
-and replays them (`history replay off` restores the old behaviour), and the core fixes change how pauses,
-breakpoint stops and state loads count frames. Remote control and frame statistics do nothing until switched on.
+**What changes without opting in:** inputs are always logged in memory, and the core fixes change how pauses,
+breakpoint stops and state loads count frames. Replay (seek bar keeps and replays the recorded frames), remote
+control and frame statistics do nothing until switched on.
 
 | Part | What it gives | Depends on | Touches upstream files |
 | --- | --- | --- | --- |
@@ -51,7 +51,9 @@ Built on e9k's existing rolling state buffer (`state_buffer.c`) and seek bar.
 - **The seek bar stays where you drop it** and moves right as the replay runs, instead of trimming the future
   and jumping to the end. Recording carries on normally once the replay passes the old end.
 - **Frame step back** replays the same way, and the seek bar shows where you are.
-- `history replay off` restores the original behaviour (release drops the future).
+- Replay is **off by default**: the seek bar behaves as upstream (release drops the future, the bar jumps to the
+  end) and none of the replay changes above apply. A "Replay" toolbar button (or `history replay on`) turns it
+  on; the choice is saved in the debugger settings (`comp.config.replay_enabled`).
 
 **New console commands**
 
@@ -111,11 +113,11 @@ first). Files: `module.c/.h`, `console_cmd_module.c`.
 polled once per main-loop pass (`remote_poll()` in `runtime.c`), so the UI never blocks; the server runs only when
 the option is given. Full reference: `e9k-debugger/docs/remote-control.md`.
 
-It sits behind a compile guard: `make E9K_ENABLE_REMOTE=0` (like `E9K_ENABLE_AMIGA`) leaves `remote.c` out of the
+It sits behind a compile guard: `make E9K_ENABLE_REMOTE=1` builds `remote.c`; without it (like `E9K_ENABLE_AMIGA=0`) it is left out of the
 build. `remote.h` then turns the five hooks (`remote_init`, `remote_poll`, `remote_shutdown`,
 `remote_onDebugOutput`, `remote_onCustomLogFrame`) into empty inline functions, so the call sites in
 `debugger.c`, `runtime.c`, `debug.c` and `emu_ami.c` need no `#if`, and `--remote-port` reports that remote
-control is not in the build. The default is on.
+control is not in the build. The default is off, so a plain build is unchanged; the CI workflow builds with 1.
 
 | Group | Commands |
 | --- | --- |

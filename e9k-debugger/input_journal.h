@@ -49,7 +49,7 @@ input_journal_replayFrame(uint64_t frame);
 int
 input_journal_seek(uint64_t frame);
 
-/* Replay after a seek (default on). Off: a seek drops the recorded future instead. */
+/* Replay after a seek (default off, like upstream). Off: a seek drops the recorded future instead. */
 void
 input_journal_setReplay(int enabled);
 

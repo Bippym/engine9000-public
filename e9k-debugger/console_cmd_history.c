@@ -80,6 +80,7 @@ console_cmd_history_command(int argc, char **argv)
         } else if (strcmp(argv[1], "replay") == 0 && argc >= 3 &&
                    (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
             input_journal_setReplay(strcmp(argv[2], "on") == 0);
+            debugger.config.replayEnabled = input_journal_getReplay();   /* saved with the settings */
         } else {
             debug_error("history: usage: history [on|off|clear|replay on|off]");
             return 0;

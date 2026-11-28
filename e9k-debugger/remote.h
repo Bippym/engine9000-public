@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 #ifndef E9K_ENABLE_REMOTE
-#define E9K_ENABLE_REMOTE 1
+#define E9K_ENABLE_REMOTE 0
 #endif
 
 #if E9K_ENABLE_REMOTE
@@ -41,7 +41,7 @@ remote_onDebugOutput(int isError, const char *text);
 void
 remote_onCustomLogFrame(const void *entries, size_t count, uint32_t dropped, uint64_t frameNo);
 
-#else /* built without the remote control server (make E9K_ENABLE_REMOTE=0): the hooks do nothing */
+#else /* built without the remote control server (the default; make E9K_ENABLE_REMOTE=1 builds it): the hooks do nothing */
 
 static inline int
 remote_init(int port)
