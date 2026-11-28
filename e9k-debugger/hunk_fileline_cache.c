@@ -3,6 +3,9 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   disassembly scan skips objdump's header (a Windows drive letter read as an address).
+ *
  * See COPYING for license details
  */
 
@@ -648,8 +651,10 @@ hunk_fileline_cache_buildFromDisassembly(const char *elfPath)
     char lineBuf[2048];
     size_t currentSectionIndex = 0u;
     int haveCurrentSectionIndex = 0;
+    int inSection = 0;
     while (fgets(lineBuf, sizeof(lineBuf), fp)) {
         if (strncmp(lineBuf, "Disassembly of section ", 23) == 0) {
+            inSection = 1;
             char sectionName[64];
             const char *name = lineBuf + 23;
             size_t len = 0u;
@@ -665,8 +670,10 @@ hunk_fileline_cache_buildFromDisassembly(const char *elfPath)
                                                             &haveCurrentSectionIndex);
             continue;
         }
+        /* Not before the first section: the header line names the file, and on Windows its drive
+         * letter ("D:\...") reads as an address. */
         uint32_t addr24 = 0;
-        if (!hunk_fileline_cache_parseAddressBeforeColon(lineBuf, &addr24)) {
+        if (!inSection || !hunk_fileline_cache_parseAddressBeforeColon(lineBuf, &addr24)) {
             continue;
         }
         uint32_t queryAddr = addr24;

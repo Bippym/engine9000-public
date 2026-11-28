@@ -573,8 +573,7 @@ def test_amiga_source(c, work, kickstarts, kickstart_file):
         c.check("amiga: autostep reports off", any("autostep: off" in t for t in r.get("output", [])), str(r.get("output")))
         main_loop = c.ok("amiga: find mainLoop", "source vasm.s:13")  # resolvable file:line
         c.check("amiga: file:line source", main_loop.get("line") == 13)
-        # By symbol: a second file:line breakpoint in a session resolves unrelocated (0x00000D; older bug).
-        pc = c.ok("amiga: break line 13", "console break mainLoop")
+        pc = c.ok("amiga: break line 13", "console break vasm.s:13")
         c.ok("amiga: resume to line 13", "resume")
         r = c.ok("amiga: wait line 13", "wait 10000")
         addr = r.get("pc")
