@@ -224,6 +224,18 @@ TOOLS = [
            "count": {"type": "integer", "description": "Repeat this many times (default 1, max 100)."},
            "timeout_ms": {"type": "integer", "description": "Per step (default 5000)."}},
           ["kind"]),
+    _tool("e9k_trace",
+          "Run many steps in one call and get them back as a compact log: each step's PC, frame, "
+          "source line (or instruction) and the registers it changed. Far faster than repeated "
+          "e9k_step. mode=line (default with debug info: code without source runs through), instr, "
+          "or over (calls run through). Stops early at a breakpoint/watchpoint or at `until` "
+          "(address, symbol or file:line). After e9k_time_travel seek, it walks the recorded run "
+          "with the recorded inputs replaying.",
+          {"n": {"type": "integer", "description": "Steps (default 20, max 10000)."},
+           "mode": {"type": "string", "enum": ["line", "instr", "over"]},
+           "until": {"type": "string", "description": "Stop when the PC reaches this place."},
+           "timeout_ms": {"type": "integer", "description": "For the whole trace (default 10000)."}},
+          []),
     _tool("e9k_profile",
           "Sampling profiler: where the CPU spends its time, named by located module symbols "
           "(see e9k_module). action=run profiles the next `frames` frames and returns the report "
@@ -739,6 +751,28 @@ def t_step(a, port):
     return _text("\n".join(out))
 
 
+def t_trace(a, port):
+    parts = ["trace", f"n={max(1, min(int(a.get('n') or 20), 10000))}"]
+    if a.get("mode"):
+        parts.append(f"mode={a['mode']}")
+    if a.get("until"):
+        parts.append(f"until={a['until']}")
+    timeout = int(a.get("timeout_ms") or 10000)
+    parts.append(f"timeout={timeout}")
+    reply = _cmd(" ".join(parts), port, timeout=timeout / 1000 + 60)
+    out = [f"trace: {reply.get('count', 0)} {reply.get('mode')} steps, {reply.get('frames_run', 0)} frames, "
+           f"ended by {reply.get('reason')}" + (f" ({reply['stop']})" if reply.get("stop") not in (None, "paused") else "")]
+    for st in reply.get("steps", []):
+        where = st.get("src") or st.get("sym") or ""
+        what = st.get("text", st.get("asm", "")).strip()
+        regs = " ".join(f"{k}={v}" for k, v in (st.get("regs") or {}).items())
+        out.append(f"f{st.get('frame')} {st.get('pc')} {where}  {what}" + (f"  | {regs}" if regs else ""))
+    lines = reply.get("output", []) + [f"error: {e}" for e in reply.get("errors", [])]
+    if lines:
+        out.append("console: " + " / ".join(lines[-5:]))
+    return _text("\n".join(out))
+
+
 def _profile_report_text(reply):
     lines = [f"profile: {reply.get('total_samples', 0)} samples, {reply.get('total_cycles', 0)} cycles, "
              f"{reply.get('distinct_pcs', 0)} PCs in {reply.get('groups', 0)} groups (sorted by {reply.get('sorted_by')})"]
@@ -877,7 +911,7 @@ HANDLERS = {
     "e9k_screenshot": t_screenshot, "e9k_run": t_run, "e9k_input": t_input,
     "e9k_read": t_read, "e9k_write": t_write, "e9k_regs": t_regs, "e9k_disasm": t_disasm,
     "e9k_breakpoint": t_breakpoint, "e9k_module": t_module, "e9k_profile": t_profile,
-    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_run_until": t_run_until, "e9k_time_travel": t_time_travel, "e9k_stats": t_stats, "e9k_regression": t_regression, "e9k_state": t_state, "e9k_console": t_console,
+    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_trace": t_trace,"e9k_run_until": t_run_until, "e9k_time_travel": t_time_travel, "e9k_stats": t_stats, "e9k_regression": t_regression, "e9k_state": t_state, "e9k_console": t_console,
     "e9k_log": t_log, "e9k_command": t_command,
 }
 

@@ -4,7 +4,8 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   remote-control server started and stopped (also from the saved Remote setting); replay setting.
+ *   remote-control server started and stopped (also from the saved Remote setting); replay setting;
+ *   source-line lookups for the core's line steps cached by address.
  *
  * See COPYING for license details
  */
@@ -77,6 +78,7 @@ static int debugger_loadTestTempConfig = 0;
 static int debugger_testRestartCount = 0;
 
 static int debugger_pathExistsFile(const char *path);
+static void debugger_srclocInvalidate(void);
 static void debugger_syncCoreBreakpointsForTextBaseChange(uint32_t oldBaseAddr, uint32_t newBaseAddr);
 static void debugger_prepareBreakpointsForBaseMapChange(const machine_breakpoint_t **outBps, int *outCount);
 static void debugger_finishBreakpointsForBaseMapChange(const machine_breakpoint_t *bps, int count);
@@ -374,6 +376,7 @@ debugger_applyStateWrapBases(const state_wrap_info_t *info)
     print_eval_invalidateCache();
     hunk_fileline_cache_clear();
     addr2line_stop();
+    debugger_srclocInvalidate();
     debugger_finishBreakpointsForBaseMapChange(bps, bpCount);
 }
 
@@ -389,6 +392,30 @@ debugger_onAddBreakpointFromCore(uint32_t addr)
     e9ui_showTransientMessage("BREAKPOINT ADDED");
 }
 
+/* The core asks for every instruction a source-line step runs, including ROM and interrupt code
+ * with no source, and each answer costs addr2line round trips: remember them by address. */
+enum { DEBUGGER_SRCLOC_CACHE_SIZE = 16384 };
+typedef struct {
+    uint32_t pc;
+    uint32_t gen;      /* 0 = empty */
+    int ok;
+    uint64_t location;
+} debugger_srcloc_entry_t;
+static debugger_srcloc_entry_t debugger_srclocCache[DEBUGGER_SRCLOC_CACHE_SIZE];
+static uint32_t debugger_srclocGen = 1;
+static char debugger_srclocExe[PATH_MAX];
+
+static void
+debugger_srclocInvalidate(void)
+{
+    if (++debugger_srclocGen == 0) {
+        memset(debugger_srclocCache, 0, sizeof(debugger_srclocCache));
+        debugger_srclocGen = 1;
+    }
+}
+
+static int debugger_resolveSourceLocationUncached(uint32_t pc, uint64_t *out_location);
+
 static int
 debugger_onResolveSourceLocationFromCore(uint32_t pc, uint64_t *out_location, void *user)
 {
@@ -397,11 +424,40 @@ debugger_onResolveSourceLocationFromCore(uint32_t pc, uint64_t *out_location, vo
         return 0;
     }
     *out_location = 0;
-
     const char *elf = debugger.libretro.exePath;
     if (!elf || !*elf || !debugger.elfValid) {
         return 0;
     }
+    if (strcmp(elf, debugger_srclocExe) != 0) {
+        snprintf(debugger_srclocExe, sizeof(debugger_srclocExe), "%s", elf);
+        debugger_srclocInvalidate();
+    }
+    uint32_t pc24 = pc & 0x00ffffffu;
+    debugger_srcloc_entry_t *e = &debugger_srclocCache[(pc24 >> 1) & (DEBUGGER_SRCLOC_CACHE_SIZE - 1)];
+    if (e->gen == debugger_srclocGen && e->pc == pc24) {
+        *out_location = e->location;
+        return e->ok;
+    }
+    int ok = debugger_resolveSourceLocationUncached(pc24, out_location);
+    e->pc = pc24;
+    e->gen = debugger_srclocGen;
+    e->ok = ok;
+    e->location = *out_location;
+    return ok;
+}
+
+int
+debugger_pcHasSourceLine(uint32_t pc)
+{
+    uint64_t location = 0;
+    return debugger_onResolveSourceLocationFromCore(pc, &location, NULL);
+}
+
+static int
+debugger_resolveSourceLocationUncached(uint32_t pc, uint64_t *out_location)
+{
+    *out_location = 0;
+    const char *elf = debugger.libretro.exePath;
     if (!addr2line_start(elf)) {
         return 0;
     }

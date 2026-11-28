@@ -41,3 +41,12 @@ runtime_setPlaybackSpeed(double speed);
 
 double
 runtime_getPlaybackSpeed(void);
+
+/* Run the next emulated frame as the main loop does (inputs, history, replay); a paused core
+ * returns part-way through it. For step_player.c. */
+void
+runtime_runNextFrame(void);
+
+/* Put back a breakpoint lifted so a step could leave it (debugger_suppressBreakpointAtPC). */
+void
+runtime_restoreSuppressedBreakpointNow(void);

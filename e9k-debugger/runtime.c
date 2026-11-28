@@ -6,7 +6,7 @@
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
  *   remote_poll(), debug-console text to the remote log, time-travel hooks,
  *   main loop timing, catch-up frames and audio-queue pacing (runtime_runRealTimeFrames);
- *   playback speed (runtime_setPlaybackSpeed).
+ *   playback speed (runtime_setPlaybackSpeed); step player hooks.
  *
  * See COPYING for license details
  */
@@ -36,6 +36,7 @@
 #include "remote.h"
 #include "time_travel.h"
 #include "loop_timing.h"
+#include "step_player.h"
 
 static void
 runtime_executeNextFrame(void);
@@ -275,6 +276,18 @@ runtime_executeNextFrame(void)
     }
 }
 
+void
+runtime_runNextFrame(void)
+{
+    runtime_executeNextFrame();
+}
+
+void
+runtime_restoreSuppressedBreakpointNow(void)
+{
+    runtime_restoreSuppressedBreakpoint();
+}
+
 enum {
     RUNTIME_MAX_FRAMES_PER_PASS = 4,  /* catch-up limit for one pass of the main loop */
 };
@@ -457,9 +470,11 @@ runtime_runLoop(void)
                                         (unsigned)watchbreak.value);
                         }
                     }
-                    if (!watchbreakHit && runtime_isBreakpointHit()) {
+                    int bpHit = !watchbreakHit && runtime_isBreakpointHit();
+                    if (bpHit) {
                         e9ui_showTransientMessage("BREAKPOINT HIT");
                     }
+                    step_player_onPaused(watchbreakHit || bpHit);
                 }
             }
             uint64_t now = SDL_GetPerformanceCounter();
@@ -469,6 +484,7 @@ runtime_runLoop(void)
             double dt = (double)(now - debugger.frameTimeCounter) / (double)SDL_GetPerformanceFrequency();
             debugger.frameTimeCounter = now;
 
+            step_player_poll(dt);   /* steps by itself at a set rate while on (step_player.c) */
             int running = machine_getRunning(debugger.machine);
             int modalOpen = (e9ui && (e9ui->settingsModal || e9ui->coreOptionsModal || e9ui->helpModal)) ? 1 : 0;
             if (modalOpen) {

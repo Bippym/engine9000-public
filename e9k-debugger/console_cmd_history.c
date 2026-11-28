@@ -19,6 +19,7 @@
 #include "state_buffer.h"
 #include "time_travel.h"
 #include "runtime.h"
+#include "step_player.h"
 #include "ui.h"
 
 static int
@@ -141,5 +142,39 @@ console_cmd_history_speedCommand(int argc, char **argv)
     }
     double speed = runtime_getPlaybackSpeed();
     debug_printf("speed: %gx%s", speed, speed != 1.0 ? " (sound muted)" : "");
+    return 1;
+}
+
+/* autostep [<rate> [line|instr|over] | off] */
+int
+console_cmd_history_autostepCommand(int argc, char **argv)
+{
+    if (argc >= 2) {
+        if (strcmp(argv[1], "off") == 0 || strcmp(argv[1], "stop") == 0) {
+            step_player_stop(NULL);
+        } else {
+            char *end = NULL;
+            double rate = strtod(argv[1], &end);
+            if (end && *end == '/') {
+                end++;
+                if (*end == 's') {
+                    end++;
+                }
+            }
+            step_player_mode_t mode = step_player_isActive() ? step_player_getMode() : STEP_PLAYER_LINE;
+            if (!end || end == argv[1] || *end != '\0' || rate <= 0.0 ||
+                (argc >= 3 && !step_player_parseMode(argv[2], &mode))) {
+                debug_error("autostep: usage: autostep <steps a second> [line|instr|over] | autostep off");
+                return 0;
+            }
+            step_player_start(rate, mode);
+        }
+    }
+    if (step_player_isActive()) {
+        debug_printf("autostep: on, %g %s steps a second", step_player_getRate(),
+                     step_player_modeName(step_player_getMode()));
+    } else {
+        debug_printf("autostep: off (\"autostep 5\" steps five source lines a second)");
+    }
     return 1;
 }

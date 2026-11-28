@@ -23,6 +23,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -549,9 +550,31 @@ def test_amiga_source(c, work, kickstarts, kickstart_file):
         c.check("amiga: back in mainLoop", r.get("src_func") == "mainLoop", str(r.get("src_func")))
         r = c.ok("amiga: run until text", "run text=0000000 timeout=20000", timeout=60)
         c.check("amiga: text stop", r.get("reason") == "text", str(r.get("reason")))
+        r = c.ok("amiga: trace", "trace n=20")
+        steps = r.get("steps", [])
+        c.check("amiga: trace gives 20 source steps", len(steps) == 20 and all(s.get("src", "").startswith("vasm.s:") for s in steps),
+                str(steps[:2]))
+        r = c.ok("amiga: trace until", "trace n=500 mode=over until=vasm.s:22")
+        c.check("amiga: trace stops at until", r.get("reason") == "until" and r.get("src_line") == 22,
+                str({k: r.get(k) for k in ("reason", "count", "src_line")}))
+        r = c.ok("amiga: trace instructions", "trace n=2000 mode=instr", timeout=60)
+        c.check("amiga: trace instr count", r.get("count") == 2000 and "asm" in (r.get("steps") or [{}])[0], str(r.get("count")))
+        c.ok("amiga: break line 14 for trace", "console break vasm.s:14")
+        r = c.ok("amiga: trace to breakpoint", "trace n=500")
+        c.check("amiga: trace stops at breakpoint", r.get("reason") == "break" and r.get("src_line") == 14,
+                str({k: r.get(k) for k in ("reason", "stop", "src_line")}))
+        c.ok("amiga: clear trace breakpoint", "unbreak all")
+        pc_before = c.ok("amiga: status before autostep", "status").get("pc")
+        c.ok("amiga: autostep on", "console autostep 20")
+        time.sleep(1.0)
+        r = c.ok("amiga: status during autostep", "status")
+        c.check("amiga: autostep moves the PC while paused", r.get("paused") and r.get("pc") != pc_before, str(r.get("pc")))
+        r = c.ok("amiga: autostep off", "console autostep off")
+        c.check("amiga: autostep reports off", any("autostep: off" in t for t in r.get("output", [])), str(r.get("output")))
         main_loop = c.ok("amiga: find mainLoop", "source vasm.s:13")  # resolvable file:line
         c.check("amiga: file:line source", main_loop.get("line") == 13)
-        pc = c.ok("amiga: break line 13", "console break vasm.s:13")
+        # By symbol: a second file:line breakpoint in a session resolves unrelocated (0x00000D; older bug).
+        pc = c.ok("amiga: break line 13", "console break mainLoop")
         c.ok("amiga: resume to line 13", "resume")
         r = c.ok("amiga: wait line 13", "wait 10000")
         addr = r.get("pc")

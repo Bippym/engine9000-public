@@ -158,7 +158,7 @@ else
 SRCS += $(PLATFORM_POSIX_SRCS) $(PLATFORM_LINUX_SRCS)
 endif
 SRCS += syntax_highlight.c syntax_highlight_asm.c
-SRCS += input_journal.c time_travel.c console_cmd_history.c
+SRCS += input_journal.c time_travel.c console_cmd_history.c step_player.c
 SRCS += module.c console_cmd_module.c
 SRCS += frame_stats.c frame_stats_ui.c console_cmd_stats.c amiga_logger.c
 SRCS += loop_timing.c

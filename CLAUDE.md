@@ -71,6 +71,12 @@ after a seek, also after the UI's seek bar. The same commands are console comman
 `e9k_time_travel`; `make-md-test-rom.py --input` is an input-dependent test ROM). Console `speed <factor>` (or the
 toolbar speed button) plays at 0.05x-8x, sound muted away from 1x (`runtime_setPlaybackSpeed`).
 
+Step player: console `autostep <rate> [line|instr|over]` / `autostep off` (toolbar **Autostep**: click faster, Shift
+slower, Ctrl changes the step kind) steps by itself at N steps a second, refreshing code, registers and memory; seek back
+first to watch a recorded run replay with its inputs. Breakpoints, watchpoints and Continue stop it (`step_player.c`,
+hooked from `runtime_runLoop`). Remote `trace [n=N] [mode=] [until=LOC]` returns N steps in one reply with changed
+registers (MCP `e9k_trace`); use it instead of repeated `e9k_step`.
+
 Frame statistics: `stats on` (per-frame Amiga DMA load by owner and game frame rate from displayed bitplane-buffer swaps, copper hash for games that never swap;
 a third to half slower; an unchanged picture is not a new game frame), `stats slow` lists the longest game frames (MCP `e9k_stats`). In the GUI, the Amiga's
 **Stats** button (beside Chipset Log; pulses red while recording, also with the chart closed) or console

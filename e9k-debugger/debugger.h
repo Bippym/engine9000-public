@@ -310,6 +310,10 @@ debugger_platform_uncompressBuffer(uint8_t *dest, size_t *inOutDestSize, const u
 void
 debugger_suppressBreakpointAtPC(void);
 
+/* 1 when the loaded program's debug info has a source line at `pc` (cached lookups). */
+int
+debugger_pcHasSourceLine(uint32_t pc);
+
 void
 debugger_cancelSettingsModal(void);
 

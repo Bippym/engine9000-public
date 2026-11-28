@@ -61,6 +61,8 @@ typedef int remote_socket_t;
 #include "module.h"
 #include "runtime.h"
 #include "state_buffer.h"
+#include "step_player.h"
+#include "ui.h"
 #include "input_journal.h"
 #include "time_travel.h"
 #include "frame_stats.h"
@@ -741,6 +743,8 @@ remote_cmdHelp(void)
         "stack [max]                  - call stack, each frame with function, file, line and source text",
         "eval <expression>            - evaluate a C expression (variables, locals in scope, struct members)",
         "step | next | finish | stepi [timeoutMs] - step by source line / over calls / out / one instruction, reply when stopped",
+        "trace [n=N] [mode=line|instr|over] [until=LOC] [timeout=ms] - N steps in one reply: pc, frame, source line or "
+        "instruction, changed registers; stops early at a breakpoint/watchpoint or LOC",
         "(paused state replies carry src_file, src_line, src_func, src_text when debug info is loaded)",
         "profile start|stop|reset|status - the sampling profiler",
         "profile report [top] [group=function|label|pc] [by=samples] [skip=L_] - hotspots, named by module symbols (skip folds auto-labels into named routines)",
@@ -2904,6 +2908,190 @@ remote_cmdStep(const char *cmd, int argc, char **argv)
     console_cmd_sendLine(cmd);
 }
 
+/* trace [n=N] [mode=line|instr|over] [until=LOC] [timeout=ms]: N steps in one reply, each with its
+ * PC, frame, source line (or instruction) and the registers it changed. Runs here, not paced. */
+static void
+remote_cmdTrace(int argc, char **argv)
+{
+    uint32_t n = 20, timeoutMs = 10000;
+    step_player_mode_t mode = step_player_haveSource() ? STEP_PLAYER_LINE : STEP_PLAYER_INSTR;
+    const char *until = NULL;
+    for (int i = 1; i < argc; ++i) {
+        const char *a = argv[i];
+        if (strncmp(a, "n=", 2) == 0) {
+            if (!remote_parseU32(a + 2, &n) || n == 0 || n > 10000) {
+                goto usage;
+            }
+        } else if (remote_parseU32(a, &n)) {
+            if (n == 0 || n > 10000) {
+                goto usage;
+            }
+        } else if (strncmp(a, "mode=", 5) == 0) {
+            if (!step_player_parseMode(a + 5, &mode)) {
+                goto usage;
+            }
+        } else if (step_player_parseMode(a, &mode)) {
+            /* bare mode word */
+        } else if (strncmp(a, "until=", 6) == 0 && a[6]) {
+            until = a + 6;
+        } else if (strncmp(a, "timeout=", 8) == 0) {
+            if (!remote_parseU32(a + 8, &timeoutMs)) {
+                goto usage;
+            }
+        } else {
+            goto usage;
+        }
+    }
+    if (mode != STEP_PLAYER_INSTR && !step_player_haveSource()) {
+        mode = STEP_PLAYER_INSTR;   /* source-line steps need line debug info */
+    }
+    uint64_t logStart = remote.logSeq;
+    uint32_t untilAddr = 0;
+    if (until) {
+        if (!console_cmd_break_resolveLocation("trace", until, &untilAddr)) {
+            remote_str_t s = {0};
+            remote_strAppend(&s, "{\"ok\":false,\"error\":");
+            remote_strAppendJsonString(&s, "could not resolve the until= location");
+            remote_appendOutput(&s, logStart);
+            remote_sendReply(&s);
+            return;
+        }
+        untilAddr &= 0x00ffffffu;
+    }
+    if (step_player_isActive()) {
+        step_player_stop("remote trace");
+    }
+    if (!remote_isPaused()) {
+        remote_pause();
+    }
+
+    e9k_debug_processor_reg_t prev[REMOTE_MAX_REGS], cur[REMOTE_MAX_REGS];
+    size_t prevCount = 0, curCount = 0;
+    libretro_host_debugReadProcessorRegs(0, prev, REMOTE_MAX_REGS, &prevCount);
+    uint64_t startFrame = debugger.frameCounter;
+    uint32_t deadline = SDL_GetTicks() + timeoutMs;
+    const char *reason = "count";
+    uint32_t done = 0;
+
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"mode\":\"%s\",\"steps\":[", step_player_modeName(mode));
+    while (done < n) {
+        step_player_result_t r = step_player_stepOnce(mode, 2);
+        while (r == STEP_PLAYER_RUNNING && (int32_t)(SDL_GetTicks() - deadline) < 0) {
+            r = step_player_finishStep(10);
+        }
+        if (r == STEP_PLAYER_RUNNING) {
+            step_player_abortStep();
+            reason = "timeout";
+        } else if (r == STEP_PLAYER_UNSUPPORTED) {
+            reason = "unsupported";
+            break;
+        }
+        done++;
+        uint32_t pc = 0;
+        remote_readPc(&pc);
+        pc &= 0x00ffffffu;
+        remote_strAppendf(&s, "%s{\"pc\":\"0x%06X\",\"frame\":%llu", done > 1 ? "," : "", (unsigned)pc,
+                          (unsigned long long)debugger.frameCounter);
+        char sym[160];
+        if (module_describeAddr(pc, sym, (int)sizeof(sym))) {
+            remote_strAppend(&s, ",\"sym\":");
+            remote_strAppendJsonString(&s, sym);
+        }
+        char file[PATH_MAX], func[160];
+        int line = 0;
+        int haveSrc = mode != STEP_PLAYER_INSTR && remote_srcResolve(pc, file, sizeof(file), &line, func, sizeof(func));
+        if (haveSrc) {
+            const char *base = file;
+            for (const char *p = file; *p; ++p) {
+                if (*p == '/' || *p == '\\') {
+                    base = p + 1;
+                }
+            }
+            char loc[PATH_MAX + 16];
+            snprintf(loc, sizeof(loc), "%s:%d", base, line);
+            remote_strAppend(&s, ",\"src\":");
+            remote_strAppendJsonString(&s, loc);
+            char text[512];
+            if (remote_srcLineText(file, line, text, sizeof(text))) {
+                remote_strAppend(&s, ",\"text\":");
+                remote_strAppendJsonString(&s, text);
+            }
+        } else {
+            char text[256];
+            size_t len = 0;
+            if (libretro_host_debugDisassembleQuick(pc, text, sizeof(text), &len) && len > 0) {
+                size_t tl = strlen(text);
+                while (tl > 0 && isspace((unsigned char)text[tl - 1])) {
+                    text[--tl] = '\0';
+                }
+                remote_strAppend(&s, ",\"asm\":");
+                remote_strAppendJsonString(&s, text);
+            }
+        }
+        /* the registers this step changed (PC left out: it is above) */
+        curCount = 0;
+        libretro_host_debugReadProcessorRegs(0, cur, REMOTE_MAX_REGS, &curCount);
+        int first = 1;
+        for (size_t i = 0; i < curCount; ++i) {
+            if (SDL_strcasecmp(cur[i].name, "PC") == 0) {
+                continue;
+            }
+            int changed = 1;
+            for (size_t k = 0; k < prevCount; ++k) {
+                if (strncmp(prev[k].name, cur[i].name, sizeof(cur[i].name)) == 0) {
+                    changed = prev[k].value != cur[i].value;
+                    break;
+                }
+            }
+            if (!changed) {
+                continue;
+            }
+            char name[sizeof(cur[i].name) + 1];
+            memcpy(name, cur[i].name, sizeof(cur[i].name));
+            name[sizeof(cur[i].name)] = '\0';
+            remote_strAppend(&s, first ? ",\"regs\":{" : ",");
+            first = 0;
+            remote_strAppendJsonString(&s, name);
+            int digits = cur[i].bits ? (cur[i].bits + 3) / 4 : 8;
+            remote_strAppendf(&s, ":\"0x%0*llX\"", digits, (unsigned long long)cur[i].value);
+        }
+        if (!first) {
+            remote_strAppend(&s, "}");
+        }
+        remote_strAppend(&s, "}");
+        memcpy(prev, cur, curCount * sizeof(cur[0]));
+        prevCount = curCount;
+        if (r == STEP_PLAYER_HIT) {
+            reason = "break";
+            break;
+        }
+        if (r == STEP_PLAYER_RUNNING) {
+            break;   /* timeout */
+        }
+        if (until && pc == untilAddr) {
+            reason = "until";
+            break;
+        }
+        if ((int32_t)(SDL_GetTicks() - deadline) >= 0) {
+            reason = "timeout";
+            break;
+        }
+    }
+    remote_strAppend(&s, "],\"reason\":");
+    remote_strAppendJsonString(&s, reason);
+    remote_strAppendf(&s, ",\"count\":%u,\"frames_run\":%llu", (unsigned)done,
+                      (unsigned long long)(debugger.frameCounter - startFrame));
+    remote_appendStopInfo(&s, logStart);
+    remote_appendState(&s);
+    remote_appendOutput(&s, logStart);
+    remote_sendReply(&s);
+    ui_refreshOnPause();
+    return;
+usage:
+    remote_replyError("usage: trace [n=N (1..10000, default 20)] [mode=line|instr|over] [until=<addr|symbol|file:line>] [timeout=ms]");
+}
+
 static void
 remote_handleLine(char *line)
 {
@@ -3101,6 +3289,8 @@ remote_handleLine(char *line)
     } else if (strcmp(cmd, "step") == 0 || strcmp(cmd, "next") == 0 || strcmp(cmd, "finish") == 0 ||
                strcmp(cmd, "stepi") == 0) {
         remote_cmdStep(cmd, argc, argv);
+    } else if (strcmp(cmd, "trace") == 0) {
+        remote_cmdTrace(argc, argv);
     } else if (strcmp(cmd, "profile") == 0) {
         remote_cmdProfile(argc, argv);
     } else if (strcmp(cmd, "checkpoints") == 0) {

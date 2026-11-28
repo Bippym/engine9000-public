@@ -804,6 +804,8 @@ state_buffer_findFrameByFrameNo(state_buffer_t *buf, uint64_t frameNo, int *outL
 
 static int state_buffer_replayUntilValid;
 static uint64_t state_buffer_replayUntil;
+static int state_buffer_lastSerializedValid;       /* the frame number the last capture serialized at */
+static uint64_t state_buffer_lastSerializedFrameNo;
 
 void
 state_buffer_init(size_t max_bytes)
@@ -831,6 +833,11 @@ state_buffer_capture(void)
     if (state_buffer.current.maxBytes == 0) {
         return;
     }
+    if (state_buffer_lastSerializedValid && state_buffer_lastSerializedFrameNo == state_buffer.current.currentFrameNo) {
+        /* Resuming part-way through a frame (after a step or a pause): it was serialized at its start.
+         * Serializing again would cost a few ms a step and run the core differently from the recorded run. */
+        return;
+    }
 
     size_t stateSize = 0;
     if (!libretro_host_getSerializeSize(&stateSize) || stateSize == 0) {
@@ -849,6 +856,8 @@ state_buffer_capture(void)
     if (!libretro_host_serializeTo(state_buffer.current.tempState + headerSize, stateSize)) {
         return;
     }
+    state_buffer_lastSerializedValid = 1;
+    state_buffer_lastSerializedFrameNo = state_buffer.current.currentFrameNo;
     if (!state_wrap_writeHeader(state_buffer.current.tempState, state_buffer.current.tempSize, stateSize, &debugger.machine)) {
         return;
     }
@@ -888,6 +897,7 @@ void
 state_buffer_clearCurrent(void)
 {
     state_buffer_replayUntilValid = 0;
+    state_buffer_lastSerializedValid = 0;
     size_t maxBytes = state_buffer.current.maxBytes;
     int paused = state_buffer.current.paused ? 1 : 0;
     int rollingPaused = state_buffer.current.rollingPaused ? 1 : 0;
@@ -1069,6 +1079,7 @@ state_buffer_restoreFrameNo(uint64_t frame_no)
         return 0;
     }
     state_buffer.current.currentFrameNo = target->frame_no;
+    state_buffer_lastSerializedValid = 0;   /* the next frame starts afresh: serialize it as the recorded run did */
     return 1;
 }
 

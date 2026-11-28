@@ -76,6 +76,7 @@ Built on e9k's existing rolling state buffer (`state_buffer.c`) and seek bar.
 | `seek <frame>` | Pause and restore that frame (screen, registers, memory) |
 | `rewind <n>` | Go back n frames |
 | `speed [factor]` | Playback speed, 0.05-8 (1 = real time); also the toolbar speed button (1x, 0.5x, 0.25x, 0.1x, 2x, 4x; Shift+click steps back). Sound is muted away from 1x; above 1x it runs as fast as the PC manages |
+| `autostep <rate> [line\|instr\|over]` / `autostep off` | Step player: steps by itself at that many steps a second (source lines by default; code without source runs through), refreshing code, registers and memory. Seek back first and it walks the recorded run with its inputs. Toolbar **Autostep** (click faster, Shift+click slower, Ctrl+click step kind). Breakpoints, watchpoints and Continue stop it. `step_player.c` (new), two hooks in `runtime_runLoop`. Remote `trace` (N steps in one reply) uses the same step |
 
 **How it is built**
 - `input_journal.c` (new): the input log. Hooked with one line beside each existing `input_record_record*` call

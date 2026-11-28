@@ -4,7 +4,7 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   Replay, playback speed and Remote toolbar buttons.
+ *   Replay, playback speed, Autostep and Remote toolbar buttons.
  *
  * See COPYING for license details
  */
@@ -51,6 +51,7 @@
 #include "input_journal.h"
 #include "remote_ui.h"
 #include "runtime.h"
+#include "step_player.h"
 #include "trainer.h"
 #include "console.h"
 #include "smoke_test.h"
@@ -77,6 +78,7 @@ static e9ui_component_t *ui_btnAudio = NULL;
 static e9ui_component_t *ui_btnRecord = NULL;
 static e9ui_component_t *ui_btnReplay = NULL;
 static e9ui_component_t *ui_btnPlaybackSpeed = NULL;
+static e9ui_component_t *ui_btnStepPlayer = NULL;
 static e9ui_component_t *ui_btnSettings = NULL;
 static e9ui_component_t *ui_btnReset = NULL;
 static e9ui_component_t *ui_btnRestart = NULL;
@@ -559,6 +561,7 @@ ui_refreshHotkeyTooltips(void)
     ui_validateToolbarButtonRef(&ui_btnRecord);
     ui_validateToolbarButtonRef(&ui_btnReplay);
     ui_validateToolbarButtonRef(&ui_btnPlaybackSpeed);
+    ui_validateToolbarButtonRef(&ui_btnStepPlayer);
     ui_validateToolbarButtonRef(&ui_btnSettings);
     ui_validateToolbarButtonRef(&ui_btnReset);
     ui_validateToolbarButtonRef(&ui_btnRestart);
@@ -1217,6 +1220,75 @@ ui_playbackSpeedClicked(e9ui_context_t *ctx, void *user)
     e9ui_showTransientMessage(msg);
 }
 
+/* Step player: click steps Off -> 1 -> 2 -> 5 -> 10 -> 25 -> 100 steps a second -> Off, Shift+click
+ * steps back, Ctrl+click changes what a step is (source line, instruction, step over). */
+static const double ui_stepPlayerRates[] = { 0.0, 1.0, 2.0, 5.0, 10.0, 25.0, 100.0 };
+static char ui_stepPlayerLabel[32];
+
+void
+ui_refreshStepPlayerButton(void)
+{
+    ui_validateToolbarButtonRef(&ui_btnStepPlayer);
+    if (!ui_btnStepPlayer) {
+        return;
+    }
+    if (step_player_isActive()) {
+        snprintf(ui_stepPlayerLabel, sizeof(ui_stepPlayerLabel), "%g/s %s", step_player_getRate(),
+                 step_player_modeName(step_player_getMode()));
+        e9ui_button_setLabel(ui_btnStepPlayer, ui_stepPlayerLabel);
+        e9ui_button_setTheme(ui_btnStepPlayer, e9ui_theme_button_preset_red());
+    } else {
+        e9ui_button_setLabel(ui_btnStepPlayer, "Autostep");
+        e9ui_button_clearTheme(ui_btnStepPlayer);
+    }
+    e9ui_setTooltip(ui_btnStepPlayer, "Autostep: steps by itself so the code, registers and memory can be watched. "
+                                      "Seek back first to watch a recorded run replay. Click: faster (off, 1, 2, 5, 10, "
+                                      "25, 100 steps a second), Shift+click: slower, Ctrl+click: source line / "
+                                      "instruction / step over. Console: autostep <rate> [line|instr|over]");
+}
+
+static void
+ui_stepPlayerClicked(e9ui_context_t *ctx, void *user)
+{
+    (void)ctx;
+    (void)user;
+    SDL_Keymod mods = SDL_GetModState();
+    if (mods & KMOD_CTRL) {
+        step_player_mode_t mode = (step_player_mode_t)(((int)step_player_getMode() + 1) % 3);
+        if (step_player_isActive()) {
+            step_player_start(step_player_getRate(), mode);
+        } else {
+            step_player_setMode(mode);
+        }
+        e9ui_showTransientMessage(step_player_getMode() == STEP_PLAYER_INSTR ? "AUTOSTEP INSTRUCTIONS"
+                                  : (step_player_getMode() == STEP_PLAYER_OVER ? "AUTOSTEP STEP OVER"
+                                                                               : "AUTOSTEP SOURCE LINES"));
+        return;
+    }
+    const int count = (int)(sizeof(ui_stepPlayerRates) / sizeof(ui_stepPlayerRates[0]));
+    int index = 0;
+    if (step_player_isActive()) {
+        double rate = step_player_getRate();
+        index = 1;
+        for (int i = 1; i < count; ++i) {
+            if (ui_stepPlayerRates[i] <= rate + 0.001) {
+                index = i;
+            }
+        }
+    }
+    int back = (mods & KMOD_SHIFT) != 0;
+    index = back ? (index + count - 1) % count : (index + 1) % count;
+    if (index == 0) {
+        step_player_stop(NULL);
+        e9ui_showTransientMessage("AUTOSTEP OFF");
+        return;
+    }
+    step_player_start(ui_stepPlayerRates[index], step_player_getMode());
+    char msg[40];
+    snprintf(msg, sizeof(msg), "AUTOSTEP %g/S", ui_stepPlayerRates[index]);
+    e9ui_showTransientMessage(msg);
+}
+
 static void
 ui_saveState(e9ui_context_t *ctx, void *user)
 {
@@ -1636,6 +1708,12 @@ ui_build(void)
     ui_btnPlaybackSpeed = btn_playback_speed;
     e9ui_header_flow_add(toolbar, btn_playback_speed);
     ui_refreshPlaybackSpeedButton();
+
+    e9ui_component_t *btn_step_player = e9ui_button_make("Autostep", ui_stepPlayerClicked, NULL);
+    e9ui_button_setLargestLabel(btn_step_player, "100/s instr");
+    ui_btnStepPlayer = btn_step_player;
+    e9ui_header_flow_add(toolbar, btn_step_player);
+    ui_refreshStepPlayerButton();
 
     e9ui_component_t *btn_remote = remote_ui_makeButton();   /* NULL when built without remote control */
     if (btn_remote) {
