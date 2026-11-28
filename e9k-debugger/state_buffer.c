@@ -134,7 +134,9 @@ state_buffer_clearFrame(state_frame_t *f)
     if (!f) {
         return;
     }
-    alloc_free(f->payload);
+    if (f->payload) {
+        alloc_free(f->payload);
+    }
     f->payload = NULL;
     f->payload_size = 0;
     f->state_size = 0;
@@ -396,21 +398,39 @@ state_buffer_levelDropTailFromIndex(state_buffer_t *buf, state_buffer_level_t *l
     }
 }
 
+/* The payload of the keyframe about to be dropped, for reuse as the next keyframe (its byte count stays on
+ * the frame until state_buffer_level_dropPrefix drops it). */
+static uint8_t *
+state_buffer_takeKeyframePayload(state_frame_t *first, size_t stateSize)
+{
+    if (!first || !first->is_keyframe || !first->payload || first->payload_size != stateSize) {
+        return NULL;
+    }
+    uint8_t *p = first->payload;
+    first->payload = NULL;
+    return p;
+}
+
+/* `reuse`, when given, is a stateSize buffer the caller no longer needs (the keyframe being dropped):
+ * taking it saves allocating and page-faulting a fresh multi-megabyte buffer. It is freed if unused. */
 static int
 state_buffer_levelConvertToKeyframe(state_buffer_t *buf, state_buffer_level_t *lvl, size_t idx,
-                                     const uint8_t *state, size_t stateSize)
+                                     const uint8_t *state, size_t stateSize, uint8_t *reuse)
 {
     if (!buf || !lvl || !state || stateSize == 0) {
+        if (reuse) {
+            alloc_free(reuse);
+        }
         return 0;
     }
     state_frame_t *f = state_buffer_levelGetFrameAt(lvl, idx);
-    if (!f) {
-        return 0;
+    if (!f || f->is_keyframe) {
+        if (reuse) {
+            alloc_free(reuse);
+        }
+        return f ? 1 : 0;
     }
-    if (f->is_keyframe) {
-        return 1;
-    }
-    uint8_t *payload = (uint8_t*)alloc_alloc(stateSize);
+    uint8_t *payload = reuse ? reuse : (uint8_t*)alloc_alloc(stateSize);
     if (!payload) {
         return 0;
     }
@@ -613,7 +633,8 @@ state_buffer_dropOldestToFit(state_buffer_t *buf, int levelIndex)
                     state_buffer_applyDiffInPlaceFast(work, stateSize, f->payload);
                 }
             }
-            state_buffer_levelConvertToKeyframe(buf, lvl, n, work, stateSize);
+            state_buffer_levelConvertToKeyframe(buf, lvl, n, work, stateSize,
+                                                state_buffer_takeKeyframePayload(first, stateSize));
         }
     }
 
@@ -693,7 +714,8 @@ state_buffer_promoteOldest(state_buffer_t *buf, int levelIndex)
             } else {
                 state_buffer_applyDiffInPlaceFast(work, stateSize, newOldest->payload);
             }
-            state_buffer_levelConvertToKeyframe(buf, src, n, work, stateSize);
+            state_buffer_levelConvertToKeyframe(buf, src, n, work, stateSize,
+                                                state_buffer_takeKeyframePayload(first, stateSize));
         }
     }
 
@@ -706,13 +728,25 @@ state_buffer_trimLevels(state_buffer_t *buf)
     if (!buf) {
         return;
     }
+    /* One thinning step per tier per frame keeps every frame's share small (a step rebuilds and copies a
+     * multi-megabyte keyframe; several in one frame took 20-30 ms and broke real time and sound). A tier
+     * may run a little over its budget meanwhile; only one well over it gets more steps. */
     for (int i = 0; i < STATE_BUFFER_LEVEL_COUNT; ++i) {
         state_buffer_level_t *lvl = &buf->levels[i];
+        int steps = 0;
         while (lvl->maxBytes > 0 && lvl->totalBytes > lvl->maxBytes && lvl->count > 0) {
+            if (steps > 0 && lvl->totalBytes - lvl->maxBytes < lvl->maxBytes / 8) {
+                break;
+            }
+            size_t before = lvl->totalBytes;
             if (i == STATE_BUFFER_LEVEL_COUNT - 1) {
                 state_buffer_dropOldestToFit(buf, i);
             } else {
                 state_buffer_promoteOldest(buf, i);
+            }
+            steps++;
+            if (lvl->totalBytes >= before) {
+                break;   /* nothing could be freed */
             }
         }
     }

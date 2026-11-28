@@ -1310,6 +1310,23 @@ static int save_state_internal (struct zfile *f, const TCHAR *description, int c
 }
 
 #ifdef __LIBRETRO__
+/* E9K_HACK: save into a memory file the caller keeps between saves (from position 0), so a state saved
+ * every frame (e9k's rolling history) does not allocate, zero and free a 3 MB buffer each time.
+ * Returns the number of bytes written, 0 on failure. */
+size_t save_state_to_zfile (struct zfile *f, const TCHAR *description)
+{
+	if (!f)
+		return 0;
+	new_blitter = false;
+	savestate_nodialogs = 0;
+	custom_prepare_savestate ();
+	zfile_fseek (f, 0, SEEK_SET);
+	int v = save_state_internal (f, description, 0, true);
+	size_t written = (size_t)zfile_ftell (f);
+	savestate_state = 0;
+	return v ? written : 0;
+}
+
 struct zfile *save_state (const TCHAR *description, uae_u64 size)
 #else
 int save_state (const TCHAR *filename, const TCHAR *description)

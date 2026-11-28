@@ -33,6 +33,11 @@ Found while testing replay, with the unmodified upstream core:
   complete the restore. It now restores at once and returns.
 - **The first frame after a load was wrong**: a reset put the beam back on line 0, raising the vblank interrupt
   again and ending the frame twice. It now resumes on the line frame-end states are saved on.
+- **DMA recording cost 3-4 ms a frame** (`debug.c`): every frame it rewrote all 1000 lines × 288 slots of
+  records (about 25 MB) field by field. It now clears only the lines that frame touched, copying a blank row.
+  Frame statistics went from about 4.8 to 1.1 ms a frame; the DMA overlay gains the same.
+- **Every save allocated, zero-filled and freed a ~3 MB buffer** (`retro_serialize`): the rolling history saves
+  every frame. The memory file is now kept between saves (`save_state_to_zfile` in `savestate.c`).
 
 Input recordings and smoke baselines made across pauses, steps or state loads with the old core may need
 re-recording. Uninterrupted runs are unchanged: pristine upstream reproduced four recordings made with this
@@ -54,6 +59,10 @@ Built on e9k's existing rolling state buffer (`state_buffer.c`) and seek bar.
 - Replay is **off by default**: the seek bar behaves as upstream (release drops the future, the bar jumps to the
   end) and none of the replay changes above apply. A "Replay" toolbar button (or `history replay on`) turns it
   on; the choice is saved in the debugger settings (`comp.config.replay_enabled`).
+- **No more stalls when the history fills** (`state_buffer.c`, applies with replay off too): thinning old history
+  ran several steps in one frame, each rebuilding a fresh multi-megabyte keyframe, so single frames took
+  20-30 ms once the buffer was full and sound broke up. Now one step per tier per frame (a tier may run up to
+  1/8 over its share meanwhile), and the dropped keyframe's buffer is reused: worst frame about 7-11 ms.
 
 **New console commands**
 

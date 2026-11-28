@@ -247,6 +247,7 @@ extern void restore_ar_finish(void);
 extern void savestate_initsave(const TCHAR *filename, int docompress, int nodialogs, bool save);
 #ifdef __LIBRETRO__
 extern struct zfile *save_state(const TCHAR *description, uae_u64 size);
+extern size_t save_state_to_zfile(struct zfile *f, const TCHAR *description);
 extern void restore_state(void);
 #else
 extern int save_state(const TCHAR *filename, const TCHAR *description);

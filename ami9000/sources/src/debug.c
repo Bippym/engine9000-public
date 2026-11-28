@@ -1431,19 +1431,46 @@ static int dma_record_toggle, dma_record_frame[2];
 static int dma_record_hoffset;
 static int record_dma_maxhpos, record_dma_maxvpos;
 
+/* E9K_HACK: clear only the rows a frame touched (about 315 of 1000 on PAL), copying a blank row,
+ * instead of rewriting all 25 MB field by field every frame: that cost about 3-4 ms a frame
+ * whenever DMA recording was on (frame statistics, DMA overlay). */
+static int dma_record_rows[2] = { NR_DMA_REC_VPOS, NR_DMA_REC_VPOS };
+static struct dma_rec dma_record_blank_row[NR_DMA_REC_HPOS];
+static bool dma_record_blank_ready;
+
+static void record_dma_touch_row(int v)
+{
+	int rows = v + 2;   /* this row and the next, whose writes may come before its hsync */
+	if (rows > NR_DMA_REC_VPOS) {
+		rows = NR_DMA_REC_VPOS;
+	}
+	if (rows > dma_record_rows[dma_record_toggle]) {
+		dma_record_rows[dma_record_toggle] = rows;
+	}
+}
+
 static void record_dma_clear(int r)
 {
 	struct dma_rec *dr = dma_record[r];
-	for (int v = 0; v < NR_DMA_REC_VPOS; v++) {
+	if (!dma_record_blank_ready) {
 		for (int h = 0; h < NR_DMA_REC_HPOS; h++) {
-			struct dma_rec *dr2 = &dr[v * NR_DMA_REC_HPOS + h];
+			struct dma_rec *dr2 = &dma_record_blank_row[h];
 			memset(dr2, 0, sizeof(struct dma_rec));
 			dr2->reg = 0xffff;
 			dr2->hpos = -1;
 			dr2->cf_reg = 0xffff;
 			dr2->addr = 0xffffffff;
 		}
+		dma_record_blank_ready = true;
 	}
+	int rows = dma_record_rows[r];
+	if (rows < 0 || rows > NR_DMA_REC_VPOS) {
+		rows = NR_DMA_REC_VPOS;
+	}
+	for (int v = 0; v < rows; v++) {
+		memcpy(&dr[v * NR_DMA_REC_HPOS], dma_record_blank_row, sizeof(dma_record_blank_row));
+	}
+	dma_record_rows[r] = 0;
 	dma_record_frame[r] = -1;
 }
 
@@ -2466,6 +2493,7 @@ void record_dma_vsync(int vp)
 
 	dr = &dma_record[dma_record_toggle][vp * NR_DMA_REC_HPOS];
 	dr->end = true;
+	record_dma_touch_row(vp);
 
 	record_dma_maxvpos = vp;
 	dma_record_hoffset = 0;
@@ -2499,6 +2527,9 @@ void record_dma_hsync(int lasthpos)
 	if (!dma_record[0])
 		return;
 
+	if (vpos >= 0 && vpos < NR_DMA_REC_VPOS) {
+		record_dma_touch_row(vpos);
+	}
 	lasthpos += dma_record_hoffset;
 	if (lasthpos >= NR_DMA_REC_HPOS || vpos >= NR_DMA_REC_VPOS) {
 		dma_record_hoffset = 0;
@@ -2659,6 +2690,7 @@ void record_dma_write(uae_u16 reg, uae_u32 dat, uae_u32 addr, int hpos, int vpos
 
 	dr = &dma_record[dma_record_toggle][vpos * NR_DMA_REC_HPOS + hpos];
 	dma_record_frame[dma_record_toggle] = vsync_counter;
+	record_dma_touch_row(vpos);
 	if (dr->reg != 0xffff) {
 		dr->cf_reg = reg;
 		dr->cf_dat = dat;
@@ -2769,6 +2801,7 @@ void record_cia_access(int r, int mask, uae_u16 value, bool rw, int hpos, int vp
 
 	dr = &dma_record[dma_record_toggle][vpos * NR_DMA_REC_HPOS + hpos];
 	dma_record_frame[dma_record_toggle] = vsync_counter;
+	record_dma_touch_row(vpos);
 
 	if (dr->ciaphase < 0) {
 		return;
@@ -2796,6 +2829,7 @@ void record_dma_read(uae_u16 reg, uae_u32 addr, int hpos, int vpos, int type, in
 
 	dr = &dma_record[dma_record_toggle][vpos * NR_DMA_REC_HPOS + hpos];
 	dma_record_frame[dma_record_toggle] = vsync_counter;
+	record_dma_touch_row(vpos);
 	if (dr->reg != 0xffff) {
 		if (dr->reg != reg) {
 			dma_conflict(vpos, hp, dr, reg, false);

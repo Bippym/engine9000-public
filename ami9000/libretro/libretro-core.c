@@ -261,6 +261,10 @@ uint8_t video_config_allow_hz_change = 0;
 bool opt_aspect_ratio_locked = false;
 
 struct zfile *retro_deserialize_file = NULL;
+#if E9K_HACK_DEBUGGER_HOST
+static struct zfile *retro_serialize_file = NULL;   /* E9K_HACK: kept between saves (retro_serialize) */
+static size_t retro_serialize_file_size = 0;
+#endif
 static size_t save_state_file_size = 0;
 
 unsigned int retro_devices[RETRO_DEVICES] = {0};
@@ -5436,6 +5440,14 @@ void retro_init(void)
       zfile_fclose(retro_deserialize_file);
       retro_deserialize_file = NULL;
    }
+#if E9K_HACK_DEBUGGER_HOST
+   if (retro_serialize_file)
+   {
+      zfile_fclose(retro_serialize_file);
+      retro_serialize_file = NULL;
+      retro_serialize_file_size = 0;
+   }
+#endif
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_INPUT_BITMASKS, NULL))
       libretro_supports_bitmasks = true;
@@ -9162,6 +9174,14 @@ void retro_unload_game(void)
       zfile_fclose(retro_deserialize_file);
       retro_deserialize_file = NULL;
    }
+#if E9K_HACK_DEBUGGER_HOST
+   if (retro_serialize_file)
+   {
+      zfile_fclose(retro_serialize_file);
+      retro_serialize_file = NULL;
+      retro_serialize_file_size = 0;
+   }
+#endif
 
    if (dc)
       dc_reset(dc);
@@ -9195,6 +9215,36 @@ size_t retro_serialize_size(void)
 
 bool retro_serialize(void *data_, size_t size)
 {
+#if E9K_HACK_DEBUGGER_HOST
+   /* E9K_HACK: reuse one memory file instead of allocating, zero-filling and freeing a ~3 MB buffer on
+    * every save: e9k saves every frame for its rolling history, and that cost about 2-3 ms a frame. */
+   if (retro_serialize_file && retro_serialize_file_size < save_state_file_size)
+   {
+      zfile_fclose(retro_serialize_file);
+      retro_serialize_file = NULL;
+   }
+   if (!retro_serialize_file)
+   {
+      retro_serialize_file = zfile_fopen_empty(NULL, "libretro", (uae_u64)save_state_file_size);
+      retro_serialize_file_size = save_state_file_size;
+   }
+   if (retro_serialize_file)
+   {
+      size_t written = save_state_to_zfile(retro_serialize_file, "libretro");
+      if (written == 0)
+         return false;
+      if (written > save_state_file_size)
+         save_state_file_size = written;   /* retro_serialize_size reports the larger size from now on */
+      if (written > size)
+         return false;
+      zfile_fseek(retro_serialize_file, 0, SEEK_SET);
+      if (zfile_fread(data_, 1, written, retro_serialize_file) != written)
+         return false;
+      if (size > written)
+         memset((uae_u8 *)data_ + written, 0, size - written);
+      return true;
+   }
+#endif
    struct zfile *state_file = save_state("libretro", (uae_u64)save_state_file_size);
    bool success = false;
 
