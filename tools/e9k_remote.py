@@ -95,7 +95,11 @@ def _debugger_exe():
     if exe:
         return exe
     name = "e9k-debugger.exe" if os.name == "nt" else "e9k-debugger"
-    return os.path.join(DEBUGGER_DIR, name)
+    exe = os.path.join(DEBUGGER_DIR, name)
+    packaged = os.path.join(REPO_DIR, name)   # a release package: tools/ sits beside the exe
+    if not os.path.isfile(exe) and os.path.isfile(packaged):
+        return packaged
+    return exe
 
 
 def _session_dir(port):
@@ -332,6 +336,8 @@ def _prepare(args, session, isolate_config, isolate_disks, system_dir, headless,
         os.makedirs(appdata, exist_ok=True)
         env["APPDATA"] = appdata
         env["HOME"] = appdata
+        # named outright too: it beats a portable e9k-debugger.cfg beside a packaged exe
+        env["E9K_CONFIG_FILE"] = os.path.join(appdata, "e9k-debugger.cfg")
     return exe, args, env, session, copied, live
 
 

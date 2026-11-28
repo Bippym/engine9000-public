@@ -3,6 +3,10 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   portable mode: an e9k-debugger.cfg beside the executable is used instead of the user's;
+ *   $E9K_CONFIG_FILE names the settings file outright (the remote-control tools isolate runs with it).
+ *
  * See COPYING for license details
  */
 
@@ -601,6 +605,19 @@ debugger_configPath(void)
                 return pathbuf;
             }
         }
+    }
+    /* An explicit settings file wins (tools/e9k_remote.py gives each run its own). */
+    const char *explicitPath = getenv("E9K_CONFIG_FILE");
+    if (explicitPath && *explicitPath) {
+        return (char *)explicitPath;
+    }
+    /* Portable mode: a settings file beside the executable (even an empty one) is used instead of the
+     * user's, so a copy unpacked from a package neither reads nor changes the installed one's settings. */
+    char exeDir[1024];
+    if (debugger_platform_getExeDir(exeDir, sizeof(exeDir)) &&
+        debugger_platform_pathJoin(pathbuf, sizeof(pathbuf), exeDir, "e9k-debugger.cfg") &&
+        debugger_platform_configExists(pathbuf)) {
+        return pathbuf;
     }
     return debugger_defaultConfigPath();
 }

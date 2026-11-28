@@ -27,7 +27,9 @@ before relinking. Outputs: `e9k-debugger/e9k-debugger(.exe)` and `e9k-debugger/s
 - Neo Geo needs a BIOS in the system folder and Amiga a Kickstart ROM; neither is in the repo.
   Mega Drive needs no BIOS. `.uae` configs name the Kickstart with `puae_kickstart=` and disks
   with `floppy0=`, `filesystem2=`, `hardfile2=`.
-- e9k saves its settings to `%APPDATA%\e9k-debugger.cfg` (or `~/.e9k-debugger.cfg`) on exit. Never
+- e9k saves its settings to `%APPDATA%\e9k-debugger.cfg` (or `~/.e9k-debugger.cfg`) on exit, unless
+  `$E9K_CONFIG_FILE` names a file or an `e9k-debugger.cfg` sits beside the exe (portable mode; release
+  packages ship an empty one). Never
   let test runs touch the user's: use `tools/e9k-ctl.py launch` / `e9k_launch`, which give each
   run its own settings file and floppy copies. Hard drive folders and HDFs run in place (listed
   as `live_hard_drives`); say so when a game may write to them.
