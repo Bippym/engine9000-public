@@ -49,6 +49,11 @@ frame_stats_usualUpdate(uint64_t lo, uint64_t hi);
 int
 frame_stats_findEpisodes(uint64_t lo, uint64_t hi, int usual, frame_stats_episode_t *out, int max);
 
+/* Episode `number` (1 = oldest) of lo..hi into `out`. Returns how many episodes there are, or 0 when
+ * `number` is not one of them. */
+int
+frame_stats_getEpisode(uint64_t lo, uint64_t hi, int number, frame_stats_episode_t *out);
+
 /* One line on how the episode differs from the frames around it, such as
  * "blitter 22%->41%, copper writes x3.1". */
 void

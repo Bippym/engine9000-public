@@ -42,6 +42,9 @@ typedef struct {
     int profileCount;
     unsigned long long profileSamples;
     frame_stats_profile_entry_t profile[FRAME_STATS_REPORT_TOP_FUNCS];
+    double profileBase[FRAME_STATS_REPORT_TOP_FUNCS];   /* the same functions' share just before (or after) it */
+    int haveProfileBase;
+    uint64_t baseFrom, baseTo;
     char profileNote[160];
 } frame_stats_report_ep_t;
 
@@ -431,10 +434,18 @@ frame_stats_report_writeJson(const char *path, frame_stats_report_ep_t *eps, int
             for (int k = 0; k < e->profileCount; ++k) {
                 fprintf(fp, "%s{\"name\":", k ? "," : "");
                 frame_stats_report_json(fp, e->profile[k].name);
-                fprintf(fp, ",\"pct\":%.2f,\"samples\":%llu,\"cycles\":%llu}", e->profile[k].pct, e->profile[k].samples,
+                fprintf(fp, ",\"pct\":%.2f,\"samples\":%llu,\"cycles\":%llu", e->profile[k].pct, e->profile[k].samples,
                         e->profile[k].cycles);
+                if (e->haveProfileBase) {
+                    fprintf(fp, ",\"base_pct\":%.2f", e->profileBase[k]);
+                }
+                fputc('}', fp);
             }
             fputc(']', fp);
+            if (e->haveProfileBase) {
+                fprintf(fp, ",\"profile_base_frames\":[%llu,%llu]", (unsigned long long)e->baseFrom,
+                        (unsigned long long)e->baseTo);
+            }
         }
         if (e->profileNote[0]) {
             fprintf(fp, ",\"profile_note\":");
@@ -612,11 +623,21 @@ frame_stats_report_writeHtml(const char *path, frame_stats_report_ep_t **ranked,
             }
         }
         if (e->profiled) {
-            fprintf(fp, "<table><tr><th>where the CPU spent its time</th><th>%%</th></tr>\n");
+            if (e->haveProfileBase) {
+                fprintf(fp, "<table><tr><th>where the CPU spent its time</th><th>around %%</th><th>during %%</th><th>change</th></tr>\n");
+            } else {
+                fprintf(fp, "<table><tr><th>where the CPU spent its time</th><th>%%</th></tr>\n");
+            }
             for (int k = 0; k < e->profileCount; ++k) {
                 fputs("<tr><td>", fp);
                 frame_stats_report_html(fp, e->profile[k].name);
-                fprintf(fp, "</td><td>%.1f</td></tr>\n", e->profile[k].pct);
+                if (e->haveProfileBase) {
+                    double d = e->profile[k].pct - e->profileBase[k];
+                    fprintf(fp, "</td><td>%.1f</td><td>%.1f</td><td%s>%+.1f</td></tr>\n", e->profileBase[k], e->profile[k].pct,
+                            d >= 2.0 ? " class=\"up\"" : (d <= -2.0 ? " class=\"down\"" : ""), d);
+                } else {
+                    fprintf(fp, "</td><td>%.1f</td></tr>\n", e->profile[k].pct);
+                }
             }
             fprintf(fp, "</table><div class=\"muted\">%llu samples</div>\n", e->profileSamples);
         }
@@ -764,6 +785,35 @@ frame_stats_writeReport(const char *path, const frame_stats_report_options_t *op
                     if (n >= 0) {
                         e->profiled = 1;
                         e->profileCount = n;
+                        /* the normal frames before it (else after it), to show what grew */
+                        uint64_t ctx = (uint64_t)(FRAME_STATS_REPORT_CONTEXT_SECONDS * videoFps);
+                        int haveBase = 0;
+                        if (e->ep.start > info.oldestFrameNo + 25) {
+                            e->baseTo = e->ep.start - 1;
+                            e->baseFrom = e->ep.start > info.oldestFrameNo + ctx ? e->ep.start - ctx : info.oldestFrameNo;
+                            haveBase = 1;
+                        } else if (e->ep.end + 25 < info.newestFrameNo) {
+                            e->baseFrom = e->ep.end + 1;
+                            e->baseTo = e->ep.end + ctx < info.newestFrameNo ? e->ep.end + ctx : info.newestFrameNo;
+                            haveBase = 1;
+                        }
+                        static frame_stats_profile_entry_t base[200];
+                        char baseErr[160];
+                        int bn = haveBase ? frame_stats_profileFrames(e->baseFrom, e->baseTo, base, 200, NULL, baseErr,
+                                                                      sizeof(baseErr))
+                                          : -1;
+                        if (bn >= 0) {
+                            e->haveProfileBase = 1;
+                            for (int k = 0; k < n; ++k) {
+                                e->profileBase[k] = 0.0;
+                                for (int b = 0; b < bn; ++b) {
+                                    if (strcmp(base[b].name, e->profile[k].name) == 0) {
+                                        e->profileBase[k] = base[b].pct;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

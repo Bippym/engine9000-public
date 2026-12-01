@@ -25,27 +25,6 @@
 
 #define FRAME_STATS_PROFILE_MAX_FRAMES 30000u   /* 10 minutes of PAL frames */
 
-static void
-frame_stats_profile_key(uint32_t pc, const char *location, char *out, size_t cap)
-{
-    char desc[160];
-    if (module_describeAddrEx(pc, desc, (int)sizeof(desc), NULL)) {
-        char *cut = strchr(desc, '+');
-        if (cut) {
-            *cut = '\0';
-        }
-        cut = strchr(desc, '.');
-        if (cut && cut != desc) {
-            *cut = '\0';   /* locals fold into their routine */
-        }
-        snprintf(out, cap, "%s", desc);
-    } else if (location && *location) {
-        snprintf(out, cap, "%s", location);
-    } else {
-        snprintf(out, cap, "$%06X", (unsigned)pc);
-    }
-}
-
 static int
 frame_stats_profile_compare(const void *a, const void *b)
 {
@@ -77,11 +56,13 @@ frame_stats_profile_corePaused(void)
 }
 
 int
-frame_stats_profileFrames(uint64_t from, uint64_t to, frame_stats_profile_entry_t *out, int max,
-                          unsigned long long *outTotalSamples, char *err, size_t errCap)
+frame_stats_profileFramesRaw(uint64_t from, uint64_t to, analyse_profile_sample_entry **outEntries, size_t *outCount,
+                             char *err, size_t errCap)
 {
-    if (outTotalSamples) {
-        *outTotalSamples = 0;
+    *outEntries = NULL;
+    *outCount = 0;
+    if (err && errCap) {
+        err[0] = '\0';
     }
     if (!debugger.libretro.enabled) {
         return frame_stats_profile_fail(err, errCap, "no core loaded");
@@ -146,7 +127,76 @@ frame_stats_profileFrames(uint64_t from, uint64_t to, frame_stats_profile_entry_
     analyse_profile_sample_entry *entries = NULL;
     size_t count = 0;
     if (!analyse_profileSnapshot(&entries, &count)) {
+        entries = NULL;
         count = 0;
+    }
+    *outEntries = entries;
+    *outCount = count;
+
+    input_journal_setReplay(replayWas);   /* back where we were, as the user's setting has it */
+    (void)time_travel_seek(back, &restored);
+    if (reached < want && err && errCap) {
+        snprintf(err, errCap, "stopped early at frame %llu (breakpoint or watchpoint)", (unsigned long long)reached);
+    }
+    return 1;
+}
+
+void
+frame_stats_profileFree(analyse_profile_sample_entry *entries)
+{
+    if (entries) {
+        analyse_profileSnapshotFree(entries);
+    }
+}
+
+void
+frame_stats_profileKey(uint32_t pc, const char *location, const char *file, int line, int group, char *out, size_t cap)
+{
+    if (group == FRAME_STATS_PROFILE_GROUP_LINE && file && *file && line > 0) {
+        const char *base = file;
+        for (const char *c = file; *c; ++c) {
+            if (*c == '/' || *c == '\\') {
+                base = c + 1;
+            }
+        }
+        snprintf(out, cap, "%s:%d", base, line);
+        return;
+    }
+    if (group == FRAME_STATS_PROFILE_GROUP_PC || group == FRAME_STATS_PROFILE_GROUP_LINE) {
+        snprintf(out, cap, "$%06X", (unsigned)pc);
+        return;
+    }
+    char desc[160];
+    if (module_describeAddrEx(pc, desc, (int)sizeof(desc), NULL)) {
+        char *cut = strchr(desc, '+');
+        if (cut) {
+            *cut = '\0';
+        }
+        if (group == FRAME_STATS_PROFILE_GROUP_FUNCTION) {
+            cut = strchr(desc, '.');
+            if (cut && cut != desc) {
+                *cut = '\0';   /* locals fold into their routine */
+            }
+        }
+        snprintf(out, cap, "%s", desc);
+    } else if (location && *location) {
+        snprintf(out, cap, "%s", location);
+    } else {
+        snprintf(out, cap, "$%06X", (unsigned)pc);
+    }
+}
+
+int
+frame_stats_profileFrames(uint64_t from, uint64_t to, frame_stats_profile_entry_t *out, int max,
+                          unsigned long long *outTotalSamples, char *err, size_t errCap)
+{
+    if (outTotalSamples) {
+        *outTotalSamples = 0;
+    }
+    analyse_profile_sample_entry *entries = NULL;
+    size_t count = 0;
+    if (!frame_stats_profileFramesRaw(from, to, &entries, &count, err, errCap)) {
+        return -1;
     }
     frame_stats_profile_entry_t *groups =
         count ? (frame_stats_profile_entry_t *)calloc(count, sizeof(*groups)) : NULL;
@@ -154,7 +204,8 @@ frame_stats_profileFrames(uint64_t from, uint64_t to, frame_stats_profile_entry_
     unsigned long long totalSamples = 0, totalCycles = 0;
     for (size_t i = 0; groups && i < count; ++i) {
         char key[96];
-        frame_stats_profile_key(entries[i].pc & 0x00ffffffu, entries[i].location, key, sizeof(key));
+        frame_stats_profileKey(entries[i].pc & 0x00ffffffu, entries[i].location, entries[i].file, entries[i].line,
+                               FRAME_STATS_PROFILE_GROUP_FUNCTION, key, sizeof(key));
         totalSamples += entries[i].samples;
         totalCycles += entries[i].cycles;
         size_t g = 0;
@@ -168,9 +219,7 @@ frame_stats_profileFrames(uint64_t from, uint64_t to, frame_stats_profile_entry_
         groups[g].samples += entries[i].samples;
         groups[g].cycles += entries[i].cycles;
     }
-    if (entries) {
-        analyse_profileSnapshotFree(entries);
-    }
+    frame_stats_profileFree(entries);
     if (totalCycles == 0) {
         for (size_t g = 0; g < groupCount; ++g) {
             groups[g].cycles = groups[g].samples;   /* sort and share by samples */
@@ -189,14 +238,6 @@ frame_stats_profileFrames(uint64_t from, uint64_t to, frame_stats_profile_entry_
     free(groups);
     if (outTotalSamples) {
         *outTotalSamples = totalSamples;
-    }
-
-    input_journal_setReplay(replayWas);   /* back where we were, as the user's setting has it */
-    (void)time_travel_seek(back, &restored);
-    if (reached < want && err && errCap) {
-        snprintf(err, errCap, "stopped early at frame %llu (breakpoint or watchpoint)", (unsigned long long)reached);
-    } else if (err && errCap) {
-        err[0] = '\0';
     }
     return n;
 }

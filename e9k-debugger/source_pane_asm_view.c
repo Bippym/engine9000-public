@@ -3,6 +3,9 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified December 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   a marked address (source_pane_markAddress) is highlighted; profile heat (profile_heat.c).
+ *
  * See COPYING for license details
  */
 
@@ -10,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
 
 #include "e9ui.h"
 #include "base_map.h"
@@ -22,6 +26,9 @@
 #include "source_cpr.h"
 #include "source_pane_internal.h"
 #include "source_z80.h"
+#include "profile_heat.h"
+
+static uint32_t source_pane_asm_view_markAddr;   /* 0: none */
 
 /* Set to 0 to restore the old snapshot-while-running behavior for ASM/HEX. */
 static int source_pane_asm_view_enableLiveViews = 0;
@@ -768,6 +775,17 @@ source_pane_asm_view_renderAsm(e9ui_component_t *self, e9ui_context_t *ctx)
             SDL_Rect hl = { area.x + 2, y - 2, area.w - 4, metrics.lineHeight + 4 };
             SDL_RenderFillRect(ctx->renderer, &hl);
         }
+        if (source_pane_asm_view_markAddr && (uint32_t)(a & 0x00ffffffu) == source_pane_asm_view_markAddr) {
+            SDL_Rect mk = { area.x + 2, y - 2, area.w - 4, metrics.lineHeight + 4 };
+            if (i != curRow) {
+                SDL_SetRenderDrawColor(ctx->renderer, 105, 80, 20, 255);
+                SDL_RenderFillRect(ctx->renderer, &mk);
+            }
+            SDL_SetRenderDrawColor(ctx->renderer, 255, 200, 60, 255);
+            SDL_RenderDrawRect(ctx->renderer, &mk);
+        }
+        profile_heat_drawRow(ctx->renderer, useFont, area.x + 2, y - 2, area.w - 4, metrics.lineHeight + 4,
+                             profile_heat_pc((uint32_t)a));
         char abuf[32];
         snprintf(abuf, sizeof(abuf), "%0*llX", hexw, (unsigned long long)a);
         int nw = 0;
@@ -1182,4 +1200,10 @@ source_pane_asm_view_addressSubmitted(e9ui_context_t *ctx, void *user)
     }
 
     source_pane_asm_view_setAsmAnchorLocked(st, resolved);
+}
+
+void
+source_pane_markAddress(uint32_t addr)
+{
+    source_pane_asm_view_markAddr = addr & 0x00ffffffu;
 }

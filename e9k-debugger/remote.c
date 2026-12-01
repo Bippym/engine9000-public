@@ -1293,7 +1293,7 @@ remote_cmdStats(int argc, char **argv)
         }
         int total = frame_stats_findEpisodes(oldest, newest, 0, NULL, 0);
         frame_stats_episode_t ep;
-        if ((int)number > total || frame_stats_findEpisodes(oldest, newest, 0, &ep, total - (int)number + 1) != total) {
+        if (!frame_stats_getEpisode(oldest, newest, (int)number, &ep)) {
             char msg[96];
             snprintf(msg, sizeof(msg), "no episode %u (there are %d)", (unsigned)number, total);
             remote_replyError(msg);
@@ -1307,9 +1307,31 @@ remote_cmdStats(int argc, char **argv)
             remote_replyError(err);
             return;
         }
+        /* the normal frames just before it (else after it), to show what grew */
+        state_buffer_info_t hinfo;
+        state_buffer_getInfo(&hinfo);
+        double vfps = libretro_host_getTimingFps();
+        uint64_t ctx = (uint64_t)(3.0 * (vfps >= 1.0 ? vfps : 50.0));
+        uint64_t bFrom = 0, bTo = 0;
+        int haveBase = 0;
+        if (ep.start > hinfo.oldestFrameNo + 25) {
+            bTo = ep.start - 1;
+            bFrom = ep.start > hinfo.oldestFrameNo + ctx ? ep.start - ctx : hinfo.oldestFrameNo;
+            haveBase = 1;
+        } else if (ep.end + 25 < hinfo.newestFrameNo) {
+            bFrom = ep.end + 1;
+            bTo = ep.end + ctx < hinfo.newestFrameNo ? ep.end + ctx : hinfo.newestFrameNo;
+            haveBase = 1;
+        }
+        static frame_stats_profile_entry_t base[200];
+        char baseErr[160];
+        int bn = haveBase ? frame_stats_profileFrames(bFrom, bTo, base, 200, NULL, baseErr, sizeof(baseErr)) : -1;
         remote_str_t s = {0};
         remote_strAppendf(&s, "{\"ok\":true,\"number\":%u,\"start\":%llu,\"end\":%llu,\"samples\":%llu", (unsigned)number,
                           (unsigned long long)ep.start, (unsigned long long)ep.end, samples);
+        if (bn >= 0) {
+            remote_strAppendf(&s, ",\"base_frames\":[%llu,%llu]", (unsigned long long)bFrom, (unsigned long long)bTo);
+        }
         if (err[0]) {
             remote_strAppend(&s, ",\"note\":");
             remote_strAppendJsonString(&s, err);
@@ -1318,8 +1340,19 @@ remote_cmdStats(int argc, char **argv)
         for (int i = 0; i < n; ++i) {
             remote_strAppendf(&s, "%s{\"name\":", i ? "," : "");
             remote_strAppendJsonString(&s, top[i].name);
-            remote_strAppendf(&s, ",\"pct\":%.2f,\"samples\":%llu,\"cycles\":%llu}", top[i].pct, top[i].samples,
+            remote_strAppendf(&s, ",\"pct\":%.2f,\"samples\":%llu,\"cycles\":%llu", top[i].pct, top[i].samples,
                               top[i].cycles);
+            if (bn >= 0) {
+                double bp = 0.0;
+                for (int b = 0; b < bn; ++b) {
+                    if (strcmp(base[b].name, top[i].name) == 0) {
+                        bp = base[b].pct;
+                        break;
+                    }
+                }
+                remote_strAppendf(&s, ",\"base_pct\":%.2f,\"change\":%.2f", bp, top[i].pct - bp);
+            }
+            remote_strAppend(&s, "}");
         }
         remote_strAppend(&s, "]");
         remote_sendReply(&s);

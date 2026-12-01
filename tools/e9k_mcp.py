@@ -196,7 +196,7 @@ TOOLS = [
           "pause stops recording (keeps what was recorded, full speed again); record starts a fresh recording (clears the stats and the time-travel history, so both cover only what follows: start it when the part to test begins); "
           "episodes lists the slowdowns (stretches slower than usual, newest last) each against the frames around it: bus busier "
           "(DMA starves the CPU) or not (more CPU work), the owners and register writes that changed, and game debug-text markers; "
-          "profile replays episode `number` from the time-travel history with the profiler on and returns its busiest functions; "
+          "profile replays episode `number` (and the normal frames before it) from the time-travel history with the profiler on and returns its busiest functions with pct, base_pct and change (sort by change: what grew is usually the cause); "
           "export writes every frame to a CSV file (path); report writes the whole log as path.html (summary, chart, each episode "
           "ranked by frames lost with its bus table, blits, interrupts, swap line, a picture of its slowest frame and a profile) "
           "and path.json (shots/profile: how many of the worst episodes get a picture / a profile, default 10 / 5); "

@@ -3,6 +3,9 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified December 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   source_pane_markAddress().
+ *
  * See COPYING for license details
  */
 
@@ -48,6 +51,11 @@ source_pane_submitAddress(e9ui_component_t *comp, e9ui_context_t *ctx, uint32_t 
 
 void
 source_pane_openSourceLocation(e9ui_component_t *comp, e9ui_context_t *ctx, const char *file, int line);
+
+/* Highlight `addr` in the disassembly (amber, apart from the current PC) until another address is
+ * marked or source_pane_markAddress is given 0: the place a tool sent the pane to. */
+void
+source_pane_markAddress(uint32_t addr);
 
 int
 source_pane_getCurrentFile(e9ui_component_t *comp, char *out, size_t cap);

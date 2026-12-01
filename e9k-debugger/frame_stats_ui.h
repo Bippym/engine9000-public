@@ -54,3 +54,8 @@ frame_stats_ui_makeButton(struct e9ui_component *focusTarget);
 
 void
 frame_stats_ui_refreshButton(void);
+
+/* Select slowdown episode `number` (1 = oldest): shade it on the chart and put it in view; with `seek`,
+ * also seek to its start (about a fifth of a second). Used by the MORE DETAIL window. */
+void
+frame_stats_ui_selectEpisode(int number, int seek);

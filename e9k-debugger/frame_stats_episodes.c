@@ -231,6 +231,29 @@ frame_stats_findEpisodes(uint64_t lo, uint64_t hi, int usual, frame_stats_episod
     return (int)count;
 }
 
+int
+frame_stats_getEpisode(uint64_t lo, uint64_t hi, int number, frame_stats_episode_t *out)
+{
+    int total = frame_stats_findEpisodes(lo, hi, 0, NULL, 0);
+    if (number < 1 || number > total || !out) {
+        return 0;
+    }
+    /* the newest (total - number + 1) start with the one wanted */
+    int want = total - number + 1;
+    frame_stats_episode_t *eps = (frame_stats_episode_t *)calloc((size_t)want, sizeof(*eps));
+    if (!eps) {
+        return 0;
+    }
+    int got = frame_stats_findEpisodes(lo, hi, 0, eps, want);
+    if (got != total) {
+        free(eps);
+        return 0;
+    }
+    *out = eps[0];
+    free(eps);
+    return total;
+}
+
 typedef struct {
     double weight;
     char text[64];

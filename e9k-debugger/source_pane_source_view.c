@@ -3,6 +3,9 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified December 2026 by Mark Green (github.com/Bippym/engine9000-public):
+ *   profile heat on source lines (profile_heat.c).
+ *
  * See COPYING for license details
  */
 
@@ -22,6 +25,7 @@
 #include "source_pane_internal.h"
 #include "source_z80.h"
 #include "syntax_highlight.h"
+#include "profile_heat.h"
 
 typedef struct source_pane_source_window {
     TTF_Font *font;
@@ -890,6 +894,8 @@ source_pane_source_view_render(e9ui_component_t *self, e9ui_context_t *ctx)
             SDL_Rect hl = { self->bounds.x + 2, y - 2, self->bounds.w - 4, lineHeight + 4 };
             SDL_RenderFillRect(ctx->renderer, &hl);
         }
+        profile_heat_drawRow(ctx->renderer, view.font, self->bounds.x + 2, y - 2, self->bounds.w - 4, lineHeight + 4,
+                             profile_heat_line(path, lineNo));
         if (st->searchActive && st->searchMatchValid && lineNo == st->searchMatchLine) {
             SDL_bool hadTextClip = SDL_FALSE;
             SDL_Rect prevTextClip = {0};

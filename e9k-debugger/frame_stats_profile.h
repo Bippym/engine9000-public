@@ -13,6 +13,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "analyse.h"
+
 typedef struct frame_stats_profile_entry {
     char name[96];                 /* module symbol (locals folded in), source location, or $PC */
     unsigned long long samples;
@@ -25,3 +27,25 @@ typedef struct frame_stats_profile_entry {
 int
 frame_stats_profileFrames(uint64_t from, uint64_t to, frame_stats_profile_entry_t *out, int max,
                           unsigned long long *outTotalSamples, char *err, size_t errCap);
+
+/* The same replay, handing back every sampled address (pc, samples, cycles, location, source file and
+ * line, source text); free with frame_stats_profileFree. Returns 1, or 0 with a reason in `err`
+ * (`err` also notes a replay a breakpoint cut short). */
+int
+frame_stats_profileFramesRaw(uint64_t from, uint64_t to, analyse_profile_sample_entry **outEntries, size_t *outCount,
+                             char *err, size_t errCap);
+
+void
+frame_stats_profileFree(analyse_profile_sample_entry *entries);
+
+enum {
+    FRAME_STATS_PROFILE_GROUP_FUNCTION = 0,   /* module symbol, locals folded into their routine */
+    FRAME_STATS_PROFILE_GROUP_LABEL,          /* module symbol, locals kept */
+    FRAME_STATS_PROFILE_GROUP_LINE,           /* source file:line */
+    FRAME_STATS_PROFILE_GROUP_PC,
+    FRAME_STATS_PROFILE_GROUPS
+};
+
+/* The name an address is grouped under. */
+void
+frame_stats_profileKey(uint32_t pc, const char *location, const char *file, int line, int group, char *out, size_t cap);

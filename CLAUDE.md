@@ -82,8 +82,13 @@ a third to half slower; an unchanged picture is not a new game frame), `stats sl
 **Stats** button (beside Chipset Log; pulses red while recording, also with the chart closed) or console
 `stats on` opens a floating chart window (bus owners stacked to the whole bus with a bus-busy line, or lines; game frame rate; slow game frames in red; legend toggles; click to seek; 10 s span that
 scrolls, `stats span`, Pause/Record button / `stats pause|record` (record clears stats and history), wheel zoom, Shift+wheel pan, overview strip; `stats keep` sets how much is kept). Slowdown log: `stats episodes` lists stretches slower than usual, each against the
-frames around it (bus busier or not, owners and writes that changed, markers); the chart's **Episodes** list (click: seek
-there, right-click: profile), `stats profile <#>` replays one from history with the profiler on (`frame_stats_profile.c`),
+frames around it (bus busier or not, owners and writes that changed, markers); the chart's **More detail** button,
+right-click on the chart or `stats slowdowns` opens the MORE DETAIL window (`frame_stats_profile_ui.c`): the episodes, a
+details pane for the selected one (fps, frames lost, bus and owners, blits, writes, interrupts, swap line, likely cause,
+markers, what grew in CPU time), and an episode's arrow profiles it: `stats profile <#>` replays it and the frames before it
+from history with the profiler on (`frame_stats_profile.c`); functions/labels/lines/addresses during against around and the
+change, rows open to their hottest lines, click: source pane, right-click: disassembly, breakpoint, copy, seek or autostep
+from the episode's start; the selected profile shows as heat in the source and disassembly views (`profile_heat.c`),
 `stats export f.csv`, `stats markers [prefix]` (game debug text as chart markers) (`frame_stats_episodes.c`); `stats report f`
 (chart **Export** button) writes f.html + f.json with every episode's figures, pictures and profiles (`frame_stats_report.c`),
 `tools/e9k_stats_compare.py a.json b.json` (MCP `e9k_stats action=compare`) compares two runs. Records also count blits, blit

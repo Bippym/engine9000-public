@@ -17,6 +17,8 @@
 #include "frame_stats_episodes.h"
 #include "frame_stats_profile.h"
 #include "frame_stats_report.h"
+#include "frame_stats_profile_ui.h"
+#include "e9ui.h"
 #include "frame_stats_ui.h"
 #include "libretro_host.h"
 
@@ -61,7 +63,7 @@ console_cmd_stats_episode(int number, frame_stats_episode_t *out, int *outTotal)
     if (number < 1 || number > total) {
         return 0;
     }
-    return frame_stats_findEpisodes(lo, hi, 0, out, total - number + 1) == total;
+    return frame_stats_getEpisode(lo, hi, number, out) != 0;
 }
 
 static void
@@ -101,6 +103,10 @@ console_cmd_stats_printEpisodes(int want)
 static int
 console_cmd_stats_profile(int number)
 {
+    if (e9ui && e9ui->ctx.renderer) {
+        /* the profiler window: during against around, click to source */
+        return frame_stats_profile_ui_openEpisode(number);
+    }
     frame_stats_episode_t ep;
     int total = 0;
     if (!console_cmd_stats_episode(number, &ep, &total)) {
@@ -201,6 +207,13 @@ console_cmd_stats_command(int argc, char **argv)
                 return 0;
             }
             debug_printf("stats: wrote %ld frames to %s", rows, argv[2]);
+            return 1;
+        } else if (strcmp(argv[1], "slowdowns") == 0) {
+            if (frame_stats_profile_ui_isOpen()) {
+                frame_stats_profile_ui_close();
+            } else if (!frame_stats_profile_ui_open()) {
+                debug_error("stats: no window (headless?)");
+            }
             return 1;
         } else if (strcmp(argv[1], "report") == 0) {
             frame_stats_report_options_t opt = { 10, 5 };

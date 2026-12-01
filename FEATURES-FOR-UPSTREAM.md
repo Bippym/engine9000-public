@@ -201,8 +201,12 @@ fresh one (statistics and history cover only what follows). `stats keep <seconds
 list find the stretches where the game ran slower than usual and compare each with the normal frames around it:
 whether the bus got busier (DMA starving the CPU) or not (more CPU work), which owners and register writes
 changed, and the game's debug-text lines at the time (markers, also drawn on the chart). Click an episode to go
-there; right-click (or `stats profile <#>`) replays it from the time-travel history with the profiler on and lists
-the busiest functions. `stats export` writes every frame to CSV. `stats report` (the chart's Export button) writes the
+there; right-click (or `stats profile <#>`) replays it and the normal frames before it from the time-travel history
+with the profiler on, in the MORE DETAIL window (the chart's More detail button, or right-click on the chart): a
+details pane for the selected episode, and under it one row per function (or label, line, address) with its share during,
+around and the change (sorted by change: what grew is usually the cause), rows that open to their hottest source lines,
+click to show it in the source pane, right-click for disassembly, a breakpoint, copying the address, or seeking or
+autostepping from the episode's start. `stats export` writes every frame to CSV. `stats report` (the chart's Export button) writes the
 whole log as an HTML page and JSON: summary, chart, the episodes ranked by frames lost, each with a table of figures
 around against during (bus by owner, blits and their size, register writes, interrupts, the line of the buffer swap),
 a picture of its slowest frame and a profile; `tools/e9k_stats_compare.py` compares two reports (before and after a

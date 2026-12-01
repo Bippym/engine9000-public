@@ -160,7 +160,7 @@ endif
 SRCS += syntax_highlight.c syntax_highlight_asm.c
 SRCS += input_journal.c time_travel.c console_cmd_history.c step_player.c
 SRCS += module.c console_cmd_module.c
-SRCS += frame_stats.c frame_stats_episodes.c frame_stats_profile.c frame_stats_report.c frame_stats_ui.c console_cmd_stats.c amiga_logger.c
+SRCS += frame_stats.c frame_stats_episodes.c frame_stats_profile.c frame_stats_profile_ui.c frame_stats_report.c profile_heat.c frame_stats_ui.c console_cmd_stats.c amiga_logger.c
 SRCS += loop_timing.c
 ifeq ($(E9K_ENABLE_REMOTE),1)
 SRCS += remote.c remote_ui.c
