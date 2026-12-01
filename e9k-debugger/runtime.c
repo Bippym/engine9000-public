@@ -6,7 +6,7 @@
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
  *   remote_poll(), debug-console text to the remote log, time-travel hooks,
  *   main loop timing, catch-up frames and audio-queue pacing (runtime_runRealTimeFrames);
- *   playback speed (runtime_setPlaybackSpeed); step player hooks.
+ *   playback speed (runtime_setPlaybackSpeed); step player hooks; debug text to frame-stats markers.
  *
  * See COPYING for license details
  */
@@ -37,6 +37,7 @@
 #include "time_travel.h"
 #include "loop_timing.h"
 #include "step_player.h"
+#include "frame_stats.h"
 
 static void
 runtime_executeNextFrame(void);
@@ -68,6 +69,7 @@ runtime_drainDebugText(void)
                 if (dbgLineLen > 0) {
                     linebuf_push(&debugger.console, dbgLine);
                     remote_onDebugOutput(0, dbgLine);
+                    frame_stats_noteText(debugger.frameCounter, dbgLine);
                 }
                 smoke_test_captureDiskRead(dbgLine, debugger.frameCounter);
                 dbgLineLen = 0;
@@ -183,8 +185,8 @@ runtime_executeFrame(debugger_run_mode_t mode, int restoreFrame)
         state_buffer_restoreFrameNo(restoreFrame);
     }
     _libretro_host_runOnce();
-    if (debugger.smokeDiskFramesPath[0]) {
-        runtime_drainDebugText();
+    if (debugger.smokeDiskFramesPath[0] || frame_stats_isRecording()) {
+        runtime_drainDebugText();   /* each frame: markers carry the frame the text appeared on */
     }
 }
 

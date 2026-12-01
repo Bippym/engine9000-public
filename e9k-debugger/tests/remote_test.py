@@ -489,6 +489,35 @@ def test_amiga_stats(c, work, kickstarts, kickstart_file):
         c.check("stats: console command reports game frames", any("game frames" in l for l in out), str(out))
         slow = c.ok("stats slow", "stats slow 3").get("slow", [])
         c.check("stats: slow lists long game frames", len(slow) == 3 and slow[0].get("video_frames", 0) >= 2, str(slow[:1]))
+        eps = c.ok("stats episodes", "stats episodes")
+        summaries = [e.get("summary", "") for e in eps.get("episodes", [])]
+        c.check("stats: episodes find the slow phases", eps.get("total", 0) >= 2 and eps.get("usual_update") == 1, str(eps)[:300])
+        c.check("stats: a blitter-bound episode says the bus was busier",
+                any(s.startswith("bus busier") and "blitter" in s for s in summaries), str(summaries))
+        c.check("stats: a CPU-bound episode says the bus was not", any(s.startswith("bus no busier") for s in summaries),
+                str(summaries))
+        out = c.ok("console stats episodes", "console stats episodes").get("output", [])
+        c.check("stats: console lists episodes", any("slowdown episode" in l for l in out), str(out[:2]))
+        csv_path = os.path.join(work, "stats.csv")
+        r = c.ok("stats export", f"stats export {csv_path}")
+        with open(csv_path) as f:
+            rows = f.read().splitlines()
+        c.check("stats: export writes a row per frame", r.get("rows") == 1100 and len(rows) == 1101 and rows[0].startswith("frame,flip"),
+                str(r))
+        c.check("stats: markers (none from this disk)", c.ok("stats markers", "stats markers").get("count") == 0)
+        c.check("stats: blits are counted", any(int(l.split(",")[18]) > 0 for l in rows[1:]), rows[0])
+        import json
+        rep = c.ok("stats report", f"stats report {os.path.join(work, 'report')} shots=0 profile=0")
+        with open(rep.get("json", "")) as f:
+            j = json.load(f)
+        c.check("stats: report json has the episodes", j.get("episode_count", 0) >= 2 and len(j.get("episodes", [])) == j["episode_count"],
+                str({k: j.get(k) for k in ("episode_count", "frames_lost")}))
+        c.check("stats: report ranks by frames lost", sorted(e["rank"] for e in j["episodes"]) == list(range(1, j["episode_count"] + 1)))
+        c.check("stats: report html written", os.path.getsize(rep.get("html", "")) > 2000)
+        sys.path.insert(0, os.path.join(REPO, "tools"))
+        import e9k_stats_compare
+        text = e9k_stats_compare.compare_files(rep["json"], rep["json"])
+        c.check("stats: compare reads two reports", "frames lost" in text, text[:200])
         st = c.ok("stats keep", "stats keep 1000")
         c.check("stats: keep sets the size and clears", st.get("keep_frames") == 1000 and st.get("frames") == 0, str(st))
         c.ok("stats: overfill the ring", "frames 1500", timeout=300)

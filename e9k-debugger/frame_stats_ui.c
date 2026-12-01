@@ -18,7 +18,11 @@
 #include "e9ui.h"
 #include "e9ui_text_cache.h"
 #include "e9ui_window.h"
+#include "console_cmd.h"
 #include "frame_stats.h"
+#include "frame_stats_episodes.h"
+#include "frame_stats_report.h"
+#include "debug.h"
 #include "libretro_host.h"
 #include "state_buffer.h"
 #include "time_travel.h"
@@ -29,6 +33,8 @@
 #define FRAME_STATS_UI_MIN_SPAN_FRAMES 50
 #define FRAME_STATS_UI_DEFAULT_SPAN 10.0   /* seconds */
 #define FRAME_STATS_UI_SAMPLES_PER_COLUMN 32  /* wider views read every n-th frame */
+#define FRAME_STATS_UI_MAX_EPISODES 200     /* the newest ones listed */
+#define FRAME_STATS_UI_LIST_ROWS 5
 
 typedef struct {
     int owner;              /* FRAME_STATS_* slot owner, FRAME_STATS_UI_FPS_SERIES or _BUSY_SERIES */
@@ -59,9 +65,12 @@ enum {
     FRAME_STATS_UI_BTN_PAUSE,
     FRAME_STATS_UI_BTN_LIVE,
     FRAME_STATS_UI_BTN_MODE,
+    FRAME_STATS_UI_BTN_EPISODES,
+    FRAME_STATS_UI_BTN_EXPORT,
     FRAME_STATS_UI_BUTTONS
 };
-static const char *frame_stats_ui_buttonText[FRAME_STATS_UI_BUTTONS] = { "-", "+", "All", "Pause", "Live", "Stacked" };
+static const char *frame_stats_ui_buttonText[FRAME_STATS_UI_BUTTONS] = { "-", "+", "All", "Pause", "Live", "Stacked",
+                                                                         "Episodes", "Export" };
 
 enum {
     FRAME_STATS_UI_DRAG_NONE,
@@ -99,9 +108,27 @@ static struct {
     double dragViewLo;
     int mouseX;
     int mouseY;
-} frame_stats_ui = { .spanSeconds = FRAME_STATS_UI_DEFAULT_SPAN, .follow = 1, .hoverButton = -1 };
+    /* the slowdown episodes list under the chart */
+    int showEpisodes;
+    frame_stats_episode_t episodes[FRAME_STATS_UI_MAX_EPISODES];
+    int episodeCount;           /* in episodes[] (the newest) */
+    int episodeTotal;           /* in the whole recording */
+    uint64_t episodesLo, episodesHi;
+    uint32_t episodesTicks;
+    int episodesValid;
+    SDL_Rect list;
+    SDL_Rect row[FRAME_STATS_UI_LIST_ROWS];
+    int rowEpisode[FRAME_STATS_UI_LIST_ROWS];   /* index into episodes[], -1: none */
+    int listTop;                /* first episode shown (index into episodes[]); -1 follows the newest */
+    int hoverRow;
+    int selected;               /* episode number (1 = oldest), 0: none */
+} frame_stats_ui = { .spanSeconds = FRAME_STATS_UI_DEFAULT_SPAN, .follow = 1, .hoverButton = -1, .showEpisodes = 1,
+                     .listTop = -1, .hoverRow = -1 };
 
 /* ------------------------------------------------------------------------ */
+
+static void
+frame_stats_ui_drawSelected(SDL_Renderer *r, SDL_Rect plot, uint64_t lo, uint64_t span);
 
 static TTF_Font *
 frame_stats_ui_font(e9ui_context_t *ctx)
@@ -576,7 +603,8 @@ frame_stats_ui_drawToolbar(e9ui_context_t *ctx, SDL_Rect area, int y)
         frame_stats_ui.button[i] = b;
         int active = (i == FRAME_STATS_UI_BTN_LIVE && frame_stats_ui.follow && !frame_stats_ui.spanAll) ||
                      (i == FRAME_STATS_UI_BTN_ALL && frame_stats_ui.spanAll) ||
-                     (i == FRAME_STATS_UI_BTN_MODE && !frame_stats_ui.lines);
+                     (i == FRAME_STATS_UI_BTN_MODE && !frame_stats_ui.lines) ||
+                     (i == FRAME_STATS_UI_BTN_EPISODES && frame_stats_ui.showEpisodes);
         int record = i == FRAME_STATS_UI_BTN_PAUSE && frame_stats_ui_isPaused();
         int hot = frame_stats_ui.hoverButton == i;
         if (record) {
@@ -680,6 +708,7 @@ frame_stats_ui_drawOverview(e9ui_context_t *ctx, SDL_Rect ov, double videoFps)
         prevX = x;
         prevY = y;
     }
+    frame_stats_ui_drawSelected(r, ov, lo, span);
     uint64_t now = debugger.frameCounter;
     if (now >= lo && now < lo + span) {
         int x = frame_stats_ui_frameX(ov, lo, span, now);
@@ -700,6 +729,241 @@ frame_stats_ui_drawOverview(e9ui_context_t *ctx, SDL_Rect ov, double videoFps)
     SDL_RenderDrawRect(r, &box);
     SDL_SetRenderDrawColor(r, 255, 255, 255, 70);
     SDL_RenderDrawRect(r, &ov);
+}
+
+/* ------------------------------------------------------------------------ */
+/* slowdown episodes and markers                                            */
+
+/* Worked out again when the recording moved on by half a second, at most twice a second. */
+static void
+frame_stats_ui_refreshEpisodes(void)
+{
+    uint64_t lo = frame_stats_ui.dataLo, hi = frame_stats_ui.dataHi;
+    uint32_t now = SDL_GetTicks();
+    if (frame_stats_ui.episodesValid && lo == frame_stats_ui.episodesLo &&
+        (hi == frame_stats_ui.episodesHi ||
+         (hi < frame_stats_ui.episodesHi + 25 && hi > frame_stats_ui.episodesHi) ||
+         now - frame_stats_ui.episodesTicks < 500)) {
+        return;
+    }
+    int total = frame_stats_findEpisodes(lo, hi, frame_stats_ui.usualUpdate, frame_stats_ui.episodes,
+                                         FRAME_STATS_UI_MAX_EPISODES);
+    frame_stats_ui.episodeTotal = total;
+    frame_stats_ui.episodeCount = total < FRAME_STATS_UI_MAX_EPISODES ? total : FRAME_STATS_UI_MAX_EPISODES;
+    frame_stats_ui.episodesLo = lo;
+    frame_stats_ui.episodesHi = hi;
+    frame_stats_ui.episodesTicks = now;
+    frame_stats_ui.episodesValid = 1;
+}
+
+/* Episode number (1 = oldest) of episodes[i]. */
+static int
+frame_stats_ui_episodeNumber(int i)
+{
+    return frame_stats_ui.episodeTotal - frame_stats_ui.episodeCount + i + 1;
+}
+
+static void
+frame_stats_ui_drawList(e9ui_context_t *ctx, SDL_Rect area, double videoFps)
+{
+    SDL_Renderer *r = ctx->renderer;
+    int th = frame_stats_ui_textHeight(ctx);
+    int pad = e9ui_scale_px(ctx, 6);
+    SDL_Color text = { 220, 220, 220, 255 };
+    SDL_Color dim = { 140, 140, 140, 255 };
+    frame_stats_ui.list = area;
+    for (int i = 0; i < FRAME_STATS_UI_LIST_ROWS; ++i) {
+        frame_stats_ui.row[i] = (SDL_Rect){ 0, 0, 0, 0 };
+        frame_stats_ui.rowEpisode[i] = -1;
+    }
+    SDL_SetRenderDrawColor(r, 30, 30, 36, 255);
+    SDL_RenderFillRect(r, &area);
+    SDL_SetRenderDrawColor(r, 255, 255, 255, 60);
+    SDL_RenderDrawRect(r, &area);
+
+    char head[200];
+    int usual = frame_stats_ui.usualUpdate > 0 ? frame_stats_ui.usualUpdate : 1;
+    if (frame_stats_ui.episodeTotal == 0) {
+        snprintf(head, sizeof(head), "no slowdown: every game frame took the usual %d video frame%s (%.1f fps)", usual,
+                 usual == 1 ? "" : "s", videoFps / (double)usual);
+    } else {
+        snprintf(head, sizeof(head), "%d slowdown episode%s (usual %.1f fps)   click: go there   right-click: profile it",
+                 frame_stats_ui.episodeTotal, frame_stats_ui.episodeTotal == 1 ? "" : "s", videoFps / (double)usual);
+    }
+    frame_stats_ui_text(ctx, head, area.x + pad, area.y + pad / 2, dim, 0);
+    int count = frame_stats_ui.episodeCount;
+    int rows = FRAME_STATS_UI_LIST_ROWS;
+    int top = frame_stats_ui.listTop;
+    if (top < 0 || top > count - rows) {
+        top = count > rows ? count - rows : 0;   /* follow the newest */
+    }
+    if (frame_stats_ui.listTop >= 0) {
+        frame_stats_ui.listTop = top;
+    }
+    int y = area.y + pad / 2 + th + pad / 2;
+    SDL_RenderSetClipRect(r, &area);
+    for (int k = 0; k < rows && top + k < count; ++k) {
+        int i = top + k;
+        const frame_stats_episode_t *ep = &frame_stats_ui.episodes[i];
+        int number = frame_stats_ui_episodeNumber(i);
+        SDL_Rect row = { area.x + 1, y, area.w - 2, th };
+        frame_stats_ui.row[k] = row;
+        frame_stats_ui.rowEpisode[k] = i;
+        if (number == frame_stats_ui.selected) {
+            SDL_SetRenderDrawColor(r, 40, 90, 120, 255);
+            SDL_RenderFillRect(r, &row);
+        } else if (k == frame_stats_ui.hoverRow) {
+            SDL_SetRenderDrawColor(r, 50, 50, 60, 255);
+            SDL_RenderFillRect(r, &row);
+        }
+        char summary[256];
+        frame_stats_episodeSummary(ep, summary, sizeof(summary));
+        /* the marker during it, else the last before it */
+        const char *marker = NULL;
+        int markers = frame_stats_markerCount();
+        for (int m = 0; m < markers; ++m) {
+            const frame_stats_marker_t *mk = frame_stats_markerAt(m);
+            if (!mk || mk->frame > ep->end) {
+                break;
+            }
+            marker = mk->text;
+        }
+        char line[512];
+        double secs = (double)(ep->end - ep->start + 1) / videoFps;
+        int n = snprintf(line, sizeof(line), "#%-3d frame %llu  %.1f s  %.0f fps (around %.0f)  lost %u   %s", number,
+                         (unsigned long long)ep->start, secs, ep->fps, ep->baseFps, ep->lost, summary);
+        if (marker && n > 0 && (size_t)n < sizeof(line)) {
+            snprintf(line + n, sizeof(line) - (size_t)n, "   [%s]", marker);
+        }
+        frame_stats_ui_text(ctx, line, area.x + pad, y, text, 0);
+        y += th;
+    }
+    SDL_RenderSetClipRect(r, NULL);
+    if (count > rows) {
+        char more[64];
+        snprintf(more, sizeof(more), "%d-%d of %d (wheel scrolls)", frame_stats_ui_episodeNumber(top),
+                 frame_stats_ui_episodeNumber(top + (rows < count - top ? rows : count - top) - 1),
+                 frame_stats_ui.episodeTotal);
+        frame_stats_ui_text(ctx, more, area.x + area.w - pad, area.y + pad / 2, dim, 1);
+    }
+}
+
+/* Markers in the chart: a dotted line each, the text where there is room. */
+static void
+frame_stats_ui_drawMarkers(e9ui_context_t *ctx, SDL_Rect plot, uint64_t lo, uint64_t span)
+{
+    SDL_Renderer *r = ctx->renderer;
+    int count = frame_stats_markerCount();
+    int nextFree = plot.x;
+    int th = frame_stats_ui_textHeight(ctx);
+    for (int i = 0; i < count; ++i) {
+        const frame_stats_marker_t *m = frame_stats_markerAt(i);
+        if (!m || m->frame < lo || m->frame >= lo + span) {
+            continue;
+        }
+        int x = frame_stats_ui_frameX(plot, lo, span, m->frame);
+        SDL_SetRenderDrawColor(r, 255, 220, 90, 150);
+        for (int y = plot.y; y < plot.y + plot.h; y += 4) {
+            SDL_RenderDrawLine(r, x, y, x, y + 1);
+        }
+        if (x >= nextFree) {
+            int tw = frame_stats_ui_textWidth(ctx, m->text);
+            if (x + 3 + tw <= plot.x + plot.w) {
+                frame_stats_ui_text(ctx, m->text, x + 3, plot.y + 2, (SDL_Color){ 255, 220, 90, 255 }, 0);
+                nextFree = x + 3 + tw + e9ui_scale_px(ctx, 8);
+            }
+        }
+    }
+    (void)th;
+}
+
+/* The selected episode: its frames shaded yellow with an outline, in the chart and the overview. */
+static void
+frame_stats_ui_drawSelected(SDL_Renderer *r, SDL_Rect plot, uint64_t lo, uint64_t span)
+{
+    if (!frame_stats_ui.selected) {
+        return;
+    }
+    int i = frame_stats_ui.selected - (frame_stats_ui.episodeTotal - frame_stats_ui.episodeCount) - 1;
+    if (i < 0 || i >= frame_stats_ui.episodeCount) {
+        return;
+    }
+    const frame_stats_episode_t *ep = &frame_stats_ui.episodes[i];
+    if (ep->end < lo || ep->start >= lo + span) {
+        return;
+    }
+    int x0 = frame_stats_ui_frameX(plot, lo, span, ep->start < lo ? lo : ep->start);
+    int x1 = frame_stats_ui_frameX(plot, lo, span, ep->end + 1 > lo + span ? lo + span : ep->end + 1);
+    SDL_Rect box = { x0, plot.y, x1 - x0 > 3 ? x1 - x0 : 3, plot.h };
+    SDL_SetRenderDrawColor(r, 255, 225, 60, 60);
+    SDL_RenderFillRect(r, &box);
+    SDL_SetRenderDrawColor(r, 255, 225, 60, 230);
+    SDL_RenderDrawRect(r, &box);
+    SDL_Rect inner = { box.x + 1, box.y + 1, box.w - 2, box.h - 2 };
+    if (inner.w > 0) {
+        SDL_RenderDrawRect(r, &inner);
+    }
+}
+
+/* The marker nearest frame f, within a few columns, or NULL. */
+static const frame_stats_marker_t *
+frame_stats_ui_markerNear(uint64_t f, uint64_t slack)
+{
+    const frame_stats_marker_t *best = NULL;
+    uint64_t bestD = slack + 1;
+    int count = frame_stats_markerCount();
+    for (int i = 0; i < count; ++i) {
+        const frame_stats_marker_t *m = frame_stats_markerAt(i);
+        if (!m) {
+            break;
+        }
+        uint64_t d = m->frame > f ? m->frame - f : f - m->frame;
+        if (d < bestD) {
+            best = m;
+            bestD = d;
+        }
+    }
+    return best;
+}
+
+/* Go to an episode: select it, put it in the middle of the chart and seek to its start. */
+static void
+frame_stats_ui_openEpisode(int i)
+{
+    if (i < 0 || i >= frame_stats_ui.episodeCount) {
+        return;
+    }
+    const frame_stats_episode_t *ep = &frame_stats_ui.episodes[i];
+    frame_stats_ui.selected = frame_stats_ui_episodeNumber(i);
+    uint64_t len = ep->end - ep->start + 1;
+    uint64_t span = frame_stats_ui.span ? frame_stats_ui.span : frame_stats_ui_spanFrames();
+    if (len * 2 > span) {
+        /* make room for it with some normal frames either side */
+        frame_stats_ui.spanAll = 0;
+        frame_stats_ui.spanSeconds = (double)(len * 2) / frame_stats_ui_videoFps();
+        frame_stats_ui_clampSpan();
+        span = frame_stats_ui_spanFrames();
+    }
+    double mid = (double)ep->start + (double)len / 2.0;
+    frame_stats_ui_setViewLo(mid - (double)span / 2.0, span);
+    uint64_t hlo = 0, hhi = 0;
+    if (frame_stats_ui_historyRange(&hlo, &hhi)) {
+        uint64_t f = ep->start < hlo ? hlo : (ep->start > hhi ? hhi : ep->start);
+        uint64_t restored = 0;
+        (void)time_travel_seek(f, &restored);
+    }
+}
+
+static void
+frame_stats_ui_profileEpisode(int i)
+{
+    if (i < 0 || i >= frame_stats_ui.episodeCount) {
+        return;
+    }
+    frame_stats_ui.selected = frame_stats_ui_episodeNumber(i);
+    char line[64];
+    snprintf(line, sizeof(line), "stats profile %d", frame_stats_ui.selected);
+    console_cmd_sendLine(line);
 }
 
 static void
@@ -727,9 +991,12 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
     int left = e9ui_scale_px(ctx, 48);
     int right = e9ui_scale_px(ctx, 48);
     int ovH = th * 2 + pad;
+    int listH = frame_stats_ui.showEpisodes ? th * (FRAME_STATS_UI_LIST_ROWS + 1) + pad * 2 : 0;
     SDL_Rect plot = { area.x + left, toolbarY + th + pad, area.w - left - right, 0 };
-    plot.h = area.y + area.h - plot.y - th - pad * 2 - ovH - pad;
+    plot.h = area.y + area.h - plot.y - th - pad * 2 - ovH - pad - (listH ? listH + pad : 0);
     SDL_Rect ov = { plot.x, plot.y + plot.h + th + pad, plot.w, ovH };
+    SDL_Rect listArea = { area.x + pad, ov.y + ov.h + pad, area.w - 2 * pad, listH };
+    frame_stats_ui.list.w = 0;
     frame_stats_ui.plot.w = 0;
     frame_stats_ui.overview.w = 0;
     for (int i = 0; i < FRAME_STATS_UI_BUTTONS; ++i) {
@@ -795,6 +1062,7 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
 
     static frame_stats_ui_samples_t samples;
     frame_stats_ui_sample(&samples, w, lo, span, videoFps);
+    frame_stats_ui_refreshEpisodes();
 
     SDL_RenderSetClipRect(r, &plot);
     /* slower game frames than usual: a red tint over the chart and a strip along its foot */
@@ -876,6 +1144,8 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
             prevY = y;
         }
     }
+    frame_stats_ui_drawMarkers(ctx, plot, lo, span);
+    frame_stats_ui_drawSelected(r, plot, lo, span);
     /* now */
     uint64_t now = debugger.frameCounter;
     if (now >= lo && now <= hi) {
@@ -889,6 +1159,9 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
     SDL_RenderDrawRect(r, &frame);
 
     frame_stats_ui_drawOverview(ctx, ov, videoFps);
+    if (listH > 0) {
+        frame_stats_ui_drawList(ctx, listArea, videoFps);
+    }
 
     if (frame_stats_ui.hover || frame_stats_ui.drag == FRAME_STATS_UI_DRAG_SEEK) {
         int mx = frame_stats_ui.mouseX;
@@ -931,7 +1204,11 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
                               100.0 * (double)rec->slots[s->owner] / (double)rec->slotTotal);
             }
         } else if (!rec) {
-            snprintf(text + n, sizeof(text) - (size_t)n, "   (not recorded)");
+            n += snprintf(text + n, sizeof(text) - (size_t)n, "   (not recorded)");
+        }
+        const frame_stats_marker_t *mk = frame_stats_ui_markerNear(f, span / (uint64_t)w * 3 + 1);
+        if (mk && n < (int)sizeof(text) - 8) {
+            snprintf(text + n, sizeof(text) - (size_t)n, "   \"%s\" (frame %llu)", mk->text, (unsigned long long)mk->frame);
         }
         e9ui_drawTooltip(ctx, text, mx, plot.y);
     }
@@ -984,6 +1261,30 @@ frame_stats_ui_overviewMove(int x)
     frame_stats_ui_setViewLo(f - frame_stats_ui.dragViewLo, frame_stats_ui.span);
 }
 
+/* Export: the slowdown report (HTML + JSON, pictures of the 10 worst episodes, profiles of the 5 worst). */
+static void
+frame_stats_ui_export(void)
+{
+    uint64_t lo = 0, hi = 0;
+    if (!frame_stats_range(&lo, &hi)) {
+        debug_error("stats: nothing recorded to export");
+        return;
+    }
+    static const char *filters[] = { "*.html" };
+    const char *path = debugger_platform_saveFileDialog("Save slowdown report", "slowdown-report.html", 1, filters,
+                                                        "HTML report (a .json is written beside it)");
+    if (!path || !*path) {
+        return;
+    }
+    frame_stats_report_options_t opt = { 10, 5 };
+    char base[PATH_MAX], err[PATH_MAX + 64];
+    if (!frame_stats_writeReport(path, &opt, base, sizeof(base), err, sizeof(err))) {
+        debug_error("stats: report: %s", err);
+        return;
+    }
+    debug_printf("stats: wrote %s.html and %s.json%s%s", base, base, err[0] ? " - " : "", err);
+}
+
 static void
 frame_stats_ui_pressButton(int i)
 {
@@ -1012,6 +1313,12 @@ frame_stats_ui_pressButton(int i)
         frame_stats_ui.spanAll = 0;
         frame_stats_ui.follow = 1;
         break;
+    case FRAME_STATS_UI_BTN_EPISODES:
+        frame_stats_ui.showEpisodes = !frame_stats_ui.showEpisodes;
+        break;
+    case FRAME_STATS_UI_BTN_EXPORT:
+        frame_stats_ui_export();
+        break;
     default:
         break;
     }
@@ -1025,6 +1332,18 @@ frame_stats_ui_handleWheel(e9ui_context_t *ctx, const e9ui_event_t *ev)
     SDL_Rect ov = frame_stats_ui.overview;
     int inPlot = p.w > 0 && SDL_PointInRect(&pt, &p);
     int inOverview = ov.w > 0 && SDL_PointInRect(&pt, &ov);
+    if (frame_stats_ui.list.w > 0 && SDL_PointInRect(&pt, &frame_stats_ui.list)) {
+        int count = frame_stats_ui.episodeCount;
+        int top = frame_stats_ui.listTop >= 0 ? frame_stats_ui.listTop
+                                              : (count > FRAME_STATS_UI_LIST_ROWS ? count - FRAME_STATS_UI_LIST_ROWS : 0);
+        top -= ev->wheel.y;   /* towards the user: older */
+        if (top < 0) {
+            top = 0;
+        }
+        /* scrolled to the end again: follow the newest */
+        frame_stats_ui.listTop = top >= count - FRAME_STATS_UI_LIST_ROWS ? -1 : top;
+        return 1;
+    }
     if (!inPlot && !inOverview) {
         return 0;
     }
@@ -1077,12 +1396,27 @@ frame_stats_ui_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9
     frame_stats_ui.mouseX = p.w > 0 ? (x < p.x ? p.x : (x >= p.x + p.w ? p.x + p.w - 1 : x)) : x;
     frame_stats_ui.mouseY = y;
     frame_stats_ui.hoverButton = -1;
+    frame_stats_ui.hoverRow = -1;
+    for (int i = 0; i < FRAME_STATS_UI_LIST_ROWS; ++i) {
+        if (frame_stats_ui.row[i].w > 0 && SDL_PointInRect(&pt, &frame_stats_ui.row[i])) {
+            frame_stats_ui.hoverRow = i;
+        }
+    }
     for (int i = 0; i < FRAME_STATS_UI_BUTTONS; ++i) {
         if (frame_stats_ui.button[i].w > 0 && SDL_PointInRect(&pt, &frame_stats_ui.button[i])) {
             frame_stats_ui.hoverButton = i;
         }
     }
 
+    if (ev->type == SDL_MOUSEBUTTONDOWN && frame_stats_ui.hoverRow >= 0) {
+        int i = frame_stats_ui.rowEpisode[frame_stats_ui.hoverRow];
+        if (ev->button.button == SDL_BUTTON_LEFT) {
+            frame_stats_ui_openEpisode(i);
+        } else if (ev->button.button == SDL_BUTTON_RIGHT) {
+            frame_stats_ui_profileEpisode(i);
+        }
+        return 1;
+    }
     if (ev->type == SDL_MOUSEBUTTONDOWN) {
         if (ev->button.button == SDL_BUTTON_LEFT) {
             if (frame_stats_ui.hoverButton >= 0) {
@@ -1147,7 +1481,7 @@ frame_stats_ui_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9
         frame_stats_ui.hover = inPlot;
         return 1;
     }
-    return inPlot || inOverview;
+    return inPlot || inOverview || (frame_stats_ui.list.w > 0 && SDL_PointInRect(&pt, &frame_stats_ui.list));
 }
 
 static void

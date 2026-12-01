@@ -81,7 +81,13 @@ Frame statistics: `stats on` (per-frame Amiga DMA load by owner and game frame r
 a third to half slower; an unchanged picture is not a new game frame), `stats slow` lists the longest game frames (MCP `e9k_stats`). In the GUI, the Amiga's
 **Stats** button (beside Chipset Log; pulses red while recording, also with the chart closed) or console
 `stats on` opens a floating chart window (bus owners stacked to the whole bus with a bus-busy line, or lines; game frame rate; slow game frames in red; legend toggles; click to seek; 10 s span that
-scrolls, `stats span`, Pause/Record button / `stats pause|record` (record clears stats and history), wheel zoom, Shift+wheel pan, overview strip; `stats keep` sets how much is kept). `tools/make-amiga-test-adf.py`
+scrolls, `stats span`, Pause/Record button / `stats pause|record` (record clears stats and history), wheel zoom, Shift+wheel pan, overview strip; `stats keep` sets how much is kept). Slowdown log: `stats episodes` lists stretches slower than usual, each against the
+frames around it (bus busier or not, owners and writes that changed, markers); the chart's **Episodes** list (click: seek
+there, right-click: profile), `stats profile <#>` replays one from history with the profiler on (`frame_stats_profile.c`),
+`stats export f.csv`, `stats markers [prefix]` (game debug text as chart markers) (`frame_stats_episodes.c`); `stats report f`
+(chart **Export** button) writes f.html + f.json with every episode's figures, pictures and profiles (`frame_stats_report.c`),
+`tools/e9k_stats_compare.py a.json b.json` (MCP `e9k_stats action=compare`) compares two runs. Records also count blits, blit
+words, interrupt acks and the buffer-swap line per frame. `tools/make-amiga-test-adf.py`
 writes a bootable stress-test disk with known phases (light, blitter, copper, CPU).
 
 Exact frames and restores on the Amiga need this branch's ami9000 (`make -C ami9000 platform=win

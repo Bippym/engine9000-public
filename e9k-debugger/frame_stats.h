@@ -52,7 +52,16 @@ typedef struct frame_stats_record {
     uint8_t haveBplFlip;
     uint32_t prevBpl;
     uint64_t lastBplFlip;
+    /* chipset work started this frame (Amiga custom register writes) */
+    uint16_t blits;              /* blits started (BLTSIZE / BLTSIZH writes) */
+    uint32_t blitWords;          /* their size in words (width x height) */
+    uint8_t intAcks[3];          /* interrupts the CPU acknowledged: vertical blank, copper, blitter */
+    uint16_t displayLine;        /* line of the CPU's last write to the copper list or bitplane-1
+                                  * pointer (a buffer swap), FRAME_STATS_NO_LINE when none */
 } frame_stats_record_t;
+
+#define FRAME_STATS_NO_LINE 0xFFFFu
+enum { FRAME_STATS_INT_VERTB = 0, FRAME_STATS_INT_COPER, FRAME_STATS_INT_BLIT };
 
 /* Start/stop collecting. Starting switches on the Amiga core's DMA recorder (it costs speed). */
 void
@@ -105,3 +114,27 @@ frame_stats_getCapacity(void);
 /* Bytes per kept frame (capacity * this = memory used). */
 size_t
 frame_stats_recordBytes(void);
+
+/* Markers: lines of the game's debug text (the core's debug console) noted against the frame they
+ * appeared on while recording, to line slowdown up with what the game was doing. Replays after a
+ * seek do not add the same line twice. Lines not starting with the prefix (when set) are skipped. */
+typedef struct frame_stats_marker {
+    uint64_t frame;
+    char text[80];
+} frame_stats_marker_t;
+
+void
+frame_stats_noteText(uint64_t frame, const char *text);
+
+/* Markers still inside the recorded range, oldest first. */
+int
+frame_stats_markerCount(void);
+
+const frame_stats_marker_t *
+frame_stats_markerAt(int index);
+
+void
+frame_stats_setMarkerPrefix(const char *prefix);
+
+const char *
+frame_stats_getMarkerPrefix(void);

@@ -8,6 +8,7 @@
 
 #include "frame_stats.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -35,6 +36,11 @@
 #define FRAME_STATS_BPL1PTH 0x0E0
 #define FRAME_STATS_BPL1PTL 0x0E2
 #define FRAME_STATS_BPL1DAT 0x110
+#define FRAME_STATS_BLTSIZE 0x058
+#define FRAME_STATS_BLTSIZV 0x05C
+#define FRAME_STATS_BLTSIZH 0x05E
+#define FRAME_STATS_INTREQ 0x09C
+#define FRAME_STATS_COPJMP1 0x088
 
 /* A new picture from double buffering moves where the display fetches bitplane 1 by a whole buffer;
  * scrolling moves it by much less. */
@@ -42,6 +48,9 @@
 /* A game that swapped bitplane buffers this recently is judged by them; else by the copper hash
  * (copper-chunky engines never move the bitplanes). */
 #define FRAME_STATS_BPL_MEMORY 100u
+#define FRAME_STATS_MAX_MARKERS 1024
+/* A replay after a seek prints the same text again, give or take a frame or two. */
+#define FRAME_STATS_MARKER_SAME_FRAMES 8u
 
 static struct {
     int enabled;
@@ -59,6 +68,11 @@ static struct {
     /* the frame in progress */
     uint32_t customWrites;
     uint32_t copperWrites;
+    uint32_t blits;
+    uint32_t blitWords;
+    uint32_t intAcks[3];
+    uint16_t displayLine;
+    uint16_t bltsizv;         /* ECS: the height BLTSIZH starts a blit with (persists) */
     uint32_t displaySig;
     int haveDisplaySig;
 
@@ -76,6 +90,11 @@ static struct {
     int haveLastEnded;
     uint64_t keepFrame;   /* recorded before a seek: see frame_stats_seeked */
     int haveKeep;
+
+    frame_stats_marker_t markers[FRAME_STATS_MAX_MARKERS];   /* a ring */
+    int markerHead;           /* the oldest */
+    int markerCount;
+    char markerPrefix[32];
 } frame_stats;
 
 size_t
@@ -95,6 +114,10 @@ frame_stats_resetFrame(void)
 {
     frame_stats.customWrites = 0;
     frame_stats.copperWrites = 0;
+    frame_stats.blits = 0;
+    frame_stats.blitWords = 0;
+    memset(frame_stats.intAcks, 0, sizeof(frame_stats.intAcks));
+    frame_stats.displayLine = FRAME_STATS_NO_LINE;
     frame_stats.displaySig = 0;
     frame_stats.haveDisplaySig = 0;
 }
@@ -115,6 +138,8 @@ frame_stats_clear(void)
     frame_stats.haveKeep = 0;
     frame_stats.copList = 0;
     frame_stats.cpuBpl = 0;
+    frame_stats.markerHead = 0;
+    frame_stats.markerCount = 0;
     frame_stats_resetFrame();
 }
 
@@ -260,6 +285,29 @@ frame_stats_onCustomLogFrame(const void *entries, size_t count)
     for (size_t i = 0; i < count; ++i) {
         frame_stats.customWrites++;
         uint16_t reg = e[i].reg;
+        /* blits started, by either the CPU or the copper */
+        if (reg == FRAME_STATS_BLTSIZE) {
+            uint32_t h = (uint32_t)(e[i].value >> 6), w = (uint32_t)(e[i].value & 63u);
+            frame_stats.blits++;
+            frame_stats.blitWords += (h ? h : 1024u) * (w ? w : 64u);
+        } else if (reg == FRAME_STATS_BLTSIZV) {
+            frame_stats.bltsizv = e[i].value & 0x7FFFu;
+        } else if (reg == FRAME_STATS_BLTSIZH) {
+            uint32_t w = (uint32_t)(e[i].value & 0x7FFu);
+            frame_stats.blits++;
+            frame_stats.blitWords += (frame_stats.bltsizv ? frame_stats.bltsizv : 32768u) * (w ? w : 2048u);
+        }
+        if (!e[i].sourceIsCopper) {
+            if (reg == FRAME_STATS_INTREQ && !(e[i].value & 0x8000u)) {
+                /* a clear: the CPU acknowledging an interrupt */
+                frame_stats.intAcks[FRAME_STATS_INT_VERTB] += (e[i].value >> 5) & 1u;
+                frame_stats.intAcks[FRAME_STATS_INT_COPER] += (e[i].value >> 4) & 1u;
+                frame_stats.intAcks[FRAME_STATS_INT_BLIT] += (e[i].value >> 6) & 1u;
+            } else if (reg == FRAME_STATS_COP1LCH || reg == FRAME_STATS_COP1LCL || reg == FRAME_STATS_BPL1PTH ||
+                       reg == FRAME_STATS_BPL1PTL) {
+                frame_stats.displayLine = e[i].vpos;
+            }
+        }
         if (!e[i].sourceIsCopper) {
             /* CPU writes count by the value they leave, not by happening this frame */
             if (reg == FRAME_STATS_COP1LCH) {
@@ -405,6 +453,12 @@ frame_stats_beforeFrame(uint64_t frame)
     frame_stats_noteWritten(ended, evicted, evictedFrame);
     rec->customWrites = frame_stats.customWrites;
     rec->copperWrites = frame_stats.copperWrites;
+    rec->blits = (uint16_t)(frame_stats.blits > 0xFFFFu ? 0xFFFFu : frame_stats.blits);
+    rec->blitWords = frame_stats.blitWords;
+    for (int k = 0; k < 3; ++k) {
+        rec->intAcks[k] = (uint8_t)(frame_stats.intAcks[k] > 255u ? 255u : frame_stats.intAcks[k]);
+    }
+    rec->displayLine = frame_stats.displayLine;
     frame_stats_countDma(rec);
     /* a new game frame: the displayed bitplane buffer changed, or (for games that never swap
      * bitplanes) what the copper set up for the display changed */
@@ -499,4 +553,87 @@ frame_stats_setCapacity(size_t frames)
     frame_stats.capacity = frames;
     frame_stats_clear();
     return 1;
+}
+
+/* ------------------------------------------------------------------------ */
+/* markers                                                                  */
+
+void
+frame_stats_setMarkerPrefix(const char *prefix)
+{
+    snprintf(frame_stats.markerPrefix, sizeof(frame_stats.markerPrefix), "%s", prefix ? prefix : "");
+}
+
+const char *
+frame_stats_getMarkerPrefix(void)
+{
+    return frame_stats.markerPrefix;
+}
+
+void
+frame_stats_noteText(uint64_t frame, const char *text)
+{
+    if (!frame_stats.enabled || frame_stats.paused || !text || !*text) {
+        return;
+    }
+    size_t plen = strlen(frame_stats.markerPrefix);
+    if (plen && strncmp(text, frame_stats.markerPrefix, plen) != 0) {
+        return;
+    }
+    char clipped[sizeof(((frame_stats_marker_t *)0)->text)];
+    snprintf(clipped, sizeof(clipped), "%s", text);
+    for (int i = 0; i < frame_stats.markerCount; ++i) {
+        const frame_stats_marker_t *m = &frame_stats.markers[(frame_stats.markerHead + i) % FRAME_STATS_MAX_MARKERS];
+        uint64_t d = m->frame > frame ? m->frame - frame : frame - m->frame;
+        if (d <= FRAME_STATS_MARKER_SAME_FRAMES && strcmp(m->text, clipped) == 0) {
+            return;   /* seen before: a replay */
+        }
+    }
+    /* kept in frame order (a replay can add one before newer markers) */
+    if (frame_stats.markerCount == FRAME_STATS_MAX_MARKERS) {
+        frame_stats.markerHead = (frame_stats.markerHead + 1) % FRAME_STATS_MAX_MARKERS;
+        frame_stats.markerCount--;
+    }
+    int pos = frame_stats.markerCount;
+    while (pos > 0 &&
+           frame_stats.markers[(frame_stats.markerHead + pos - 1) % FRAME_STATS_MAX_MARKERS].frame > frame) {
+        frame_stats.markers[(frame_stats.markerHead + pos) % FRAME_STATS_MAX_MARKERS] =
+            frame_stats.markers[(frame_stats.markerHead + pos - 1) % FRAME_STATS_MAX_MARKERS];
+        pos--;
+    }
+    frame_stats_marker_t *m = &frame_stats.markers[(frame_stats.markerHead + pos) % FRAME_STATS_MAX_MARKERS];
+    m->frame = frame;
+    memcpy(m->text, clipped, sizeof(m->text));
+    frame_stats.markerCount++;
+}
+
+/* The first marker still inside the recorded range. */
+static int
+frame_stats_firstLiveMarker(void)
+{
+    if (!frame_stats.haveRange) {
+        return frame_stats.markerCount;
+    }
+    int i = 0;
+    while (i < frame_stats.markerCount &&
+           frame_stats.markers[(frame_stats.markerHead + i) % FRAME_STATS_MAX_MARKERS].frame < frame_stats.lo) {
+        i++;
+    }
+    return i;
+}
+
+int
+frame_stats_markerCount(void)
+{
+    return frame_stats.markerCount - frame_stats_firstLiveMarker();
+}
+
+const frame_stats_marker_t *
+frame_stats_markerAt(int index)
+{
+    int first = frame_stats_firstLiveMarker();
+    if (index < 0 || first + index >= frame_stats.markerCount) {
+        return NULL;
+    }
+    return &frame_stats.markers[(frame_stats.markerHead + first + index) % FRAME_STATS_MAX_MARKERS];
 }

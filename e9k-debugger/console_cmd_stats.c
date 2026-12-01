@@ -14,6 +14,9 @@
 
 #include "debug.h"
 #include "frame_stats.h"
+#include "frame_stats_episodes.h"
+#include "frame_stats_profile.h"
+#include "frame_stats_report.h"
 #include "frame_stats_ui.h"
 #include "libretro_host.h"
 
@@ -43,7 +46,85 @@ console_cmd_stats_printSpan(void)
     }
 }
 
-/* stats [on|off|clear|window|pause|record|span [seconds|all]|keep [seconds]]: per-frame statistics and their chart window */
+/* Episode `number` (1 = oldest), or 0. */
+static int
+console_cmd_stats_episode(int number, frame_stats_episode_t *out, int *outTotal)
+{
+    uint64_t lo = 0, hi = 0;
+    if (!frame_stats_range(&lo, &hi)) {
+        return 0;
+    }
+    int total = frame_stats_findEpisodes(lo, hi, 0, NULL, 0);
+    if (outTotal) {
+        *outTotal = total;
+    }
+    if (number < 1 || number > total) {
+        return 0;
+    }
+    return frame_stats_findEpisodes(lo, hi, 0, out, total - number + 1) == total;
+}
+
+static void
+console_cmd_stats_printEpisodes(int want)
+{
+    uint64_t lo = 0, hi = 0;
+    if (!frame_stats_range(&lo, &hi)) {
+        debug_printf("stats: nothing recorded");
+        return;
+    }
+    frame_stats_episode_t eps[50];
+    if (want < 1 || want > 50) {
+        want = 10;
+    }
+    int usual = frame_stats_usualUpdate(lo, hi);
+    int total = frame_stats_findEpisodes(lo, hi, usual, eps, want);
+    double fps = console_cmd_stats_fps();
+    debug_printf("stats: %d slowdown episode%s in frames %llu-%llu (usual: a game frame every %d video frame%s, %.1f fps)",
+                 total, total == 1 ? "" : "s", (unsigned long long)lo, (unsigned long long)hi, usual,
+                 usual == 1 ? "" : "s", fps / (double)usual);
+    int shown = total < want ? total : want;
+    for (int i = 0; i < shown; ++i) {
+        const frame_stats_episode_t *ep = &eps[i];
+        char summary[256];
+        frame_stats_episodeSummary(ep, summary, sizeof(summary));
+        debug_printf("  #%d  frames %llu-%llu (%.1f s)  %.1f fps (around %.1f)  lost %u  worst %u  %s",
+                     total - shown + i + 1, (unsigned long long)ep->start, (unsigned long long)ep->end,
+                     (double)(ep->end - ep->start + 1) / fps, ep->fps, ep->baseFps, ep->lost, ep->worst, summary);
+    }
+    if (total > shown) {
+        debug_printf("  (the newest %d; \"stats episodes <n>\" lists more, \"stats profile <#>\" profiles one)", shown);
+    } else if (total) {
+        debug_printf("  (\"stats profile <#>\" replays one with the profiler on)");
+    }
+}
+
+static int
+console_cmd_stats_profile(int number)
+{
+    frame_stats_episode_t ep;
+    int total = 0;
+    if (!console_cmd_stats_episode(number, &ep, &total)) {
+        debug_error("stats: no episode #%d (there are %d)", number, total);
+        return 0;
+    }
+    frame_stats_profile_entry_t top[12];
+    unsigned long long samples = 0;
+    char err[160];
+    int n = frame_stats_profileFrames(ep.start, ep.end, top, 12, &samples, err, sizeof(err));
+    if (n < 0) {
+        debug_error("stats: profile: %s", err);
+        return 0;
+    }
+    debug_printf("stats: episode #%d, frames %llu-%llu: %llu samples%s%s", number, (unsigned long long)ep.start,
+                 (unsigned long long)ep.end, samples, err[0] ? ", " : "", err);
+    for (int i = 0; i < n; ++i) {
+        debug_printf("  %5.1f%%  %s", top[i].pct, top[i].name);
+    }
+    return 1;
+}
+
+/* stats [on|off|clear|window|pause|record|span [seconds|all]|keep [seconds]|episodes [n]|profile <#>|export <file>|
+ *        markers [prefix|all]]: per-frame statistics, slowdown episodes and the chart window */
 int
 console_cmd_stats_command(int argc, char **argv)
 {
@@ -95,8 +176,73 @@ console_cmd_stats_command(int argc, char **argv)
             }
             console_cmd_stats_printKeep();
             return 1;
+        } else if (strcmp(argv[1], "episodes") == 0) {
+            console_cmd_stats_printEpisodes(argc >= 3 ? atoi(argv[2]) : 10);
+            return 1;
+        } else if (strcmp(argv[1], "profile") == 0) {
+            if (argc < 3 || atoi(argv[2]) < 1) {
+                debug_error("stats: usage: stats profile <episode #>");
+                return 0;
+            }
+            return console_cmd_stats_profile(atoi(argv[2]));
+        } else if (strcmp(argv[1], "export") == 0) {
+            uint64_t lo = 0, hi = 0;
+            if (argc < 3) {
+                debug_error("stats: usage: stats export <file.csv>");
+                return 0;
+            }
+            if (!frame_stats_range(&lo, &hi)) {
+                debug_error("stats: nothing recorded");
+                return 0;
+            }
+            long rows = frame_stats_exportCsv(argv[2], lo, hi);
+            if (rows < 0) {
+                debug_error("stats: could not write %s", argv[2]);
+                return 0;
+            }
+            debug_printf("stats: wrote %ld frames to %s", rows, argv[2]);
+            return 1;
+        } else if (strcmp(argv[1], "report") == 0) {
+            frame_stats_report_options_t opt = { 10, 5 };
+            const char *path = NULL;
+            for (int i = 2; i < argc; ++i) {
+                if (strncmp(argv[i], "shots=", 6) == 0) {
+                    opt.shots = atoi(argv[i] + 6);
+                } else if (strncmp(argv[i], "profile=", 8) == 0) {
+                    opt.profile = atoi(argv[i] + 8);
+                } else {
+                    path = argv[i];
+                }
+            }
+            if (!path) {
+                debug_error("stats: usage: stats report <file> [shots=N] [profile=N]");
+                return 0;
+            }
+            char base[PATH_MAX], err[160];
+            if (!frame_stats_writeReport(path, &opt, base, sizeof(base), err, sizeof(err))) {
+                debug_error("stats: report: %s", err);
+                return 0;
+            }
+            debug_printf("stats: wrote %s.html and %s.json%s%s", base, base, err[0] ? " - " : "", err);
+            return 1;
+        } else if (strcmp(argv[1], "markers") == 0) {
+            if (argc >= 3) {
+                frame_stats_setMarkerPrefix(strcmp(argv[2], "all") == 0 ? "" : argv[2]);
+            }
+            const char *prefix = frame_stats_getMarkerPrefix();
+            int count = frame_stats_markerCount();
+            debug_printf("stats: %d marker%s from the game's debug text%s%s%s", count, count == 1 ? "" : "s",
+                         prefix[0] ? " (lines starting \"" : " (every line)", prefix, prefix[0] ? "\")" : "");
+            for (int i = count > 10 ? count - 10 : 0; i < count; ++i) {
+                const frame_stats_marker_t *m = frame_stats_markerAt(i);
+                if (m) {
+                    debug_printf("  frame %llu  %s", (unsigned long long)m->frame, m->text);
+                }
+            }
+            return 1;
         } else {
-            debug_error("stats: usage: stats [on|off|clear|window|pause|record|span [seconds|all]|keep [seconds]]");
+            debug_error("stats: usage: stats [on|off|clear|window|pause|record|span [seconds|all]|keep [seconds]|"
+                        "episodes [n]|profile <#>|export <file>|report <file> [shots=N] [profile=N]|markers [prefix|all]]");
             return 0;
         }
     }

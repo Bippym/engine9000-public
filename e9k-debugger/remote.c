@@ -66,6 +66,9 @@ typedef int remote_socket_t;
 #include "input_journal.h"
 #include "time_travel.h"
 #include "frame_stats.h"
+#include "frame_stats_episodes.h"
+#include "frame_stats_profile.h"
+#include "frame_stats_report.h"
 #include "amiga_logger.h"
 #include "target.h"
 #include "analyse.h"
@@ -730,6 +733,7 @@ remote_cmdHelp(void)
         "unbreak <addr|all>           - remove one breakpoint or all of them",
         "history [on|off|clear|replay on|off] - rolling state history: range, capacity, enable; input replay",
         "stats [on|off|clear|pause|record] | stats keep [frames] | stats frames <from> [to] | stats slow [n] - per-frame DMA load and game frame rate",
+        "stats episodes [n] | stats profile <#> | stats export <file.csv> | stats report <file> [shots=N] [profile=N] | stats markers [prefix|all] - slowdowns against the frames around them, one replayed with the profiler, CSV of every frame, the game's debug text as markers",
         "seek <frame> | rewind <n>    - pause and restore a recorded frame; running on replays the recorded inputs and frames",
         "smoke [status|mark]          - smoke-test (regression baseline) mode; mark ends a --make-smoke recording at this frame",
         "module load|map|locate|base|sym|where|addr|list|unload ... - symbol modules (as the console command; quoted paths allowed)",
@@ -1200,7 +1204,209 @@ remote_cmdStats(int argc, char **argv)
         remote_sendReply(&s);
         return;
     }
-    remote_replyError("usage: stats [on|off|clear] | stats frames <from> [to] | stats slow [n]");
+    if (strcmp(sub, "episodes") == 0) {
+        uint32_t want = 20;
+        if (argc >= 3 && (!remote_parseU32(argv[2], &want) || want == 0 || want > 200)) {
+            remote_replyError("usage: stats episodes [n<=200]");
+            return;
+        }
+        if (!frame_stats_range(&oldest, &newest)) {
+            remote_replyError("no statistics recorded (\"stats on\", then run)");
+            return;
+        }
+        frame_stats_episode_t *eps = (frame_stats_episode_t *)calloc(want, sizeof(*eps));
+        if (!eps) {
+            remote_replyError("out of memory");
+            return;
+        }
+        int usual = frame_stats_usualUpdate(oldest, newest);
+        int total = frame_stats_findEpisodes(oldest, newest, usual, eps, (int)want);
+        int shown = total < (int)want ? total : (int)want;
+        double fps = libretro_host_getTimingFps();
+        if (fps < 1.0) {
+            fps = 50.0;
+        }
+        int markerCount = frame_stats_markerCount();
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"total\":%d,\"usual_update\":%d,\"usual_fps\":%.1f,\"episodes\":[", total, usual,
+                          fps / (double)usual);
+        for (int i = 0; i < shown; ++i) {
+            const frame_stats_episode_t *ep = &eps[i];
+            char summary[256];
+            frame_stats_episodeSummary(ep, summary, sizeof(summary));
+            remote_strAppendf(&s, "%s{\"number\":%d,\"start\":%llu,\"end\":%llu,\"game_frames\":%u,\"slow_game_frames\":%u,"
+                                  "\"worst\":%u,\"lost\":%u,\"fps\":%.1f,\"base_fps\":%.1f,"
+                                  "\"writes\":%.1f,\"base_writes\":%.1f,\"copper_writes\":%.1f,\"base_copper_writes\":%.1f",
+                              i ? "," : "", total - shown + i + 1, (unsigned long long)ep->start,
+                              (unsigned long long)ep->end, ep->gameFrames, ep->slowGameFrames, ep->worst, ep->lost,
+                              ep->fps, ep->baseFps, ep->writes, ep->baseWrites, ep->copperWrites, ep->baseCopperWrites);
+            if (ep->haveDma) {
+                remote_strAppendf(&s, ",\"busy\":%.1f,\"base_busy\":%.1f,\"dma_percent\":{", ep->busy, ep->baseBusy);
+                for (int k = 0; k < FRAME_STATS_OWNERS; ++k) {
+                    remote_strAppendf(&s, "%s\"%s\":[%.1f,%.1f]", k ? "," : "", remote_statsOwnerNames[k],
+                                      ep->baseShare[k], ep->share[k]);
+                }
+                remote_strAppend(&s, "}");
+            }
+            /* markers during it, and the last one before it */
+            const frame_stats_marker_t *last = NULL;
+            remote_strAppend(&s, ",\"markers\":[");
+            int firstMarker = 1;
+            for (int m = 0; m < markerCount; ++m) {
+                const frame_stats_marker_t *mk = frame_stats_markerAt(m);
+                if (!mk || mk->frame > ep->end) {
+                    break;
+                }
+                if (mk->frame < ep->start) {
+                    last = mk;
+                    continue;
+                }
+                remote_strAppendf(&s, "%s{\"frame\":%llu,\"text\":", firstMarker ? "" : ",", (unsigned long long)mk->frame);
+                remote_strAppendJsonString(&s, mk->text);
+                remote_strAppend(&s, "}");
+                firstMarker = 0;
+            }
+            remote_strAppend(&s, "]");
+            if (last) {
+                remote_strAppendf(&s, ",\"marker_before\":{\"frame\":%llu,\"text\":", (unsigned long long)last->frame);
+                remote_strAppendJsonString(&s, last->text);
+                remote_strAppend(&s, "}");
+            }
+            remote_strAppend(&s, ",\"summary\":");
+            remote_strAppendJsonString(&s, summary);
+            remote_strAppend(&s, "}");
+        }
+        remote_strAppend(&s, "]");
+        free(eps);
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "profile") == 0) {
+        uint32_t number = 0;
+        if (argc < 3 || !remote_parseU32(argv[2], &number) || number == 0) {
+            remote_replyError("usage: stats profile <episode number>");
+            return;
+        }
+        if (!frame_stats_range(&oldest, &newest)) {
+            remote_replyError("no statistics recorded (\"stats on\", then run)");
+            return;
+        }
+        int total = frame_stats_findEpisodes(oldest, newest, 0, NULL, 0);
+        frame_stats_episode_t ep;
+        if ((int)number > total || frame_stats_findEpisodes(oldest, newest, 0, &ep, total - (int)number + 1) != total) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "no episode %u (there are %d)", (unsigned)number, total);
+            remote_replyError(msg);
+            return;
+        }
+        frame_stats_profile_entry_t top[30];
+        unsigned long long samples = 0;
+        char err[160];
+        int n = frame_stats_profileFrames(ep.start, ep.end, top, 30, &samples, err, sizeof(err));
+        if (n < 0) {
+            remote_replyError(err);
+            return;
+        }
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"number\":%u,\"start\":%llu,\"end\":%llu,\"samples\":%llu", (unsigned)number,
+                          (unsigned long long)ep.start, (unsigned long long)ep.end, samples);
+        if (err[0]) {
+            remote_strAppend(&s, ",\"note\":");
+            remote_strAppendJsonString(&s, err);
+        }
+        remote_strAppend(&s, ",\"functions\":[");
+        for (int i = 0; i < n; ++i) {
+            remote_strAppendf(&s, "%s{\"name\":", i ? "," : "");
+            remote_strAppendJsonString(&s, top[i].name);
+            remote_strAppendf(&s, ",\"pct\":%.2f,\"samples\":%llu,\"cycles\":%llu}", top[i].pct, top[i].samples,
+                              top[i].cycles);
+        }
+        remote_strAppend(&s, "]");
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "export") == 0) {
+        if (argc < 3) {
+            remote_replyError("usage: stats export <file.csv>");
+            return;
+        }
+        if (!frame_stats_range(&oldest, &newest)) {
+            remote_replyError("no statistics recorded (\"stats on\", then run)");
+            return;
+        }
+        long rows = frame_stats_exportCsv(argv[2], oldest, newest);
+        if (rows < 0) {
+            remote_replyError("could not write the file");
+            return;
+        }
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"rows\":%ld,\"path\":", rows);
+        remote_strAppendJsonString(&s, argv[2]);
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "report") == 0) {
+        frame_stats_report_options_t opt = { 10, 5 };
+        const char *path = NULL;
+        for (int i = 2; i < argc; ++i) {
+            uint32_t v = 0;
+            if (strncmp(argv[i], "shots=", 6) == 0 && remote_parseU32(argv[i] + 6, &v)) {
+                opt.shots = (int)v;
+            } else if (strncmp(argv[i], "profile=", 8) == 0 && remote_parseU32(argv[i] + 8, &v)) {
+                opt.profile = (int)v;
+            } else {
+                path = argv[i];
+            }
+        }
+        if (!path) {
+            remote_replyError("usage: stats report <file> [shots=N] [profile=N]");
+            return;
+        }
+        char base[PATH_MAX], err[160];
+        if (!frame_stats_writeReport(path, &opt, base, sizeof(base), err, sizeof(err))) {
+            remote_replyError(err);
+            return;
+        }
+        char html[PATH_MAX + 8], json[PATH_MAX + 8];
+        snprintf(html, sizeof(html), "%s.html", base);
+        snprintf(json, sizeof(json), "%s.json", base);
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true,\"html\":");
+        remote_strAppendJsonString(&s, html);
+        remote_strAppend(&s, ",\"json\":");
+        remote_strAppendJsonString(&s, json);
+        if (err[0]) {
+            remote_strAppend(&s, ",\"note\":");
+            remote_strAppendJsonString(&s, err);
+        }
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "markers") == 0) {
+        if (argc >= 3) {
+            frame_stats_setMarkerPrefix(strcmp(argv[2], "all") == 0 ? "" : argv[2]);
+        }
+        int count = frame_stats_markerCount();
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true,\"prefix\":");
+        remote_strAppendJsonString(&s, frame_stats_getMarkerPrefix());
+        remote_strAppendf(&s, ",\"count\":%d,\"markers\":[", count);
+        int from = count > 200 ? count - 200 : 0;
+        for (int i = from; i < count; ++i) {
+            const frame_stats_marker_t *m = frame_stats_markerAt(i);
+            if (!m) {
+                break;
+            }
+            remote_strAppendf(&s, "%s{\"frame\":%llu,\"text\":", i > from ? "," : "", (unsigned long long)m->frame);
+            remote_strAppendJsonString(&s, m->text);
+            remote_strAppend(&s, "}");
+        }
+        remote_strAppend(&s, "]");
+        remote_sendReply(&s);
+        return;
+    }
+    remote_replyError("usage: stats [on|off|clear] | stats frames <from> [to] | stats slow [n] | stats episodes [n] | "
+                      "stats profile <#> | stats export <file> | stats report <file> [shots=N] [profile=N] | stats markers [prefix|all]");
 }
 
 /* seek <frame> / rewind <n> */

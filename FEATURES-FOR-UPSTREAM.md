@@ -197,6 +197,17 @@ a draggable box for the part on the chart. `Pause`/`Record` (`stats pause|record
 fresh one (statistics and history cover only what follows). `stats keep <seconds>` sets how much is kept
 (112 bytes a frame; the default 11 minutes is 3.5 MB). The window is all in `frame_stats_ui.c`.
 
+**Slowdown log** (`frame_stats_episodes.c`, `frame_stats_profile.c`): `stats episodes` and the chart's Episodes
+list find the stretches where the game ran slower than usual and compare each with the normal frames around it:
+whether the bus got busier (DMA starving the CPU) or not (more CPU work), which owners and register writes
+changed, and the game's debug-text lines at the time (markers, also drawn on the chart). Click an episode to go
+there; right-click (or `stats profile <#>`) replays it from the time-travel history with the profiler on and lists
+the busiest functions. `stats export` writes every frame to CSV. `stats report` (the chart's Export button) writes the
+whole log as an HTML page and JSON: summary, chart, the episodes ranked by frames lost, each with a table of figures
+around against during (bus by owner, blits and their size, register writes, interrupts, the line of the buffer swap),
+a picture of its slowest frame and a profile; `tools/e9k_stats_compare.py` compares two reports (before and after a
+change).
+
 **Remote**: `stats` (game frame rate, slow game frames), `stats keep <frames>`, `stats frames <from> <to>` (raw records) and
 `stats slow [n]` (the longest game frames with their DMA mix).
 

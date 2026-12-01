@@ -194,9 +194,24 @@ TOOLS = [
           "status gives game_fps and how many game frames took 2-50 video frames; slow lists the longest game frames "
           "with their DMA mix (an unchanged picture is not a new frame, so measure while it moves; idle bus = CPU work in fast RAM or a wait, e9k_profile tells which); "
           "pause stops recording (keeps what was recorded, full speed again); record starts a fresh recording (clears the stats and the time-travel history, so both cover only what follows: start it when the part to test begins); "
+          "episodes lists the slowdowns (stretches slower than usual, newest last) each against the frames around it: bus busier "
+          "(DMA starves the CPU) or not (more CPU work), the owners and register writes that changed, and game debug-text markers; "
+          "profile replays episode `number` from the time-travel history with the profiler on and returns its busiest functions; "
+          "export writes every frame to a CSV file (path); report writes the whole log as path.html (summary, chart, each episode "
+          "ranked by frames lost with its bus table, blits, interrupts, swap line, a picture of its slowest frame and a profile) "
+          "and path.json (shots/profile: how many of the worst episodes get a picture / a profile, default 10 / 5); "
+          "compare takes two report .json files (before, after) and says what got better or worse; markers lists the game's debug-text lines noted while recording "
+          "(prefix keeps only lines starting with it; 'all' takes every line again); "
           "frames from/to gives the raw per-frame records; keep sets how many frames are kept (clears them; status shows keep_frames/keep_bytes, 112 bytes a frame). Seek there with e9k_time_travel to inspect the chipset "
           "(e9k_chipset) at that moment.",
-          {"action": {"type": "string", "enum": ["on", "off", "clear", "pause", "record", "status", "slow", "frames", "keep"]},
+          {"action": {"type": "string", "enum": ["on", "off", "clear", "pause", "record", "status", "slow", "frames", "keep",
+                                                 "episodes", "profile", "export", "markers", "report", "compare"]},
+           "before": {"type": "string", "description": "compare: the earlier report .json."},
+           "after": {"type": "string", "description": "compare: the later report .json."},
+           "shots": {"type": "integer", "description": "report: pictures of this many of the worst episodes (default 10)."},
+           "number": {"type": "integer", "description": "profile: the episode number (from episodes). report: how many of the worst episodes to profile (default 5)."},
+           "path": {"type": "string", "description": "export: the CSV file to write."},
+           "prefix": {"type": "string", "description": "markers: only note debug-text lines starting with this ('all': every line)."},
            "frames": {"type": "integer", "description": "keep: frames to keep (default 32768, about 11 min PAL)."},
            "count": {"type": "integer", "description": "slow: how many (default 10)."},
            "from": {"type": "integer", "description": "frames: first frame."},
@@ -613,6 +628,35 @@ def t_stats(a, port):
         return _text(_cmd(f"stats keep {int(a['frames'])}", port))
     if action == "slow":
         return _text(_cmd(f"stats slow {int(a.get('count') or 10)}", port))
+    if action == "episodes":
+        return _text(_cmd(f"stats episodes {int(a.get('count') or 20)}", port))
+    if action == "profile":
+        if a.get("number") is None:
+            raise ToolError("profile needs number (from episodes)")
+        return _text(_cmd(f"stats profile {int(a['number'])}", port, timeout=600))
+    if action == "export":
+        if not a.get("path"):
+            raise ToolError("export needs path")
+        return _text(_cmd(f"stats export {_q(a['path'])}", port))
+    if action == "report":
+        if not a.get("path"):
+            raise ToolError("report needs path")
+        line = f"stats report {_q(a['path'])}"
+        if a.get("shots") is not None:
+            line += f" shots={int(a['shots'])}"
+        if a.get("number") is not None:
+            line += f" profile={int(a['number'])}"
+        return _text(_cmd(line, port, timeout=1800))
+    if action == "compare":
+        if not a.get("before") or not a.get("after"):
+            raise ToolError("compare needs before and after (report .json files)")
+        import e9k_stats_compare
+        try:
+            return _text(e9k_stats_compare.compare_files(a["before"], a["after"]))
+        except (OSError, ValueError) as exc:
+            raise ToolError(str(exc))
+    if action == "markers":
+        return _text(_cmd("stats markers" + (f" {_q(a['prefix'])}" if a.get("prefix") else ""), port))
     if a.get("from") is None:
         raise ToolError("frames needs from (and to)")
     frm = int(a["from"])

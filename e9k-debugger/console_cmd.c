@@ -4,7 +4,7 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   module, history, seek, rewind, stats and looptime commands registered.
+ *   module, history, seek, rewind, stats and looptime commands registered; quoted arguments.
  *
  * See COPYING for license details
  */
@@ -48,7 +48,7 @@ static const console_cmd_entry_t console_cmd_entries[] = {
     { "rewind", NULL, "rewind <frames>", "Go back that many frames (see seek).", console_cmd_history_seekCommand, NULL },
     { "speed", NULL, "speed\nspeed <factor>","Playback speed: 1 = real time, 0.25 = quarter speed, 2 = double (0.05 to 8). Sound is muted away from 1x.", console_cmd_history_speedCommand, NULL },
     { "autostep", NULL, "autostep\nautostep <rate> [line|instr|over]\nautostep off", "Step by itself at <rate> steps a second (default source lines; code without source runs through), updating the code, registers and memory each step. Seek back first to watch a recorded run replay. Breakpoints, watchpoints and Continue stop it.", console_cmd_history_autostepCommand, NULL },
-    { "stats", NULL, "stats\nstats on|off|clear|window|pause|record\nstats span <seconds|all>\nstats keep <seconds>", "Per-frame statistics (bus use by owner, game frame rate) in a chart window. span sets the chart's time span (default 10 s; the wheel zooms, Shift+wheel pans); keep sets how much is kept (clears it; reports the memory used); pause stops recording; record starts a fresh recording (clears the statistics and the history). Click a legend entry to show or hide it, click the chart to seek.", console_cmd_stats_command, NULL },
+    { "stats", NULL, "stats\nstats on|off|clear|window|pause|record\nstats span <seconds|all>\nstats keep <seconds>\nstats episodes [n]\nstats profile <#>\nstats export <file.csv>\nstats report <file> [shots=N] [profile=N]\nstats markers [prefix|all]", "Per-frame statistics (bus use by owner, game frame rate) in a chart window. span sets the chart's time span (default 10 s; the wheel zooms, Shift+wheel pans); keep sets how much is kept (clears it; reports the memory used); pause stops recording; record starts a fresh recording (clears the statistics and the history). Click a legend entry to show or hide it, click the chart to seek. episodes lists the slowdowns (game slower than usual) and how bus use differed from the frames around them; profile replays one from the history with the profiler on and lists the busiest functions; export writes every frame to a CSV file; report writes the whole log as an HTML page and JSON (summary, chart, each episode with its table, a picture of its slowest frame for the worst shots=10 and a profile for the worst profile=5); markers puts the game's debug text on the chart (only lines starting with the prefix when one is set).", console_cmd_stats_command, NULL },
     { "looptime", NULL, "looptime", "Main loop timing over the last second: emulated frames per real second, passes, time per phase (events, emulation, remote, UI drawing, present/vsync, extra windows), audio queue underruns and overflows.", console_cmd_looptime_command, NULL },
     { "module", NULL, "module list\nmodule load <name> <hunk-or-binary> [mapfile]\nmodule map <name> <mapfile>\nmodule locate <name> [start end]\nmodule base <name> <addr> [hunk]\nmodule sym [filter]\nmodule where <addr>\nmodule addr <symbol>\nmodule unload <name|all>", "Load a program file and its symbols, find it in memory, and use its symbol names wherever it was loaded.", console_cmd_module_command, NULL },
     { "symbols", "y", "symbols export <path>\nsymbols load <path>\nsymbols save\nsymbols list\nsymbols show <symbol>\nsymbols lookup <addr>\nsymbols add <symbol> <addr> <function|variable|unknown>\nsymbols delete <symbol>\nsymbols reset", "Export, load, and edit text-map symbols.", console_cmd_symbols_command, NULL },
@@ -102,6 +102,20 @@ console_cmd_tokenize(char *buf, char **argv, int cap)
         }
         if (!*p) {
             break;
+        }
+        if (*p == '"') {
+            /* "a quoted argument" (paths with spaces), quotes dropped */
+            ++p;
+            if (argc < cap) {
+                argv[argc++] = p;
+            }
+            while (*p && *p != '"') {
+                ++p;
+            }
+            if (*p) {
+                *p++ = '\0';
+            }
+            continue;
         }
         if (argc < cap) {
             argv[argc++] = p;

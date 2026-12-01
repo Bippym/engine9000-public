@@ -1,0 +1,789 @@
+/*
+ * Slowdown report (see frame_stats_report.h).
+ *
+ * Copyright © 2026 Mark Green
+ * Part of engine9000 (https://github.com/alpine9000/engine9000-public).
+ * GNU General Public License version 2; see COPYING for license details.
+ */
+
+#include "frame_stats_report.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <SDL.h>
+#include <SDL_image.h>
+
+#include "debugger.h"
+#include "frame_stats.h"
+#include "frame_stats_episodes.h"
+#include "frame_stats_profile.h"
+#include "libretro_host.h"
+#include "machine.h"
+#include "state_buffer.h"
+#include "time_travel.h"
+
+#define FRAME_STATS_REPORT_VERSION 1
+#define FRAME_STATS_REPORT_TOP_FUNCS 15
+#define FRAME_STATS_REPORT_CONTEXT_SECONDS 3.0
+#define FRAME_STATS_REPORT_MAX_CONFIG 16384
+
+static const char *frame_stats_report_intNames[3] = { "vertb", "copper", "blitter" };
+
+typedef struct {
+    frame_stats_episode_t ep;
+    int number;                 /* 1 = oldest */
+    int rank;                   /* 1 = most frames lost */
+    char shot[64];              /* file name in the shots folder, "" when none */
+    int profiled;
+    int profileCount;
+    unsigned long long profileSamples;
+    frame_stats_profile_entry_t profile[FRAME_STATS_REPORT_TOP_FUNCS];
+    char profileNote[160];
+} frame_stats_report_ep_t;
+
+/* ------------------------------------------------------------------------ */
+/* small writers                                                            */
+
+static void
+frame_stats_report_json(FILE *fp, const char *s)
+{
+    fputc('"', fp);
+    for (const unsigned char *c = (const unsigned char *)(s ? s : ""); *c; ++c) {
+        if (*c == '"' || *c == '\\') {
+            fputc('\\', fp);
+            fputc(*c, fp);
+        } else if (*c == '\n') {
+            fputs("\\n", fp);
+        } else if (*c == '\r') {
+            fputs("\\r", fp);
+        } else if (*c == '\t') {
+            fputs("\\t", fp);
+        } else if (*c < 0x20) {
+            fprintf(fp, "\\u%04x", *c);
+        } else {
+            fputc(*c, fp);
+        }
+    }
+    fputc('"', fp);
+}
+
+static void
+frame_stats_report_html(FILE *fp, const char *s)
+{
+    for (const char *c = s ? s : ""; *c; ++c) {
+        switch (*c) {
+        case '<': fputs("&lt;", fp); break;
+        case '>': fputs("&gt;", fp); break;
+        case '&': fputs("&amp;", fp); break;
+        case '"': fputs("&quot;", fp); break;
+        default: fputc(*c, fp); break;
+        }
+    }
+}
+
+static void
+frame_stats_report_base64File(FILE *out, const char *path)
+{
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    FILE *in = fopen(path, "rb");
+    if (!in) {
+        return;
+    }
+    unsigned char b[3];
+    size_t n;
+    while ((n = fread(b, 1, 3, in)) > 0) {
+        uint32_t v = (uint32_t)b[0] << 16 | (n > 1 ? (uint32_t)b[1] << 8 : 0) | (n > 2 ? b[2] : 0);
+        fputc(tbl[(v >> 18) & 63], out);
+        fputc(tbl[(v >> 12) & 63], out);
+        fputc(n > 1 ? tbl[(v >> 6) & 63] : '=', out);
+        fputc(n > 2 ? tbl[v & 63] : '=', out);
+    }
+    fclose(in);
+}
+
+static double
+frame_stats_report_videoFps(void)
+{
+    double fps = libretro_host_getTimingFps();
+    return fps >= 1.0 ? fps : 50.0;
+}
+
+static int
+frame_stats_report_compareLost(const void *a, const void *b)
+{
+    const frame_stats_report_ep_t *x = *(frame_stats_report_ep_t *const *)a;
+    const frame_stats_report_ep_t *y = *(frame_stats_report_ep_t *const *)b;
+    if (x->ep.lost != y->ep.lost) {
+        return x->ep.lost < y->ep.lost ? 1 : -1;
+    }
+    return x->number - y->number;
+}
+
+static int
+frame_stats_report_saveShot(const char *path)
+{
+    const uint8_t *data = NULL;
+    int w = 0, h = 0;
+    size_t pitch = 0;
+    if (!libretro_host_getFrame(&data, &w, &h, &pitch)) {
+        return 0;
+    }
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormatFrom((void *)data, w, h, 32, (int)pitch, SDL_PIXELFORMAT_XRGB8888);
+    if (!surface) {
+        return 0;
+    }
+    int rc = IMG_SavePNG(surface, path);
+    SDL_FreeSurface(surface);
+    return rc == 0;
+}
+
+/* ------------------------------------------------------------------------ */
+/* the chart: game fps and bus busy over frames lo..hi as an SVG            */
+
+static void
+frame_stats_report_svg(FILE *fp, uint64_t lo, uint64_t hi, int width, int height, double videoFps, int usual,
+                       const frame_stats_report_ep_t *eps, int count, int highlight)
+{
+    if (hi < lo) {
+        return;
+    }
+    uint64_t span = hi - lo + 1;
+    int cols = width;
+    double *fps = (double *)calloc((size_t)cols, sizeof(double));
+    double *busy = (double *)calloc((size_t)cols, sizeof(double));
+    int *n = (int *)calloc((size_t)cols, sizeof(int));
+    int *nb = (int *)calloc((size_t)cols, sizeof(int));
+    if (!fps || !busy || !n || !nb) {
+        free(fps); free(busy); free(n); free(nb);
+        return;
+    }
+    /* each video frame carries the rate of the game frame it belongs to (the next flip) */
+    unsigned curUpdate = 0;
+    uint64_t curUntil = 0;
+    int haveCur = 0;
+    for (uint64_t f = lo; f <= hi; ++f) {
+        const frame_stats_record_t *r = frame_stats_get(f);
+        if (!haveCur || f > curUntil) {
+            haveCur = 1;
+            curUpdate = 0;
+            curUntil = f;
+            for (uint64_t g = f; g <= hi && g < f + 255; ++g) {
+                const frame_stats_record_t *gr = frame_stats_get(g);
+                if (!gr) {
+                    break;
+                }
+                if (gr->flip) {
+                    curUpdate = gr->updateFrames;
+                    curUntil = g;
+                    break;
+                }
+            }
+        }
+        int c = (int)((double)(f - lo) * (double)cols / (double)span);
+        if (c >= cols) {
+            c = cols - 1;
+        }
+        if (curUpdate && curUpdate != 255) {
+            fps[c] += videoFps / (double)curUpdate;
+            n[c]++;
+        }
+        if (r && r->slotTotal) {
+            busy[c] += 100.0 * (1.0 - (double)r->slots[FRAME_STATS_IDLE] / (double)r->slotTotal);
+            nb[c]++;
+        }
+        if (f == hi) {
+            break;
+        }
+    }
+    int pad = 30;
+    int plotH = height - 18;
+    fprintf(fp, "<svg class=\"chart\" viewBox=\"0 0 %d %d\" width=\"100%%\" preserveAspectRatio=\"none\">\n", width + pad * 2, height);
+    fprintf(fp, "<rect x=\"%d\" y=\"0\" width=\"%d\" height=\"%d\" class=\"bg\"/>\n", pad, width, plotH);
+    /* episodes */
+    for (int i = 0; i < count; ++i) {
+        const frame_stats_episode_t *ep = &eps[i].ep;
+        if (ep->end < lo || ep->start > hi) {
+            continue;
+        }
+        double x0 = pad + (double)((ep->start < lo ? lo : ep->start) - lo) * cols / (double)span;
+        double x1 = pad + (double)((ep->end > hi ? hi : ep->end) - lo + 1) * cols / (double)span;
+        fprintf(fp, "<rect x=\"%.1f\" y=\"0\" width=\"%.1f\" height=\"%d\" class=\"%s\"><title>#%d: %u frames lost</title></rect>\n",
+                x0, x1 - x0 < 1.0 ? 1.0 : x1 - x0, plotH, eps[i].number == highlight ? "sel" : "slow", eps[i].number,
+                ep->lost);
+    }
+    /* grid */
+    for (int k = 0; k <= 4; ++k) {
+        int y = plotH - plotH * k / 4;
+        fprintf(fp, "<line x1=\"%d\" y1=\"%d\" x2=\"%d\" y2=\"%d\" class=\"grid\"/>", pad, y, pad + width, y);
+        fprintf(fp, "<text x=\"%d\" y=\"%d\" class=\"axl\">%d%%</text>", pad - 3, y + 4, k * 25);
+        fprintf(fp, "<text x=\"%d\" y=\"%d\" class=\"axr\">%.0f</text>\n", pad + width + 3, y + 4, videoFps * k / 4.0);
+    }
+    /* bus busy: filled */
+    fprintf(fp, "<polyline class=\"busy\" points=\"");
+    for (int c = 0; c < cols; ++c) {
+        if (nb[c]) {
+            fprintf(fp, "%d,%.1f ", pad + c, plotH - busy[c] / nb[c] / 100.0 * plotH);
+        }
+    }
+    fprintf(fp, "\"/>\n<polyline class=\"fps\" points=\"");
+    for (int c = 0; c < cols; ++c) {
+        if (n[c]) {
+            fprintf(fp, "%d,%.1f ", pad + c, plotH - (fps[c] / n[c]) / videoFps * plotH);
+        }
+    }
+    fprintf(fp, "\"/>\n");
+    (void)usual;
+    fprintf(fp, "<text x=\"%d\" y=\"%d\" class=\"axb\">frame %llu</text>", pad, height - 3, (unsigned long long)lo);
+    fprintf(fp, "<text x=\"%d\" y=\"%d\" class=\"axb end\">frame %llu</text>\n</svg>\n", pad + width, height - 3,
+            (unsigned long long)hi);
+    free(fps); free(busy); free(n); free(nb);
+}
+
+/* ------------------------------------------------------------------------ */
+
+static const frame_stats_marker_t *
+frame_stats_report_markerBefore(const frame_stats_episode_t *ep)
+{
+    const frame_stats_marker_t *last = NULL;
+    int count = frame_stats_markerCount();
+    for (int m = 0; m < count; ++m) {
+        const frame_stats_marker_t *mk = frame_stats_markerAt(m);
+        if (!mk || mk->frame >= ep->start) {
+            break;
+        }
+        last = mk;
+    }
+    return last;
+}
+
+static void
+frame_stats_report_jsonPair(FILE *fp, const char *name, double base, double in)
+{
+    fprintf(fp, ",\"%s\":[%.2f,%.2f]", name, base, in);
+}
+
+static int
+frame_stats_report_writeJson(const char *path, frame_stats_report_ep_t *eps, int count, uint64_t lo, uint64_t hi,
+                             int usual, double videoFps, const char *shotsDir)
+{
+    FILE *fp = fopen(path, "w");
+    if (!fp) {
+        return 0;
+    }
+    /* the whole recording */
+    uint64_t frames = 0, flips = 0, slow = 0, lost = 0, slowedFrames = 0;
+    uint64_t slots[FRAME_STATS_OWNERS] = { 0 }, total = 0, blits = 0, blitWords = 0;
+    for (uint64_t f = lo; f <= hi; ++f) {
+        const frame_stats_record_t *r = frame_stats_get(f);
+        if (r) {
+            frames++;
+            flips += r->flip;
+            if (r->flip && r->updateFrames > (unsigned)usual && r->updateFrames <= 50) {
+                slow++;
+            }
+            for (int k = 0; k < FRAME_STATS_OWNERS; ++k) {
+                slots[k] += r->slots[k];
+            }
+            total += r->slotTotal;
+            blits += r->blits;
+            blitWords += r->blitWords;
+        }
+        if (f == hi) {
+            break;
+        }
+    }
+    for (int i = 0; i < count; ++i) {
+        lost += eps[i].ep.lost;
+        slowedFrames += eps[i].ep.end - eps[i].ep.start + 1;
+    }
+    char when[32];
+    time_t now = time(NULL);
+    strftime(when, sizeof(when), "%Y-%m-%dT%H:%M:%S", localtime(&now));
+    fprintf(fp, "{\n\"tool\":\"e9k-debugger\",\"report_version\":%d,\"created\":", FRAME_STATS_REPORT_VERSION);
+    frame_stats_report_json(fp, when);
+    fprintf(fp, ",\"build\":");
+    frame_stats_report_json(fp, __DATE__ " " __TIME__);
+    fprintf(fp, ",\n\"config\":");
+    frame_stats_report_json(fp, debugger.libretro.romPath);
+    /* the config's text: machine, Kickstart, memory, disks */
+    FILE *cf = debugger.libretro.romPath[0] ? fopen(debugger.libretro.romPath, "rb") : NULL;
+    if (cf) {
+        char *text = (char *)calloc(1, FRAME_STATS_REPORT_MAX_CONFIG + 1);
+        if (text) {
+            size_t n = fread(text, 1, FRAME_STATS_REPORT_MAX_CONFIG, cf);
+            int printable = 1;
+            for (size_t i = 0; i < n; ++i) {
+                if (text[i] == 0) {
+                    printable = 0;
+                    break;
+                }
+            }
+            if (printable && n > 0) {
+                fprintf(fp, ",\n\"config_text\":");
+                frame_stats_report_json(fp, text);
+            }
+            free(text);
+        }
+        fclose(cf);
+    }
+    double seconds = (double)frames / videoFps;
+    fprintf(fp, ",\n\"video_fps\":%.3f,\"first_frame\":%llu,\"last_frame\":%llu,\"recorded_frames\":%llu,\"seconds\":%.1f,",
+            videoFps, (unsigned long long)lo, (unsigned long long)hi, (unsigned long long)frames, seconds);
+    fprintf(fp, "\"game_frames\":%llu,\"game_fps\":%.2f,\"usual_update\":%d,\"usual_fps\":%.2f,\"slow_game_frames\":%llu,",
+            (unsigned long long)flips, frames ? (double)flips * videoFps / (double)frames : 0.0, usual, videoFps / usual,
+            (unsigned long long)slow);
+    fprintf(fp, "\"episode_count\":%d,\"frames_lost\":%llu,\"time_slowed_pct\":%.1f,", count, (unsigned long long)lost,
+            frames ? 100.0 * (double)slowedFrames / (double)frames : 0.0);
+    fprintf(fp, "\"blits_per_frame\":%.2f,\"blit_words_per_frame\":%.0f", frames ? (double)blits / frames : 0.0,
+            frames ? (double)blitWords / frames : 0.0);
+    if (total) {
+        fprintf(fp, ",\"dma_percent\":{");
+        for (int k = 0; k < FRAME_STATS_OWNERS; ++k) {
+            fprintf(fp, "%s\"%s\":%.2f", k ? "," : "", frame_stats_ownerName(k), 100.0 * (double)slots[k] / (double)total);
+        }
+        fprintf(fp, "}");
+    }
+    fprintf(fp, ",\n\"markers\":[");
+    int mc = frame_stats_markerCount();
+    for (int m = 0; m < mc; ++m) {
+        const frame_stats_marker_t *mk = frame_stats_markerAt(m);
+        fprintf(fp, "%s{\"frame\":%llu,\"text\":", m ? "," : "", (unsigned long long)mk->frame);
+        frame_stats_report_json(fp, mk->text);
+        fprintf(fp, "}");
+    }
+    fprintf(fp, "],\n\"episodes\":[\n");
+    for (int i = 0; i < count; ++i) {
+        const frame_stats_report_ep_t *e = &eps[i];
+        const frame_stats_episode_t *ep = &e->ep;
+        char summary[256];
+        frame_stats_episodeSummary(ep, summary, sizeof(summary));
+        fprintf(fp, "%s{\"number\":%d,\"rank\":%d,\"start\":%llu,\"end\":%llu,\"seconds\":%.2f,\"game_frames\":%u,"
+                    "\"slow_game_frames\":%u,\"worst\":%u,\"worst_frame\":%llu,\"lost\":%u,\"fps\":%.2f,\"base_fps\":%.2f,"
+                    "\"base_frames\":%u,\"summary\":",
+                i ? ",\n" : "", e->number, e->rank, (unsigned long long)ep->start, (unsigned long long)ep->end,
+                (double)(ep->end - ep->start + 1) / videoFps, ep->gameFrames, ep->slowGameFrames, ep->worst,
+                (unsigned long long)ep->worstFrame, ep->lost, ep->fps, ep->baseFps, ep->baseFrames);
+        frame_stats_report_json(fp, summary);
+        if (ep->haveDma) {
+            frame_stats_report_jsonPair(fp, "busy", ep->baseBusy, ep->busy);
+            fprintf(fp, ",\"dma_percent\":{");
+            for (int k = 0; k < FRAME_STATS_OWNERS; ++k) {
+                fprintf(fp, "%s\"%s\":[%.2f,%.2f]", k ? "," : "", frame_stats_ownerName(k), ep->baseShare[k], ep->share[k]);
+            }
+            fprintf(fp, "}");
+        }
+        frame_stats_report_jsonPair(fp, "writes", ep->baseWrites, ep->writes);
+        frame_stats_report_jsonPair(fp, "copper_writes", ep->baseCopperWrites, ep->copperWrites);
+        frame_stats_report_jsonPair(fp, "blits", ep->baseBlits, ep->blits);
+        frame_stats_report_jsonPair(fp, "blit_words", ep->baseBlitWords, ep->blitWords);
+        fprintf(fp, ",\"interrupt_acks\":{");
+        for (int k = 0; k < 3; ++k) {
+            fprintf(fp, "%s\"%s\":[%.2f,%.2f]", k ? "," : "", frame_stats_report_intNames[k], ep->baseIntAcks[k],
+                    ep->intAcks[k]);
+        }
+        fprintf(fp, "}");
+        fprintf(fp, ",\"display_line\":[");
+        if (ep->baseDisplayLine >= 0.0) {
+            fprintf(fp, "%.1f", ep->baseDisplayLine);
+        } else {
+            fputs("null", fp);
+        }
+        fputc(',', fp);
+        if (ep->displayLine >= 0.0) {
+            fprintf(fp, "%.1f", ep->displayLine);
+        } else {
+            fputs("null", fp);
+        }
+        fputc(']', fp);
+        fprintf(fp, ",\"markers\":[");
+        int first = 1;
+        for (int m = 0; m < mc; ++m) {
+            const frame_stats_marker_t *mk = frame_stats_markerAt(m);
+            if (!mk || mk->frame > ep->end) {
+                break;
+            }
+            if (mk->frame >= ep->start) {
+                fprintf(fp, "%s{\"frame\":%llu,\"text\":", first ? "" : ",", (unsigned long long)mk->frame);
+                frame_stats_report_json(fp, mk->text);
+                fputc('}', fp);
+                first = 0;
+            }
+        }
+        fputc(']', fp);
+        const frame_stats_marker_t *before = frame_stats_report_markerBefore(ep);
+        if (before) {
+            fprintf(fp, ",\"marker_before\":{\"frame\":%llu,\"text\":", (unsigned long long)before->frame);
+            frame_stats_report_json(fp, before->text);
+            fputc('}', fp);
+        }
+        if (e->shot[0]) {
+            char rel[PATH_MAX];
+            snprintf(rel, sizeof(rel), "%s/%s", shotsDir, e->shot);
+            fprintf(fp, ",\"screenshot\":");
+            frame_stats_report_json(fp, rel);
+        }
+        if (e->profiled) {
+            fprintf(fp, ",\"profile_samples\":%llu,\"profile\":[", e->profileSamples);
+            for (int k = 0; k < e->profileCount; ++k) {
+                fprintf(fp, "%s{\"name\":", k ? "," : "");
+                frame_stats_report_json(fp, e->profile[k].name);
+                fprintf(fp, ",\"pct\":%.2f,\"samples\":%llu,\"cycles\":%llu}", e->profile[k].pct, e->profile[k].samples,
+                        e->profile[k].cycles);
+            }
+            fputc(']', fp);
+        }
+        if (e->profileNote[0]) {
+            fprintf(fp, ",\"profile_note\":");
+            frame_stats_report_json(fp, e->profileNote);
+        }
+        fputc('}', fp);
+    }
+    fprintf(fp, "\n]\n}\n");
+    return fclose(fp) == 0;
+}
+
+static void
+frame_stats_report_row(FILE *fp, const char *name, double base, double in, const char *fmt, int higherIsWorse)
+{
+    char b[32], i[32];
+    snprintf(b, sizeof(b), fmt, base);
+    snprintf(i, sizeof(i), fmt, in);
+    const char *cls = "";
+    double d = in - base;
+    double rel = base > 0.01 ? d / base : (in > 0.01 ? 1.0 : 0.0);
+    if (rel > 0.15 || rel < -0.15) {
+        cls = ((d > 0) == (higherIsWorse != 0)) ? " class=\"up\"" : " class=\"down\"";
+    }
+    fprintf(fp, "<tr><td>%s</td><td>%s</td><td%s>%s</td></tr>\n", name, b, cls, i);
+}
+
+static int
+frame_stats_report_writeHtml(const char *path, frame_stats_report_ep_t **ranked, frame_stats_report_ep_t *eps, int count,
+                             uint64_t lo, uint64_t hi, int usual, double videoFps, const char *shotsPath)
+{
+    FILE *fp = fopen(path, "w");
+    if (!fp) {
+        return 0;
+    }
+    uint64_t frames = 0, flips = 0, lost = 0, slowed = 0;
+    for (uint64_t f = lo; f <= hi; ++f) {
+        const frame_stats_record_t *r = frame_stats_get(f);
+        if (r) {
+            frames++;
+            flips += r->flip;
+        }
+        if (f == hi) {
+            break;
+        }
+    }
+    for (int i = 0; i < count; ++i) {
+        lost += eps[i].ep.lost;
+        slowed += eps[i].ep.end - eps[i].ep.start + 1;
+    }
+    const char *cfg = debugger.libretro.romPath;
+    const char *cfgName = cfg;
+    for (const char *c = cfg; *c; ++c) {
+        if (*c == '/' || *c == '\\') {
+            cfgName = c + 1;
+        }
+    }
+    char when[32];
+    time_t now = time(NULL);
+    strftime(when, sizeof(when), "%Y-%m-%d %H:%M", localtime(&now));
+    fputs("<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Slowdown report", fp);
+    if (*cfgName) {
+        fputs(": ", fp);
+        frame_stats_report_html(fp, cfgName);
+    }
+    fputs("</title>\n<style>\n"
+          ":root{color-scheme:dark}body{font:14px/1.45 system-ui,Segoe UI,sans-serif;background:#16161a;color:#ddd;margin:24px auto;max-width:1200px;padding:0 16px}\n"
+          "h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 6px;border-top:1px solid #333;padding-top:18px}\n"
+          ".muted{color:#888}.sum{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}\n"
+          ".tile{background:#222228;border-radius:6px;padding:10px 14px;min-width:120px}.tile b{display:block;font-size:20px;color:#fff}\n"
+          "table{border-collapse:collapse;margin:6px 0}td,th{padding:3px 10px;border-bottom:1px solid #2c2c33;text-align:right}td:first-child,th:first-child{text-align:left}\n"
+          "th{color:#999;font-weight:normal}.up{color:#ff7a6a;font-weight:bold}.down{color:#7ad48a}\n"
+          ".ep{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:18px;align-items:start}.ep img{width:100%;image-rendering:pixelated;border:1px solid #333}\n"
+          ".lead{font-size:15px;color:#ffd75a;margin:4px 0 8px}svg.chart{background:#1c1c22;display:block;margin:6px 0}\n"
+          "svg .bg{fill:#1c1c22}svg .grid{stroke:#fff;stroke-opacity:.08}svg .busy{fill:none;stroke:#ff78b4;stroke-width:1.2}\n"
+          "svg .fps{fill:none;stroke:#f5f5f5;stroke-width:1.6}svg .slow{fill:#ff3c3c;fill-opacity:.18}svg .sel{fill:#ffe13c;fill-opacity:.28;stroke:#ffe13c}\n"
+          "svg text{fill:#999;font-size:10px}svg .axl{text-anchor:end}svg .end{text-anchor:end}\n"
+          "pre{background:#1c1c22;padding:10px;overflow:auto;font-size:12px}a{color:#7cc4ff}\n"
+          "</style></head><body>\n", fp);
+    fputs("<h1>Slowdown report</h1><div class=\"muted\">", fp);
+    frame_stats_report_html(fp, cfg[0] ? cfg : "(no config)");
+    fprintf(fp, " &middot; %s &middot; e9k-debugger built %s</div>\n", when, __DATE__);
+    fprintf(fp, "<div class=\"sum\">"
+                "<div class=\"tile\"><b>%.1f s</b>recorded (frames %llu-%llu)</div>"
+                "<div class=\"tile\"><b>%.1f fps</b>game frame rate (usual %.1f)</div>"
+                "<div class=\"tile\"><b>%d</b>slowdown episodes</div>"
+                "<div class=\"tile\"><b>%llu</b>video frames lost</div>"
+                "<div class=\"tile\"><b>%.1f%%</b>of the time slowed down</div></div>\n",
+            (double)frames / videoFps, (unsigned long long)lo, (unsigned long long)hi,
+            frames ? (double)flips * videoFps / (double)frames : 0.0, videoFps / usual, count, (unsigned long long)lost,
+            frames ? 100.0 * (double)slowed / (double)frames : 0.0);
+    fputs("<div class=\"muted\">White: game frame rate (right axis). Pink: bus busy (left axis). Red: slowdown episodes "
+          "(hover for the number).</div>\n", fp);
+    frame_stats_report_svg(fp, lo, hi, 1100, 170, videoFps, usual, eps, count, 0);
+    if (count == 0) {
+        fputs("<p>No slowdown: every game frame took the usual time.</p>\n", fp);
+    } else {
+        fputs("<h2>Episodes, most frames lost first</h2><table><tr><th>rank</th><th>#</th><th>frame</th><th>length</th>"
+              "<th>fps (around)</th><th>lost</th><th style=\"text-align:left\">what changed</th></tr>\n", fp);
+        for (int r = 0; r < count; ++r) {
+            const frame_stats_report_ep_t *e = ranked[r];
+            char summary[256];
+            frame_stats_episodeSummary(&e->ep, summary, sizeof(summary));
+            fprintf(fp, "<tr><td>%d</td><td><a href=\"#ep%d\">#%d</a></td><td>%llu</td><td>%.1f s</td><td>%.1f (%.1f)</td>"
+                        "<td>%u</td><td style=\"text-align:left\">",
+                    e->rank, e->number, e->number, (unsigned long long)e->ep.start,
+                    (double)(e->ep.end - e->ep.start + 1) / videoFps, e->ep.fps, e->ep.baseFps, e->ep.lost);
+            frame_stats_report_html(fp, summary);
+            fputs("</td></tr>\n", fp);
+        }
+        fputs("</table>\n", fp);
+    }
+    uint64_t ctx = (uint64_t)(FRAME_STATS_REPORT_CONTEXT_SECONDS * videoFps);
+    for (int r = 0; r < count; ++r) {
+        const frame_stats_report_ep_t *e = ranked[r];
+        const frame_stats_episode_t *ep = &e->ep;
+        char summary[256];
+        frame_stats_episodeSummary(ep, summary, sizeof(summary));
+        fprintf(fp, "<h2 id=\"ep%d\">#%d &middot; rank %d &middot; frames %llu-%llu (%.1f s), %u frames lost</h2>\n", e->number,
+                e->number, e->rank, (unsigned long long)ep->start, (unsigned long long)ep->end,
+                (double)(ep->end - ep->start + 1) / videoFps, ep->lost);
+        fputs("<div class=\"lead\">", fp);
+        frame_stats_report_html(fp, summary);
+        fputs("</div>\n", fp);
+        uint64_t wlo = ep->start > lo + ctx ? ep->start - ctx : lo;
+        uint64_t whi = ep->end + ctx < hi ? ep->end + ctx : hi;
+        frame_stats_report_svg(fp, wlo, whi, 760, 120, videoFps, usual, eps, count, e->number);
+        fputs("<div class=\"ep\"><div><table><tr><th></th><th>around</th><th>during</th></tr>\n", fp);
+        frame_stats_report_row(fp, "game fps", ep->baseFps, ep->fps, "%.1f", 0);
+        fprintf(fp, "<tr><td>slowest game frame</td><td></td><td>%u video frames (frame %llu)</td></tr>\n", ep->worst,
+                (unsigned long long)ep->worstFrame);
+        if (ep->haveDma) {
+            frame_stats_report_row(fp, "bus busy %", ep->baseBusy, ep->busy, "%.1f", 1);
+            for (int k = 0; k < FRAME_STATS_OWNERS; ++k) {
+                if (k == FRAME_STATS_IDLE || (ep->share[k] < 0.05 && ep->baseShare[k] < 0.05)) {
+                    continue;
+                }
+                char name[48];
+                snprintf(name, sizeof(name), "&nbsp;&nbsp;%s %%", frame_stats_ownerName(k));
+                frame_stats_report_row(fp, name, ep->baseShare[k], ep->share[k], "%.1f", 1);
+            }
+        }
+        frame_stats_report_row(fp, "blits a frame", ep->baseBlits, ep->blits, "%.1f", 1);
+        frame_stats_report_row(fp, "blit words a frame", ep->baseBlitWords, ep->blitWords, "%.0f", 1);
+        frame_stats_report_row(fp, "copper writes a frame", ep->baseCopperWrites, ep->copperWrites, "%.0f", 1);
+        frame_stats_report_row(fp, "CPU register writes a frame", ep->baseWrites - ep->baseCopperWrites,
+                               ep->writes - ep->copperWrites, "%.0f", 1);
+        for (int k = 0; k < 3; ++k) {
+            char name[48];
+            snprintf(name, sizeof(name), "%s interrupts a frame", frame_stats_report_intNames[k]);
+            frame_stats_report_row(fp, name, ep->baseIntAcks[k], ep->intAcks[k], "%.2f", 1);
+        }
+        if (ep->displayLine >= 0.0 || ep->baseDisplayLine >= 0.0) {
+            fprintf(fp, "<tr><td>buffer swap at line</td><td>%.0f</td><td>%.0f</td></tr>\n",
+                    ep->baseDisplayLine >= 0.0 ? ep->baseDisplayLine : 0.0, ep->displayLine >= 0.0 ? ep->displayLine : 0.0);
+        }
+        fputs("</table>\n", fp);
+        /* markers */
+        int mc = frame_stats_markerCount(), shown = 0;
+        const frame_stats_marker_t *before = frame_stats_report_markerBefore(ep);
+        if (before) {
+            fputs("<div class=\"muted\">before it: ", fp);
+            frame_stats_report_html(fp, before->text);
+            fprintf(fp, " (frame %llu)</div>\n", (unsigned long long)before->frame);
+        }
+        for (int m = 0; m < mc && shown < 12; ++m) {
+            const frame_stats_marker_t *mk = frame_stats_markerAt(m);
+            if (!mk || mk->frame > ep->end) {
+                break;
+            }
+            if (mk->frame >= ep->start) {
+                fprintf(fp, "<div class=\"muted\">frame %llu: ", (unsigned long long)mk->frame);
+                frame_stats_report_html(fp, mk->text);
+                fputs("</div>\n", fp);
+                shown++;
+            }
+        }
+        if (e->profiled) {
+            fprintf(fp, "<table><tr><th>where the CPU spent its time</th><th>%%</th></tr>\n");
+            for (int k = 0; k < e->profileCount; ++k) {
+                fputs("<tr><td>", fp);
+                frame_stats_report_html(fp, e->profile[k].name);
+                fprintf(fp, "</td><td>%.1f</td></tr>\n", e->profile[k].pct);
+            }
+            fprintf(fp, "</table><div class=\"muted\">%llu samples</div>\n", e->profileSamples);
+        }
+        if (e->profileNote[0]) {
+            fputs("<div class=\"muted\">profile: ", fp);
+            frame_stats_report_html(fp, e->profileNote);
+            fputs("</div>\n", fp);
+        }
+        fputs("</div><div>", fp);
+        if (e->shot[0]) {
+            char shotPath[PATH_MAX];
+            snprintf(shotPath, sizeof(shotPath), "%s/%s", shotsPath, e->shot);
+            fprintf(fp, "<img alt=\"frame %llu\" src=\"data:image/png;base64,", (unsigned long long)ep->worstFrame);
+            frame_stats_report_base64File(fp, shotPath);
+            fprintf(fp, "\"><div class=\"muted\">the slowest game frame's end (frame %llu)</div>",
+                    (unsigned long long)ep->worstFrame);
+        }
+        fputs("</div></div>\n", fp);
+    }
+    /* the config */
+    FILE *cf = cfg[0] ? fopen(cfg, "rb") : NULL;
+    if (cf) {
+        char *text = (char *)calloc(1, FRAME_STATS_REPORT_MAX_CONFIG + 1);
+        if (text) {
+            size_t n = fread(text, 1, FRAME_STATS_REPORT_MAX_CONFIG, cf);
+            if (n > 0 && memchr(text, 0, n) == NULL) {
+                fputs("<h2>Configuration</h2><pre>", fp);
+                frame_stats_report_html(fp, text);
+                fputs("</pre>\n", fp);
+            }
+            free(text);
+        }
+        fclose(cf);
+    }
+    fputs("</body></html>\n", fp);
+    return fclose(fp) == 0;
+}
+
+static int
+frame_stats_report_fail(char *err, size_t errCap, const char *why)
+{
+    if (err && errCap) {
+        snprintf(err, errCap, "%s", why);
+    }
+    return 0;
+}
+
+int
+frame_stats_writeReport(const char *path, const frame_stats_report_options_t *options, char *outBase, size_t outCap,
+                        char *err, size_t errCap)
+{
+    if (err && errCap) {
+        err[0] = '\0';
+    }
+    if (!path || !*path) {
+        return frame_stats_report_fail(err, errCap, "no file name");
+    }
+    uint64_t lo = 0, hi = 0;
+    if (!frame_stats_range(&lo, &hi)) {
+        return frame_stats_report_fail(err, errCap, "nothing recorded");
+    }
+    char base[PATH_MAX];
+    snprintf(base, sizeof(base), "%s", path);
+    size_t len = strlen(base);
+    if (len > 5 && (SDL_strcasecmp(base + len - 5, ".html") == 0 || SDL_strcasecmp(base + len - 5, ".json") == 0)) {
+        base[len - 5] = '\0';
+    }
+    if (outBase && outCap) {
+        snprintf(outBase, outCap, "%s", base);
+    }
+    double videoFps = frame_stats_report_videoFps();
+    int usual = frame_stats_usualUpdate(lo, hi);
+    int total = frame_stats_findEpisodes(lo, hi, usual, NULL, 0);
+    frame_stats_episode_t *found = total ? (frame_stats_episode_t *)calloc((size_t)total, sizeof(*found)) : NULL;
+    frame_stats_report_ep_t *eps = total ? (frame_stats_report_ep_t *)calloc((size_t)total, sizeof(*eps)) : NULL;
+    frame_stats_report_ep_t **ranked = total ? (frame_stats_report_ep_t **)calloc((size_t)total, sizeof(*ranked)) : NULL;
+    if (total && (!found || !eps || !ranked)) {
+        free(found); free(eps); free(ranked);
+        return frame_stats_report_fail(err, errCap, "out of memory");
+    }
+    if (total) {
+        (void)frame_stats_findEpisodes(lo, hi, usual, found, total);
+    }
+    for (int i = 0; i < total; ++i) {
+        eps[i].ep = found[i];
+        eps[i].number = i + 1;
+        ranked[i] = &eps[i];
+    }
+    free(found);
+    if (total > 1) {
+        qsort(ranked, (size_t)total, sizeof(*ranked), frame_stats_report_compareLost);
+    }
+    for (int r = 0; r < total; ++r) {
+        ranked[r]->rank = r + 1;
+    }
+
+    /* pictures and profiles: seek around in the history, then come back */
+    char shotsPath[PATH_MAX], shotsName[PATH_MAX];
+    snprintf(shotsPath, sizeof(shotsPath), "%s_shots", base);
+    const char *slash = shotsPath;
+    for (const char *c = shotsPath; *c; ++c) {
+        if (*c == '/' || *c == '\\') {
+            slash = c + 1;
+        }
+    }
+    snprintf(shotsName, sizeof(shotsName), "%s", slash);
+    int wantShots = options ? options->shots : 0;
+    int wantProfile = options ? options->profile : 0;
+    if (total && (wantShots > 0 || wantProfile > 0)) {
+        state_buffer_info_t info;
+        state_buffer_getInfo(&info);
+        if (info.rollingPaused || info.count < 2) {
+            snprintf(err, errCap, "no history: written without pictures or profiles");
+        } else {
+            int paused = 0;
+            if (libretro_host_debugIsPaused(&paused) && !paused) {
+                (void)libretro_host_debugPause();
+            }
+            machine_setRunning(&debugger.machine, 0);
+            uint64_t back = debugger.frameCounter;
+            if (wantShots > 0) {
+                (void)debugger_platform_makeDir(shotsPath);
+            }
+            for (int r = 0; r < total; ++r) {
+                frame_stats_report_ep_t *e = ranked[r];
+                int inHistory = e->ep.start >= info.oldestFrameNo && e->ep.end <= info.newestFrameNo;
+                if (r < wantShots && inHistory) {
+                    uint64_t restored = 0;
+                    if (!time_travel_seek(e->ep.worstFrame, &restored)) {
+                        char file[PATH_MAX];
+                        snprintf(e->shot, sizeof(e->shot), "ep%d.png", e->number);
+                        snprintf(file, sizeof(file), "%s/%s", shotsPath, e->shot);
+                        if (!frame_stats_report_saveShot(file)) {
+                            e->shot[0] = '\0';
+                        }
+                    }
+                }
+                if (r < wantProfile) {
+                    if (!inHistory) {
+                        snprintf(e->profileNote, sizeof(e->profileNote), "not in the time-travel history any more");
+                        continue;
+                    }
+                    int n = frame_stats_profileFrames(e->ep.start, e->ep.end, e->profile, FRAME_STATS_REPORT_TOP_FUNCS,
+                                                      &e->profileSamples, e->profileNote, sizeof(e->profileNote));
+                    if (n >= 0) {
+                        e->profiled = 1;
+                        e->profileCount = n;
+                    }
+                }
+            }
+            uint64_t restored = 0;
+            (void)time_travel_seek(back, &restored);
+        }
+    }
+
+    char jsonPath[PATH_MAX], htmlPath[PATH_MAX];
+    snprintf(jsonPath, sizeof(jsonPath), "%s.json", base);
+    snprintf(htmlPath, sizeof(htmlPath), "%s.html", base);
+    int ok = frame_stats_report_writeJson(jsonPath, eps, total, lo, hi, usual, videoFps, shotsName) &&
+             frame_stats_report_writeHtml(htmlPath, ranked, eps, total, lo, hi, usual, videoFps, shotsPath);
+    free(eps);
+    free(ranked);
+    if (!ok) {
+        if (err && errCap) {
+            snprintf(err, errCap, "could not write %s", htmlPath);
+        }
+        return 0;
+    }
+    return 1;
+}
