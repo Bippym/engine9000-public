@@ -29,6 +29,9 @@
 #endif
 
 #include "debugger.h"
+#if E9K_ENABLE_REPACK
+#include "repack.h"
+#endif
 #include "tinyfiledialogs.h"
 #include "ui_test.h"
 #include "strutil.h"
@@ -621,6 +624,12 @@ debugger_platform_getline(char **lineptr, size_t *n, FILE *stream)
 char *
 debugger_configPath(void)
 {
+#if E9K_ENABLE_REPACK
+    const char *replayConfig = repack_replayConfigPath();
+    if (replayConfig) {
+        return (char *)replayConfig;
+    }
+#endif
     static char pathbuf[1024];
     ui_test_mode_t mode = ui_test_getMode();
     const char *testTempPath = debugger_configTempPath();
@@ -686,3 +695,18 @@ debugger_configTempPath(void)
     }
     return pathbuf;
 }
+#if E9K_ENABLE_REPACK
+
+int
+debugger_platform_makeTempDir(char *out, size_t cap)
+{
+    const char *base = getenv("TMPDIR");
+    if (!base || !*base) {
+        base = "/tmp";
+    }
+    if (!debugger_platform_pathJoin(out, cap, base, "e9k-repack-XXXXXX")) {
+        return 0;
+    }
+    return mkdtemp(out) != NULL;
+}
+#endif

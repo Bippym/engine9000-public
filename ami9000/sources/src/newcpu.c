@@ -41,6 +41,7 @@ extern bool libretro_restore_only;
 #include "e9k_debug.h"
 #include "e9k_calllog.h"
 #endif
+#include "e9k_frame_timing.h"
 #include "disasm.h"
 #include "cpummu.h"
 #include "cpummu030.h"
@@ -2403,7 +2404,7 @@ struct regstruct regs, mmu_backup_regs;
 struct flag_struct regflags;
 static int m68kpc_offset;
 
-#if E9K_HACK_DEBUGGER_RUNTIME
+#if E9K_HACK_DEBUGGER_HOST
 void
 newcpu_captureRestartState(newcpu_restart_state_t *state)
 {
@@ -4860,6 +4861,7 @@ static int do_specialties (int cycles)
 		} else {
 			c = 4;
 		}
+		e9k_frame_timing_blitNasty(c * CYCLE_UNIT);
 		x_do_cycles(c * CYCLE_UNIT);
 		spcflags = regs.spcflags;
 		if (spcflags & SPCFLAG_COPPER)
