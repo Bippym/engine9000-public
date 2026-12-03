@@ -1,4 +1,5 @@
-/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): count only completed frames; restores land on the saved moment. */
+/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): count only completed frames; restores land on the saved moment;
+ * December 2026: the audio output is passed to e9k's AUDIO window (e9k_audio.c). */
 #include "libretro.h"
 #include "libretro-core.h"
 #include "libretro-mapper.h"
@@ -35,6 +36,7 @@
 
 #if E9K_HACK_DEBUGGER_HOST
 #include "e9k_debug.h"
+#include "e9k_audio.h"
 #endif
 
 #ifndef MAX_STOP
@@ -5664,6 +5666,10 @@ void retro_audio_queue(const int16_t *data, int32_t samples)
 {
    if ((samples < 1) || !libretro_runloop_active)
       return;
+#if E9K_HACK_DEBUGGER_HOST
+   if (e9k_audio_on)
+      e9k_audio_output(data, samples);
+#endif
 
 #ifdef RETRO_AUDIO_BATCH
    if (output_audio_buffer.capacity - output_audio_buffer.size < samples)

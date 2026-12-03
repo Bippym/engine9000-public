@@ -86,7 +86,9 @@ RELEASE_DIR = releases
 RELEASE_MINOR_FILE = assets/release_minor.txt
 RELEASE_PACKAGE_NAME = e9k-debugger
 RELEASE_MEGA9000_PACKAGE_NAME = mega9000
-RELEASE_W64_DLLS = libfreetype-6.dll libpng16-16.dll libreadline8.dll libssp-0.dll libtermcap-0.dll libwinpthread-1.dll SDL2_image.dll SDL2_ttf.dll SDL2.dll zlib1.dll
+# The MinGW DLLs the exe needs are worked out from its imports (../tools/w64-copy-dlls.sh), so the list follows the
+# installed MSYS2 packages: recent ones split SDL2 into sdl2-compat + SDL3 and add image-format libraries.
+W64_COPY_DLLS = sh ../tools/w64-copy-dlls.sh
 RELEASE_SYSTEM_FILES = v-hunk-addr2line.exe v-hunk-objdump.exe z80_srcmap.exe ami9000.dll geo9000.dll
 RELEASE_LOAD9000_DIR = ../tools/amiga/load9000
 RELEASE_LOAD9000_SRCS = $(RELEASE_LOAD9000_DIR)/main.c $(RELEASE_LOAD9000_DIR)/main13.c $(RELEASE_LOAD9000_DIR)/lib9000.c $(RELEASE_LOAD9000_DIR)/lib9000.h $(RELEASE_LOAD9000_DIR)/hunk.c $(RELEASE_LOAD9000_DIR)/hunk.h $(RELEASE_LOAD9000_DIR)/debug9000.c $(RELEASE_LOAD9000_DIR)/debug9000.h $(RELEASE_LOAD9000_DIR)/startup.c $(RELEASE_LOAD9000_DIR)/Makefile
@@ -170,6 +172,7 @@ SRCS += input_journal.c time_travel.c console_cmd_history.c step_player.c
 SRCS += module.c console_cmd_module.c
 SRCS += frame_stats.c frame_stats_episodes.c frame_stats_profile.c frame_stats_blits.c frame_stats_phases.c frame_stats_calls.c frame_stats_calls_ui.c frame_stats_profile_ui.c frame_stats_report.c profile_heat.c frame_stats_ui.c console_cmd_stats.c amiga_logger.c amiga_timing.c
 SRCS += loop_timing.c
+SRCS += libretro_host_amiga_audio.c amiga_audio_vis.c
 ifeq ($(E9K_ENABLE_REMOTE),1)
 SRCS += remote.c remote_ui.c
 endif
@@ -231,6 +234,10 @@ w64: $(W64_TARGET)
 
 release: release-w64
 
+# Copy the MinGW DLLs beside the exe, so it starts without MSYS2 on PATH (double-click).
+w64-dlls: $(W64_TARGET)
+	@$(W64_COPY_DLLS) $(W64_TARGET)
+
 release-w64: w64
 	@$(MAKE) release-w64-package
 
@@ -249,13 +256,12 @@ release-w64-package: w64 $(RELEASE_LOAD9000_FILES)
 	mkdir -p "$$package_dir/system"; \
 	mkdir -p "$$package_dir/saves"; \
 	: > "$$package_dir/saves/.saves"; \
-	for file in e9k-debugger.exe $(RELEASE_W64_DLLS); do \
-		if [ ! -f "dist/e9kd/$$file" ]; then \
-			echo "Missing file: dist/e9kd/$$file"; \
-			exit 1; \
-		fi; \
-		cp "dist/e9kd/$$file" "$$package_dir/$$file"; \
-	done; \
+	if [ ! -f "dist/e9kd/e9k-debugger.exe" ]; then \
+		echo "Missing file: dist/e9kd/e9k-debugger.exe"; \
+		exit 1; \
+	fi; \
+	cp "dist/e9kd/e9k-debugger.exe" "$$package_dir/e9k-debugger.exe"; \
+	$(W64_COPY_DLLS) "$$package_dir/e9k-debugger.exe" || exit 1; \
 	if [ ! -d assets ]; then \
 		echo "Missing directory: e9k-debugger/assets"; \
 		exit 1; \
@@ -381,7 +387,7 @@ bundle: $(TARGET)
 		'</dict>' \
 		'</plist>' > $(BUNDLE_DIR)/Info.plist
 
-.PHONY: all w64 release release-w64 release-w64-package clean bundle macos-app
+.PHONY: all w64 w64-dlls release release-w64 release-w64-package clean bundle macos-app
 
 -include $(DEPS)
 -include $(W64_DEPS)

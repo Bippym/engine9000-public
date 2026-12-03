@@ -627,6 +627,20 @@ amiga_custom_ui_loadConfigProperty(const char *prop, const char *value)
 }
 
 int
+amiga_custom_ui_getAudioChannelEnabled(int audioChannelIndex)
+{
+    (void)audioChannelIndex;
+    return 1;
+}
+
+void
+amiga_custom_ui_setAudioChannelEnabled(int audioChannelIndex, int enabled)
+{
+    (void)audioChannelIndex;
+    (void)enabled;
+}
+
+int
 source_cpr_isModeAvailable(void)
 {
     return 0;

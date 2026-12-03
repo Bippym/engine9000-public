@@ -56,3 +56,10 @@ amiga_custom_ui_persistConfig(FILE *file);
 
 int
 amiga_custom_ui_loadConfigProperty(const char *prop, const char *value);
+
+/* Paula channel n (0-3) audible; shared by the custom chip window and the AUDIO window (amiga_audio_vis.c). */
+int
+amiga_custom_ui_getAudioChannelEnabled(int audioChannelIndex);
+
+void
+amiga_custom_ui_setAudioChannelEnabled(int audioChannelIndex, int enabled);

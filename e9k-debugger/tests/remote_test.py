@@ -402,13 +402,13 @@ def test_input_journal(c, work):
         del os.environ["E9K_INPUT_JOURNAL_MAX"]
 
 
-def launch_stress_disk(c, work, kickstarts, kickstart_file, extra=(), history=True, calls=True):
+def launch_stress_disk(c, work, kickstarts, kickstart_file, extra=(), history=True, calls=True, audio=False):
     spec = importlib.util.spec_from_file_location("make_amiga_test_adf", os.path.join(REPO, "tools", "make-amiga-test-adf.py"))
     adfgen = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(adfgen)
     adf = os.path.join(work, "stress2.adf")
     with open(adf, "wb") as f:
-        f.write(adfgen.build_adf(calls=calls))
+        f.write(adfgen.build_adf(calls=calls, audio=audio))
     uae = os.path.join(work, "stress2.uae")
     with open(uae, "w") as f:
         f.write("\n".join(["nr_floppies=1", "floppy0=" + adf, "puae_floppy_speed=0", "puae_kickstart=" + kickstart_file,
@@ -589,6 +589,54 @@ def test_amiga_stats(c, work, kickstarts, kickstart_file):
         c.check("stats: console record", any("recording (statistics" in l for l in out), str(out))
         out = c.ok("console stats keep", "console stats keep 60").get("output", [])
         c.check("stats: console keep reports memory", any("keeping 3000 frames" in l and "MB" in l for l in out), str(out))
+    finally:
+        e9k_remote.stop(c.port)
+
+
+def test_amiga_audio(c, work, kickstarts, kickstart_file):
+    """The stress disk's --audio square wave on channel 0 (period 428, volume 64, 8-word sample at $20000) as the
+    remote `audio` command (and the AUDIO window) report it; muting a channel through it."""
+    launch_stress_disk(c, work, kickstarts, kickstart_file, history=False, audio=True)
+    try:
+        c.ok("audio: pause", "pause")
+        r = c.cmd("audio")
+        c.check("audio: off until asked for", r.get("ok") is False and "audio on" in r.get("error", ""), str(r))
+        c.ok("audio: on", "audio on")
+        c.ok("audio: boot", "frames 320", timeout=120)
+        c.ok("audio: start afresh", "audio")
+        c.ok("audio: run", "frames 50")
+        r = c.ok("audio: read", "audio")
+        ch = r.get("channels") or [{}] * 4
+        a = ch[0]
+        c.check("audio: frames since the last call", r.get("frames") == 50, str(r.get("frames")))
+        c.check("audio: channel 0 registers", a.get("period") == 428 and a.get("volume") == 64 and
+                a.get("sample") == "0x020000" and a.get("length_words") == 8 and a.get("dma") is True,
+                str({k: a.get(k) for k in ("period", "volume", "sample", "length_words", "dma")}))
+        c.check("audio: channel 0 rate and note", abs(a.get("hz", 0) - 3546895 / 428) < 0.2 and a.get("note") == "C-2",
+                str((a.get("hz"), a.get("note"), r.get("chipset_clock"))))
+        c.check("audio: channel 0 at full level", a.get("peak", 0) > 30000, str(a.get("peak")))
+        # 16 samples a loop at 8287 Hz: 518 loops a second, 10.4 a PAL frame
+        c.check("audio: channel 0 loops", 480 <= a.get("loops", 0) <= 560, str(a.get("loops")))
+        c.check("audio: channels 1-3 silent and off", all(x.get("peak") == 0 and x.get("dma") is False for x in ch[1:]),
+                str([(x.get("peak"), x.get("dma")) for x in ch[1:]]))
+        c.check("audio: channel 0 is on the left", r.get("peak_l", 0) > 4 * r.get("peak_r", 0) and r.get("peak_l", 0) > 5000,
+                str((r.get("peak_l"), r.get("peak_r"))))
+        loud = r.get("peak_l", 0)
+        r = c.ok("audio: mute channel 0", "audio mute 0 on")
+        c.check("audio: mute reports muted", r.get("muted") is True, str(r))
+        c.ok("audio: run muted", "frames 5")
+        c.ok("audio: start afresh muted", "audio")
+        c.ok("audio: run muted more", "frames 10")
+        r = c.ok("audio: read muted", "audio")
+        a = (r.get("channels") or [{}])[0]
+        c.check("audio: a muted channel is silent", a.get("peak") == 0 and a.get("muted") is True and a.get("dma") is True,
+                str({k: a.get(k) for k in ("peak", "muted", "dma")}))
+        c.check("audio: muting lowers the output", r.get("peak_l", 0) < loud / 4, str((r.get("peak_l"), loud)))
+        r = c.ok("audio: unmute channel 0", "audio mute 0 off")
+        c.check("audio: unmute reports audible", r.get("muted") is False, str(r))
+        c.ok("audio: off", "audio off")
+        r = c.cmd("audio")
+        c.check("audio: off again", r.get("ok") is False, str(r))
     finally:
         e9k_remote.stop(c.port)
 
@@ -869,6 +917,7 @@ def main():
         groups.append(("Amiga frame statistics", lambda: test_amiga_stats(c, work, opts.kickstarts, opts.kickstart_file)))
         groups.append(("Amiga NTSC and 60 Hz", lambda: test_amiga_video_standards(c, work, opts.kickstarts, opts.kickstart_file)))
         groups.append(("Amiga module watch", lambda: test_amiga_module_watch(c, work, opts.kickstarts, opts.kickstart_file)))
+        groups.append(("Amiga audio", lambda: test_amiga_audio(c, work, opts.kickstarts, opts.kickstart_file)))
         groups.append(("Amiga blit lists and phases", lambda: test_amiga_blits(c, work, opts.kickstarts, opts.kickstart_file)))
     else:
         print("(Amiga source-level checks skipped: pass --kickstarts DIR)")

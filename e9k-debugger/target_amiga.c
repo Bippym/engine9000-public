@@ -31,6 +31,7 @@
 #include "alloc.h"
 #include "file.h"
 #include "strutil.h"
+#include "libretro_host_amiga_audio.h"
 
 #ifndef RETRO_DEVICE_PUAE_JOYPAD
 #define RETRO_DEVICE_PUAE_JOYPAD RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0)
@@ -1245,7 +1246,11 @@ target_amiga_onDebugProfileStartFromCore(void)
 }
 
 
-static void target_amiga_onVblank(void) {}
+static void
+target_amiga_onVblank(void)
+{
+    libretro_host_amiga_audioPoll();
+}
 
 static void
 target_amiga_libretroSelectConfig(void)

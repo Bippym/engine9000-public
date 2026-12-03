@@ -1,3 +1,5 @@
+/* Modified December 2026 by Mark Green (github.com/Bippym/engine9000-public): channel levels, interrupts and CPU
+ * writes are reported to e9k's AUDIO window (e9k_audio.c). */
 /*
 * UAE - The Un*x Amiga Emulator
 *
@@ -45,6 +47,9 @@
 #include "threaddep/thread.h"
 
 #include <math.h>
+#if E9K_HACK_DEBUGGER_HOST
+#include "e9k_audio.h"
+#endif
 
 #define DEBUG_AUDIO 0
 #define DEBUG_AUDIO2 0
@@ -351,6 +356,30 @@ static void do_samplerip (struct audio_channel_data *adp)
 }
 
 static struct audio_channel_data audio_channel[AUDIO_CHANNELS_PAULA];
+
+#if E9K_HACK_DEBUGGER_HOST
+/* Each channel's output after a sample (as the sample handlers mix it), for e9k's AUDIO window. */
+static void e9k_audio_tapChannels(void)
+{
+	int out[4];
+	for (int i = 0; i < 4; i++) {
+		struct audio_channel_data2 *d = &audio_channel[i].data;
+		out[i] = (d->current_sample * d->mixvol) & d->adk_mask;
+	}
+	e9k_audio_channels(out);
+}
+
+void audio_e9k_readChannel(int nr, uae_u32 *lc, uae_u32 *pt, int *len, int *per, int *vol, uae_u16 *dat)
+{
+	struct audio_channel_data *cdp = audio_channel + nr;
+	*lc = cdp->lc;
+	*pt = cdp->pt;
+	*len = cdp->len;
+	*per = cdp->per / CYCLE_UNIT;
+	*vol = cdp->data.audvol;
+	*dat = cdp->dat;
+}
+#endif
 static struct audio_stream_data audio_stream[AUDIO_CHANNEL_STREAMS];
 static struct audio_channel_data2 *audio_data[AUDIO_CHANNELS_PAULA + AUDIO_CHANNEL_STREAMS * AUDIO_CHANNEL_MAX_STREAM_CH];
 int sound_available = 0;
@@ -1583,6 +1612,10 @@ static void setirq(int nr, int which)
 #endif
 	// audio interrupts are delayed by 1 CCK
 	INTREQ_INT(nr + 7, CYCLE_UNIT);
+#if E9K_HACK_DEBUGGER_HOST
+	if (e9k_audio_on)
+		e9k_audio_irq(nr);
+#endif
 }
 
 static void newsample(int nr, sample8_t sample)
@@ -2385,6 +2418,10 @@ static void update_audio_volcnt(int cycles, float evtime, bool nextsmp)
 		cdp->data.current_sample = (int)out;
 	}
 	(*sample_handler) ();
+#if E9K_HACK_DEBUGGER_HOST
+	if (e9k_audio_on)
+		e9k_audio_tapChannels();
+#endif
 }
 
 void update_audio (void)
@@ -2479,6 +2516,10 @@ void update_audio (void)
 					}
 #endif
 					(*sample_handler) ();
+#if E9K_HACK_DEBUGGER_HOST
+					if (e9k_audio_on)
+						e9k_audio_tapChannels();
+#endif
 #if SOUNDSTUFF > 1
 					if (outputsample == 0)
 						outputsample = -1;
@@ -2639,6 +2680,10 @@ void AUDxDAT_addr(int nr, uae_u16 v, uaecptr addr)
 }
 void AUDxDAT(int nr, uae_u16 v)
 {
+#if E9K_HACK_DEBUGGER_HOST
+	if (e9k_audio_on)
+		e9k_audio_cpuDat(nr);
+#endif
 	AUDxDAT_addr(nr, v, 0xffffffff);
 }
 

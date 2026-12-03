@@ -116,3 +116,31 @@ amiga_custom_ui_audio_changed(e9ui_component_t *self, e9ui_context_t *ctx, int s
     amiga_custom_ui_audio_applyOption(cb->audioChannelIndex);
     amiga_custom_ui_audio_syncMasterCheckbox(cb->ui);
 }
+
+
+int
+amiga_custom_ui_getAudioChannelEnabled(int audioChannelIndex)
+{
+    if (audioChannelIndex < 0 || audioChannelIndex >= AMIGA_CUSTOM_UI_AMIGA_AUDIO_CHANNEL_COUNT) {
+        return 0;
+    }
+    return amiga_custom_ui_state.audioEnabled[audioChannelIndex] ? 1 : 0;
+}
+
+
+void
+amiga_custom_ui_setAudioChannelEnabled(int audioChannelIndex, int enabled)
+{
+    amiga_custom_ui_state_t *ui = &amiga_custom_ui_state;
+    if (audioChannelIndex < 0 || audioChannelIndex >= AMIGA_CUSTOM_UI_AMIGA_AUDIO_CHANNEL_COUNT) {
+        return;
+    }
+    ui->audioEnabled[audioChannelIndex] = enabled ? 1 : 0;
+    amiga_custom_ui_audio_applyOption(audioChannelIndex);
+    if (ui->audioCheckboxes[audioChannelIndex]) {
+        ui->suppressAudioCallbacks = 1;
+        e9ui_checkbox_setSelected(ui->audioCheckboxes[audioChannelIndex], ui->audioEnabled[audioChannelIndex], &ui->ctx);
+        ui->suppressAudioCallbacks = 0;
+    }
+    amiga_custom_ui_audio_syncMasterCheckbox(ui);
+}

@@ -59,6 +59,7 @@
 #include "amiga_custom_log.h"
 #include "hotkeys.h"
 #include "amiga_custom_ui.h"
+#include "amiga_audio_vis.h"
 #include "memory.h"
 #include "memory_track_ui.h"
 #include "crt.h"
@@ -738,6 +739,9 @@ debugger_cleanup(void)
   }
   if (neogeo_audio_vis_isOpen()) {
     neogeo_audio_vis_toggle();
+  }
+  if (amiga_audio_vis_isOpen()) {
+    amiga_audio_vis_toggle();
   }
   if (neogeo_palette_debug_isOpen()) {
     neogeo_palette_debug_toggle();

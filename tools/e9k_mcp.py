@@ -294,9 +294,15 @@ TOOLS = [
           "copper_frame: the copper instructions actually executed in a frame, with beam positions "
           "(records one frame: emulation advances 2 frames). write_log: every custom register write "
           "in a frame, with beam position and copper/CPU source (also advances 2 frames). "
-          "checkpoints: checkpoint profiler segments (cycles and scanlines), action=checkpoints_reset clears them.",
+          "checkpoints: checkpoint profiler segments (cycles and scanlines), action=checkpoints_reset clears them. "
+          "audio: Paula over `frames` frames (default 50; emulation advances): per channel peak level, volume, period, "
+          "rate in Hz, ProTracker note, DMA or CPU-fed, loops, sample address/symbol and length; output L/R peaks. "
+          "audio_mute: mute or unmute `channel` (0-3), the same switch as the custom chip window's Audio boxes.",
           {"action": {"type": "string", "enum": ["registers", "copper_list", "copper_frame", "write_log",
-                                                  "checkpoints", "checkpoints_reset"]},
+                                                  "checkpoints", "checkpoints_reset", "audio", "audio_mute"]},
+           "frames": {"type": "integer", "description": "For audio: frames to gather over (default 50)."},
+           "channel": {"type": "integer", "description": "For audio_mute: Paula channel 0-3."},
+           "muted": {"type": "boolean", "description": "For audio_mute: true mutes, false unmutes (default true)."},
            "filter": {"type": "string", "description": "Register names, comma-separated substrings (e.g. BPL,COLOR)."},
            "source": {"type": "string", "enum": ["copper", "cpu"], "description": "For write_log: only one source."},
            "addr": {"type": "string", "description": "For copper_list: list address (default COP1LC). " + ADDR_DESC},
@@ -1009,6 +1015,32 @@ def t_chipset(a, port):
         return _text("\n".join(out))
     if action == "checkpoints_reset":
         return _text(_cmd("checkpoints reset", port))
+    if action == "audio_mute":
+        if a.get("channel") is None:
+            raise ToolError("audio_mute needs channel (0-3)")
+        muted = a.get("muted", True)
+        return _text(_cmd(f"audio mute {int(a['channel'])} {'on' if muted else 'off'}", port))
+    if action == "audio":
+        frames = max(1, int(a.get("frames") or 50))
+        _cmd("audio on", port)
+        try:
+            _cmd("frames 1", port)
+            _cmd("audio", port)                       # start afresh
+            _cmd(f"frames {frames}", port, timeout=max(60.0, frames / 10.0))
+            reply = _cmd("audio", port)
+        finally:
+            _cmd("audio off", port)
+        out = [f"{reply.get('frames')} frames, output peak L {reply.get('peak_l')} R {reply.get('peak_r')} (of 32767), "
+               f"{reply.get('sample_rate')} Hz output, chipset clock {reply.get('chipset_clock')}"]
+        out.append("ch side  peak  vol period       Hz note feed loops sample            words")
+        for c in reply.get("channels", []):
+            feed = "DMA" if c.get("dma") else ("CPU" if c.get("cpu_writes") else "off")
+            sym = f" ({c['sample_sym']})" if c.get("sample_sym") else ""
+            flags = (" muted" if c.get("muted") else "") + (" modulates next" if c.get("modulates_next") else "")
+            out.append(f"{c['channel']:>2} {c['side']:<5} {c['peak']:>5} {c['volume']:>4} {c['period']:>6} {c['hz']:>8.1f} "
+                       f"{c['note']:<4} {feed:<4} {c['loops']:>5} {c['sample']}{sym} {c['length_words']}{flags}")
+        return _text("
+".join(out))
     raise ToolError(f"unknown action {action}")
 
 

@@ -129,6 +129,39 @@ typedef struct e9k_debug_ami_timing {
     uint8_t reserved[3];
 } e9k_debug_ami_timing_t;
 
+/* Paula audio, one frame's worth (Amiga core, e9k_audio.c), for the debugger's AUDIO window and remote "audio".
+ * Levels are 0-32767; a channel's level is its sample times its volume, so a full-scale sample at volume 64
+ * reads 32767. Channels 0 and 3 play on the left, 1 and 2 on the right. */
+#define E9K_DEBUG_AMI_AUDIO_CHANNELS 4
+#define E9K_DEBUG_AMI_AUDIO_SAMPLES 1024
+
+typedef struct e9k_debug_ami_audio_channel {
+    int32_t peak;                      /* loudest output this frame, 0-32767 */
+    uint32_t lc;                       /* AUDxLC: where the sample (block) starts */
+    uint32_t pt;                       /* where DMA reads next */
+    uint32_t loops;                    /* audio interrupts this frame: a new block started (or a CPU word was taken) */
+    uint32_t cpuWrites;                /* AUDxDAT writes by the CPU this frame (CPU-fed playback) */
+    uint16_t len;                      /* AUDxLEN: block length in words */
+    uint16_t per;                      /* AUDxPER: colour clocks a sample */
+    uint16_t dat;                      /* the sample word being played */
+    uint8_t vol;                       /* AUDxVOL, 0-64 */
+    uint8_t dma;                       /* channel DMA on (and master DMA) */
+    uint8_t muted;                     /* muted from the debugger */
+    uint8_t attached;                  /* ADKCON: this channel modulates the next one instead of playing */
+    uint8_t reserved[2];
+} e9k_debug_ami_audio_channel_t;
+
+typedef struct e9k_debug_ami_audio_frame {
+    uint64_t frameNo;
+    e9k_debug_ami_audio_channel_t ch[E9K_DEBUG_AMI_AUDIO_CHANNELS];
+    int32_t peakL;                     /* the final output (filters, stereo separation), 0-32767 */
+    int32_t peakR;
+    uint32_t sampleRate;               /* output samples a second */
+    uint32_t chipsetClock;             /* colour clocks a second, for a channel's rate: chipsetClock / per */
+    uint32_t mixedSampleCount;
+    int16_t mixedSamples[E9K_DEBUG_AMI_AUDIO_SAMPLES]; /* the newest output, left and right averaged */
+} e9k_debug_ami_audio_frame_t;
+
 typedef struct e9k_debug_call_event {
     uint64_t cycles;                   /* colour clocks (the core's cycle counter) */
     uint32_t pc;

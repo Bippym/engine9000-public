@@ -11,3 +11,5 @@ ami9000/.cache/
 non-public
 CLAUDE.local.md
 __pycache__/
+# MinGW DLLs copied beside the exe for double-click runs (make -C e9k-debugger w64-dlls)
+/e9k-debugger/*.dll

@@ -17,6 +17,7 @@
 #include "amiga_custom.h"
 #include "amiga_custom_log.h"
 #include "amiga_custom_ui.h"
+#include "amiga_audio_vis.h"
 #include "debugger.h"
 #include "e9ui.h"
 #include "hex_byte_color.h"
@@ -201,6 +202,7 @@ config_persistConfig(FILE *f)
     mega_palette_debug_persistConfig(f);
     mega_sprite_debug_persistConfig(f);
     amiga_custom_ui_persistConfig(f);
+    amiga_audio_vis_persistConfig(f);
     amiga_custom_log_persistConfig(f);
     amiga_custom_persistConfig(f);
     amiga_memview_persistConfig(f);
@@ -423,6 +425,10 @@ config_loadConfigFile(const char *path)
         if (strncmp(key, "comp.mega_sprite_debug.", 23) == 0) {
             const char *prop = key + 23;
             mega_sprite_debug_loadConfigProperty(prop, value);
+            continue;
+        }
+        if (strncmp(key, "comp.amiga_audio_vis.", 21) == 0) {
+            amiga_audio_vis_loadConfigProperty(key + 21, value);
             continue;
         }
         if (strncmp(key, "comp.custom_ui.", 15) == 0) {

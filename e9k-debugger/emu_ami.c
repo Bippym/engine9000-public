@@ -32,6 +32,8 @@
 #include "profile_checkpoints.h"
 #include "libretro.h"
 #include "libretro_host.h"
+#include "libretro_host_amiga_audio.h"
+#include "amiga_audio_vis.h"
 #include "ui.h"
 
 
@@ -2522,6 +2524,14 @@ emu_ami_toggleCustom(e9ui_context_t *ctx, void *user)
 }
 
 static void
+emu_ami_toggleAudioVis(e9ui_context_t *ctx, void *user)
+{
+    (void)ctx;
+    (void)user;
+    amiga_audio_vis_toggle();
+}
+
+static void
 emu_ami_toggleCustomLog(e9ui_context_t *ctx, void *user)
 {
     (void)ctx;
@@ -2623,6 +2633,13 @@ emu_ami_createOverlays(e9ui_component_t* comp, e9ui_component_t* button_stack)
         e9ui_child_add(button_stack, btnCustomLog, customLogBtnMeta);
     }
 
+    e9ui_component_t *btnAudio = e9ui_button_make("Audio", emu_ami_toggleAudioVis, comp);
+    if (btnAudio) {
+        e9ui_button_setMini(btnAudio, 1);
+        e9ui_setFocusTarget(btnAudio, comp);
+        e9ui_child_add(button_stack, btnAudio, alloc_strdup("amiga_audio_vis"));
+    }
+
     e9ui_component_t *btnStats = frame_stats_ui_makeButton(comp);
     if (btnStats) {
         e9ui_child_add(button_stack, btnStats, alloc_strdup("frame_stats"));
@@ -2635,6 +2652,12 @@ emu_ami_render(e9ui_context_t *ctx, SDL_Rect* dst, const SDL_Rect *clipRect)
     int rasterLineCount = 0;
     emu_ami_tryBindCustomLogFrameCallback();
     frame_stats_ui_refreshButton();
+    if (amiga_audio_vis_isOpen()) {
+        const e9k_debug_ami_audio_frame_t *audioFrame = libretro_host_amiga_audioLast();
+        if (audioFrame) {
+            amiga_audio_vis_render(audioFrame);
+        }
+    }
     if (libretro_host_amiga_getRasterLineCount(&rasterLineCount)) {
         profile_checkpoints_renderScanlineOverlay(ctx,
                                                   dst,

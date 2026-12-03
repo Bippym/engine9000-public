@@ -18,7 +18,8 @@ $env:MSYSTEM='MINGW64'; $env:CHERE_INVOKING='1'
 ```
 
 Run long builds in the background. The exe is locked while the debugger runs, so quit it
-before relinking. Outputs: `e9k-debugger/e9k-debugger(.exe)` and `e9k-debugger/system/` cores.
+before relinking. `make -C e9k-debugger w64-dlls` copies the MinGW DLLs it needs beside it (`tools/w64-copy-dlls.sh`:
+from its imports, plus SDL3.dll for MSYS2's sdl2-compat), so it starts by double-click; the release package does the same. Outputs: `e9k-debugger/e9k-debugger(.exe)` and `e9k-debugger/system/` cores.
 
 ## Run
 
@@ -136,6 +137,15 @@ picture rate, not the emulation speed (`loop_timing.c`).
 Insight beyond the CPU: `profile` (sampling profiler, report grouped by module symbols; MCP
 `e9k_profile action=run`), `checkpoints`, and for the Amiga `custom` (register values and who wrote
 them), `copper list|frame`, `customlog` (MCP `e9k_chipset`).
+
+Amiga AUDIO window (`amiga_audio_vis.c`, overlay **Audio** button beside Chipset Log; drawing copied from
+`neogeo_audio_vis.c`): a meter per Paula channel with volume, ProTracker note, Hz (chipset clock / period), DMA/CPU/off,
+tooltip with the sample address and symbol; output L/R meters and spectrum; mute boxes shared with the custom chip
+window's Audio 0-3 (`amiga_custom_ui_setAudioChannelEnabled`). Core: `ami9000/libretro/e9k_audio.c` (hooks in
+`audio.c` and `retro_audio_queue`, off until `e9k_debug_amiga_set_audio_vis`); host: `libretro_host_amiga_audio.c`
+fetches a frame each vblank while the window or remote wants it. Remote `audio on|off`, `audio` (frames since the last
+call), `audio mute <0-3> [on|off]` (MCP `e9k_chipset action=audio|audio_mute`); `make-amiga-test-adf.py --audio` plays
+a square wave on channel 0 (period 428 = C-2, 8287 Hz PAL).
 
 Protocol and command reference: `e9k-debugger/docs/remote-control.md`.
 `tools/make-md-test-rom.py out.bin` writes a BIOS-free Mega Drive test ROM for checking the interface.

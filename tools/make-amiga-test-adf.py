@@ -29,7 +29,11 @@ $32000, bitplanes $40000 and $44000, blitter target $50000-$6BFFF.
 With --60hz the program first writes 0 to BEAMCON0, switching an ECS/AGA PAL machine to 60 Hz (262 lines) as
 some games do; the core then runs the NTSC chipset clock.
 
-Usage: make-amiga-test-adf.py [--60hz] out.adf
+With --audio Paula channel 0 (left) plays a square wave by DMA all the time, for e9k's AUDIO window and the remote
+`audio` command: a 16-byte sample at AUDIO_SAMPLE (8 bytes $7F, 8 bytes $81), AUD0LEN 8 words, period AUDIO_PERIOD
+(428: ProTracker C-2, 3546895 / 428 = 8287 Hz on PAL, a 518 Hz tone), volume 64. Channels 1-3 stay off.
+
+Usage: make-amiga-test-adf.py [--60hz] [--audio] out.adf
 """
 
 import struct
@@ -39,6 +43,8 @@ CODE_COPY = 0x78000
 BLITS = 1            # blitter clears per game frame in phase 1
 BLTSIZE = 0xE000     # each clear: 896 lines x 64 words (112 KB)
 CPU_LOOP = 15000     # subq/bne iterations in phase 3
+AUDIO_SAMPLE = 0x20000   # --audio: the square wave's sample in chip RAM
+AUDIO_PERIOD = 428       # --audio: AUD0PER
 
 
 class Asm:
@@ -106,7 +112,7 @@ class Asm:
         return bytes(out)
 
 
-def program(beam60=False, calls=True):
+def program(beam60=False, calls=True, audio=False):
     a = Asm()
     # --- copy ourselves to CODE_COPY, enter supervisor mode there through TRAP #0
     a.label("start")
@@ -153,7 +159,17 @@ def program(beam60=False, calls=True):
     a.w(0x21C8, 0x006C)                        # move.l  a0,$6c.w
     a.w(0x2B7C, 0x0003, 0x0000, 0x0080)        # move.l  #$30000,COP1LC(a5)
     a.w(0x3B40, 0x0088)                        # move.w  d0,COPJMP1(a5)
-    a.w(0x3B7C, 0x83C0, 0x0096)                # move.w  #$83c0,DMACON(a5)  DMAEN BPLEN COPEN BLTEN
+    if audio:
+        hi, lo = AUDIO_SAMPLE >> 16, AUDIO_SAMPLE & 0xFFFF
+        a.w(0x23FC, 0x7F7F, 0x7F7F, hi, lo)    # move.l  #$7f7f7f7f,AUDIO_SAMPLE
+        a.w(0x23FC, 0x7F7F, 0x7F7F, hi, lo + 4)
+        a.w(0x23FC, 0x8181, 0x8181, hi, lo + 8)    # move.l  #$81818181,AUDIO_SAMPLE+8
+        a.w(0x23FC, 0x8181, 0x8181, hi, lo + 12)
+        a.w(0x2B7C, hi, lo, 0x00A0)            # move.l  #AUDIO_SAMPLE,AUD0LC(a5)
+        a.w(0x3B7C, 0x0008, 0x00A4)            # move.w  #8,AUD0LEN(a5)
+        a.w(0x3B7C, AUDIO_PERIOD, 0x00A6)      # move.w  #AUDIO_PERIOD,AUD0PER(a5)
+        a.w(0x3B7C, 0x0040, 0x00A8)            # move.w  #64,AUD0VOL(a5)
+    a.w(0x3B7C, 0x83C1 if audio else 0x83C0, 0x0096)   # move.w  #$83c0,DMACON(a5)  DMAEN BPLEN COPEN BLTEN (+AUD0EN)
     a.w(0x3B7C, 0xC020, 0x009A)                # move.w  #$c020,INTENA(a5)  INTEN VERTB
     a.w(0x7C00)                                # moveq   #0,d6          (which buffer)
     # --- the game loop
@@ -276,13 +292,12 @@ def program(beam60=False, calls=True):
 
 def label_address(name):
     """Where a label of the program runs (after it copies itself to CODE_COPY)."""
-    if not getattr(program, "labels", None):
-        program()
+    program()
     return CODE_COPY + program.labels[name]
 
 
-def bootblock(beam60=False, calls=True):
-    code = program(beam60, calls)
+def bootblock(beam60=False, calls=True, audio=False):
+    code = program(beam60, calls, audio)
     assert len(code) <= 1024 - 12, f"boot code is {len(code)} bytes"
     block = bytearray(1024)
     block[0:4] = b"DOS\0"
@@ -297,19 +312,20 @@ def bootblock(beam60=False, calls=True):
     return bytes(block)
 
 
-def build_adf(beam60=False, calls=True):
+def build_adf(beam60=False, calls=True, audio=False):
     adf = bytearray(901120)
-    adf[0:1024] = bootblock(beam60, calls)
+    adf[0:1024] = bootblock(beam60, calls, audio)
     return bytes(adf)
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
     beam60 = "--60hz" in args
-    paths = [x for x in args if x != "--60hz"]
+    audio = "--audio" in args
+    paths = [x for x in args if x not in ("--60hz", "--audio")]
     if len(paths) != 1 or paths[0].startswith("-"):
         print(__doc__)
         sys.exit(2)
     with open(paths[0], "wb") as f:
-        f.write(build_adf(beam60))
+        f.write(build_adf(beam60, audio=audio))
     print(paths[0])

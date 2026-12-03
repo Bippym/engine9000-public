@@ -88,6 +88,8 @@ console_cmd_module_command(int argc, char **argv);
 #include "profile.h"
 #if E9K_ENABLE_AMIGA
 #include "amiga_custom_regs.h"
+#include "amiga_custom_ui.h"
+#include "libretro_host_amiga_audio.h"
 #endif
 
 #define REMOTE_LOG_CAP        4096u
@@ -765,6 +767,8 @@ remote_cmdHelp(void)
         "copper list [addr] [max=N]   - decode the copper list in memory (default: COP1LC)",
         "copper debug on|off / copper frame [max=N] [filter] - copper instructions as executed last frame, with beam positions",
         "customlog on|off / customlog [filter] [source=copper|cpu] [max=N] - every custom register write last frame",
+        "audio on|off | audio | audio mute <0-3> [on|off] - Amiga Paula: per channel level, volume, period, Hz, note, DMA/CPU, "
+        "sample address; output levels (the frames since the last audio call); channel mutes",
         "log                          - console output since the last log call",
         "quit                         - exit the debugger",
     };
@@ -2207,6 +2211,83 @@ remote_appendSourceSym(remote_str_t *s, uint32_t addr)
         remote_strAppend(s, ",\"source_sym\":");
         remote_strAppendJsonString(s, sym);
     }
+}
+
+static void
+remote_cmdAudio(int argc, char **argv)
+{
+    if (!remote_requireAmiga()) {
+        return;
+    }
+    const char *sub = argc >= 2 ? argv[1] : "";
+    if (strcmp(sub, "on") == 0 || strcmp(sub, "off") == 0) {
+        int on = strcmp(sub, "on") == 0;
+        if (!libretro_host_amiga_audioUse(LIBRETRO_HOST_AMIGA_AUDIO_USER_REMOTE, on)) {
+            remote_replyError("the core does not report audio (rebuild ami9000)");
+            return;
+        }
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"audio\":%s", on ? "true" : "false");
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "mute") == 0) {
+        if (argc < 3) {
+            remote_replyError("usage: audio mute <0-3> [on|off]");
+            return;
+        }
+        int ch = atoi(argv[2]);
+        if (ch < 0 || ch >= E9K_DEBUG_AMI_AUDIO_CHANNELS) {
+            remote_replyError("channel must be 0-3");
+            return;
+        }
+        if (argc >= 4) {
+            amiga_custom_ui_setAudioChannelEnabled(ch, strcmp(argv[3], "off") == 0 ? 1 : 0);
+        }
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"channel\":%d,\"muted\":%s", ch,
+                          amiga_custom_ui_getAudioChannelEnabled(ch) ? "false" : "true");
+        remote_sendReply(&s);
+        return;
+    }
+    if (sub[0]) {
+        remote_replyError("usage: audio [on|off|mute <0-3> [on|off]]");
+        return;
+    }
+    if (!libretro_host_amiga_audioInUse(LIBRETRO_HOST_AMIGA_AUDIO_USER_REMOTE)) {
+        remote_replyError("audio is off: send 'audio on', run some frames, then 'audio'");
+        return;
+    }
+    static e9k_debug_ami_audio_frame_t f;
+    int frames = libretro_host_amiga_audioTakeRemote(&f);
+    if (!frames) {
+        remote_replyError("no frames since the last audio call: run some frames");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"frames\":%d,\"sample_rate\":%u,\"chipset_clock\":%u,\"peak_l\":%d,\"peak_r\":%d,"
+                      "\"channels\":[",
+                      frames, (unsigned)f.sampleRate, (unsigned)f.chipsetClock, (int)f.peakL, (int)f.peakR);
+    for (int i = 0; i < E9K_DEBUG_AMI_AUDIO_CHANNELS; i++) {
+        const e9k_debug_ami_audio_channel_t *c = &f.ch[i];
+        char note[8];
+        char sym[160];
+        libretro_host_amiga_audioNoteName(c->per, note, sizeof(note));
+        remote_strAppendf(&s, "%s{\"channel\":%d,\"side\":\"%s\",\"peak\":%d,\"volume\":%u,\"period\":%u,\"hz\":%.1f,"
+                          "\"note\":\"%s\",\"dma\":%s,\"cpu_writes\":%u,\"loops\":%u,\"sample\":\"0x%06X\",\"length_words\":%u,"
+                          "\"pointer\":\"0x%06X\",\"data\":\"0x%04X\",\"muted\":%s,\"modulates_next\":%s",
+                          i ? "," : "", i, (i == 0 || i == 3) ? "left" : "right", (int)c->peak, (unsigned)c->vol,
+                          (unsigned)c->per, libretro_host_amiga_audioChannelHz(&f, i), note, c->dma ? "true" : "false",
+                          (unsigned)c->cpuWrites, (unsigned)c->loops, (unsigned)c->lc, (unsigned)c->len, (unsigned)c->pt,
+                          (unsigned)c->dat, c->muted ? "true" : "false", c->attached ? "true" : "false");
+        if (c->lc && module_describeAddr(c->lc, sym, (int)sizeof(sym))) {
+            remote_strAppend(&s, ",\"sample_sym\":");
+            remote_strAppendJsonString(&s, sym);
+        }
+        remote_strAppend(&s, "}");
+    }
+    remote_strAppend(&s, "]");
+    remote_sendReply(&s);
 }
 
 static void
@@ -3880,6 +3961,8 @@ remote_handleLine(char *line)
         remote_cmdProfile(argc, argv);
     } else if (strcmp(cmd, "checkpoints") == 0) {
         remote_cmdCheckpoints(argc, argv);
+    } else if (strcmp(cmd, "audio") == 0) {
+        remote_cmdAudio(argc, argv);
     } else if (strcmp(cmd, "custom") == 0) {
         remote_cmdCustom(argc, argv);
     } else if (strcmp(cmd, "copper") == 0) {

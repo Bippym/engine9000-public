@@ -6,7 +6,8 @@ merged with upstream `ce1405c` (Amiga frame timing trace, palette tools, opt-in 
 assistants, and adds time-travel debugging and a slowdown chart to the GUI.
 
 Most of it is new files: about 10,000 lines. Changes to existing debugger files come to about 300 added and 26
-removed lines in 19 files; the Amiga core gets about 45 lines in 6 files.
+removed lines in 19 files; the Amiga core gets about 45 lines in 6 files. Part 7 (the Amiga AUDIO window) adds
+about 2,000 lines of new files, about 120 lines in 9 existing debugger files and about 55 in 3 core files.
 
 **What changes without opting in:** inputs are always logged in memory, and the core fixes change how pauses,
 breakpoint stops and state loads count frames. Part 6 (real-time pacing) is a fix and is always on: the
@@ -22,6 +23,7 @@ control and frame statistics do nothing until switched on.
 | 4. Tests and CI | Automated test of the remote interface, Ubuntu workflow | part 3 | none |
 | 5. Frame statistics | Per-frame bus use by owner and the rate the picture changes, in a chart window; slowdown log, blit lists, phase waterfall, per-frame call trees; PAL and NTSC | part 1 | `emu_ami.c`, `amiga_custom_log.c`, `libretro_host.c`, console table; `ami9000`: `newcpu.c` (one hook), `e9k_debug.c` |
 | 6. Real-time pacing | No slowdown or audio dropouts while the UI is busy; `looptime` console command | nothing (`remote.h` hook when part 3 is present) | `runtime.c`, `libretro_host.c`, `e9ui.c/.h`, console table |
+| 7. Amiga AUDIO window | The Neo Geo AUDIO window for Paula: channel meters with volume, period, Hz, note, DMA and sample address; output levels and spectrum; channel mutes; remote `audio` | nothing (remote command when part 3 is present) | `emu_ami.c`, `target_amiga.c`, `target_amiga_stub.c`, `amiga_custom_ui_audio.c/.h`, `config.c`, `debugger.c`, `Makefile`, `e9k-lib.h`; `ami9000`: `audio.c`, `libretro-core.c`, `Makefile.common` |
 
 Parts 1, 2, and 1 with 5 were each built on a clean upstream `77a20a1` (build only; they are tested together).
 
@@ -298,9 +300,41 @@ per real second, passes, the most frames in one pass, time per phase (events, em
 present/vsync wait, extra windows), and sound underruns, overflows and queue level. `e9ui_getLastPresentTicks()`
 is a small e9ui addition that gives the vsync wait.
 
+## 7. Amiga AUDIO window
+
+The Neo Geo ROM window's AUDIO window, for the Amiga: the **Audio** button beside Chipset Log opens it.
+
+- A meter per Paula channel (0 and 3 left, 1 and 2 right), labelled with the channel's volume, ProTracker note and
+  rate in Hz (chipset clock / period, PAL or NTSC) and whether it is fed by DMA, by the CPU (AUDxDAT writes) or off.
+  Hovering a row shows the sample address with its module symbol, length, period, loops (audio interrupts) and CPU
+  writes, and whether the channel modulates the next one.
+- Left/right meters for the output, and its spectrum (the Neo Geo window's 32 bands).
+- A box per channel mutes it. It is the same switch as the custom chip window's Audio 0-3 boxes, and the two
+  windows show each other's changes.
+- The drawing is copied from `neogeo_audio_vis.c` into `amiga_audio_vis.c` rather than shared, so the Neo Geo
+  window is untouched. The window remembers its place (`comp.amiga_audio_vis.*`).
+
+**Core** (`ami9000/libretro/e9k_audio.c`, about 45 lines of hooks in `audio.c`, all under `E9K_HACK_DEBUGGER_HOST`):
+off until the debugger asks (`e9k_debug_amiga_set_audio_vis`). Then, after each output sample, each channel's level
+(sample times volume) updates its peak; `retro_audio_queue` passes the output to the L/R peaks and a ring of its
+newest 1024 samples; `setirq` counts loops and `AUDxDAT` counts CPU writes. `e9k_debug_amiga_get_audio_frame` hands
+over a frame (channel registers, peaks, samples) and starts the next. The struct is in `e9k-lib.h`.
+
+**Host:** `libretro_host_amiga_audio.c` looks up the two exports, fetches a frame each vertical blank
+(`target_amiga_onVblank`) while the window or the remote wants it, and keeps it for both.
+
+**Remote:** `audio on|off`, `audio` (the frames since the last call: highest peaks, loops and CPU writes added up),
+`audio mute <0-3> [on|off]`; MCP `e9k_chipset action=audio|audio_mute`. `make-amiga-test-adf.py --audio` plays a
+known square wave on channel 0 (period 428, C-2, 8287 Hz on PAL, volume 64), and the tests check its registers,
+rate, note, level, loops (518 a second), that it is on the left only, and that muting silences it.
+
 ## Small fixes found along the way
 
 - `Makefile`: `mkdir -p` before copying the exe; `make w64` failed on a fresh checkout without it.
+- `Makefile`: the release package's fixed DLL list (`RELEASE_W64_DLLS`) no longer matches current MSYS2, where SDL2 is
+  sdl2-compat (it loads SDL3.dll at run time) and SDL2_image and freetype pull in about 30 more DLLs; a package built
+  with it does not start without MSYS2. `tools/w64-copy-dlls.sh` now works the list out from the exe's imports (43 DLLs
+  here, `libssp-0.dll` no longer among them); `make w64-dlls` puts them beside the exe for double-click runs.
 - The game's debug-console text now also reaches the remote log (`runtime.c`); it bypassed `debug_printf`.
 - A client that disconnects can't kill the debugger with SIGPIPE (`MSG_NOSIGNAL` / `SO_NOSIGPIPE`).
 
