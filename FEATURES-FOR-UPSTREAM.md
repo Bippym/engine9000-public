@@ -1,7 +1,8 @@
 # engine9000: new features in the Bippym fork
 
-Branch `feature/remote-control` of [Bippym/engine9000-public](https://github.com/Bippym/engine9000-public), on
-top of upstream `77a20a1`. The work makes e9k-debugger drivable by other programs, including AI coding
+Branch `feature/remote-control` of [Bippym/engine9000-public](https://github.com/Bippym/engine9000-public), now
+merged with upstream `ce1405c` (Amiga frame timing trace, palette tools, opt-in repack; see "Merging upstream
+`ce1405c`" below). The work makes e9k-debugger drivable by other programs, including AI coding
 assistants, and adds time-travel debugging and a slowdown chart to the GUI.
 
 Most of it is new files: about 10,000 lines. Changes to existing debugger files come to about 300 added and 26
@@ -16,10 +17,10 @@ control and frame statistics do nothing until switched on.
 | --- | --- | --- | --- |
 | 0. Amiga core fixes | Pauses and steps don't count phantom frames; a state load lands on the saved moment | nothing | `ami9000`: 6 files |
 | 1. Time travel | Rewind and replay in the GUI, with your inputs replayed | nothing to build; part 0 to be accurate on the Amiga | `state_buffer.c/.h`, `libretro_host.c`, `runtime.c`, `emu.c`, console table |
-| 2. Symbol modules | Symbol names for relocated Amiga code (`module` console command) | nothing | `console_cmd_break.c`, console table |
+| 2. Symbol modules | Symbol names for relocated Amiga code (`module` console command), kept up to date as it loads and moves; named buffers | nothing | `console_cmd_break.c`, `cli.c`, console table |
 | 3. Remote control | Localhost TCP control of the debugger, a CLI client and an MCP server | parts 1, 2 and 5 | `cli.c`, `debugger.c`, `runtime.c`, `debug.c`, `profile.c`, `emu_ami.c`, `Makefile` |
 | 4. Tests and CI | Automated test of the remote interface, Ubuntu workflow | part 3 | none |
-| 5. Frame statistics | Per-frame bus use by owner and the rate the picture changes, in a chart window | part 1 | `emu_ami.c`, `amiga_custom_log.c`, console table |
+| 5. Frame statistics | Per-frame bus use by owner and the rate the picture changes, in a chart window; slowdown log, blit lists, phase waterfall, per-frame call trees; PAL and NTSC | part 1 | `emu_ami.c`, `amiga_custom_log.c`, `libretro_host.c`, console table; `ami9000`: `newcpu.c` (one hook), `e9k_debug.c` |
 | 6. Real-time pacing | No slowdown or audio dropouts while the UI is busy; `looptime` console command | nothing (`remote.h` hook when part 3 is present) | `runtime.c`, `libretro_host.c`, `e9ui.c/.h`, console table |
 
 Parts 1, 2, and 1 with 5 were each built on a clean upstream `77a20a1` (build only; they are tested together).
@@ -120,6 +121,13 @@ Once located, `break Name`, `break Name+0x10` and `break module:Name` work. `con
 lookup moved into a shared `console_cmd_break_resolveLocation()` (19 lines moved, module symbols checked
 first). Files: `module.c/.h`, `console_cmd_module.c`.
 
+**Following a program as it loads** (`module watch`, or `--module name=file[,map]` on the command line): the search
+re-runs from the main loop (`module_poll`) until the program turns up, and again when its code moves or is
+overwritten, so a game that loads from floppy, or reloads overlays, keeps its names without retyping. **Named
+buffers**: `module range <name> <start|sym|[sym]> <len> [offset] [map]` names a block of memory that is not a hunk,
+such as an arcade ROM copy, so addresses print as `rom+$1234`. **Map files**: vlink's `-M` output is read directly
+(also UTF-16, as some Windows tools write it), as well as `OFFSET NAME` lines.
+
 ## 3. Remote control
 
 `--remote-port PORT` opens a TCP server on 127.0.0.1 only. One line of text in, one line of JSON out. It is
@@ -165,10 +173,11 @@ each frame's custom-register log), `Makefile` (sources, `-lws2_32` on Windows).
 
 ## 4. Tests and CI
 
-- `e9k-debugger/tests/remote_test.py` checks every command group against generated Mega Drive ROMs: 133
-  checks, including replay compared on all of RAM and the registers, the input log's limit, and re-running to
-  a crash. `--kickstarts DIR` adds the Amiga checks (209 in all): source level, exact frames, restores and
-  replay, the statistics after a seek, and the stress-test disk's phases.
+- `e9k-debugger/tests/remote_test.py` checks every command group against generated Mega Drive ROMs, including
+  replay compared on all of RAM and the registers, the input log's limit, and re-running to a crash.
+  `--kickstarts DIR` adds the Amiga checks (367 in all): source level, exact frames, restores and replay, the
+  statistics after a seek, the stress-test disk's phases, blits, waterfall and call tree, module watch, and an NTSC
+  and 60 Hz group (A600).
 - Upstream's three C unit tests pass (`smoke_prefetch` needed a relative temp path on Windows). Upstream's
   recorded end-to-end tests could not be run: their baselines (`tests/results`) are not in the repository.
 - `.github/workflows/remote-control.yml` builds the debugger and the Mega Drive core on Ubuntu 24.04 and runs
@@ -212,8 +221,36 @@ around against during (bus by owner, blits and their size, register writes, inte
 a picture of its slowest frame and a profile; `tools/e9k_stats_compare.py` compares two reports (before and after a
 change).
 
+**Blit list** (`frame_stats_blits.c`): `stats blits <frame|from-to|#episode> [all]` replays a game frame from the
+history with the custom-register log and DMA recorder on and lists each blit: which code wrote BLTSIZE, width x height,
+channels, minterm, pointers, the raster position it started and ended at and the blitter DMA cycles it used (estimated as
+words x channels when the blitter is not cycle-exact), grouped by caller, with repeated blits flagged. Episode replays
+share one helper, `frame_stats_replayFrames` (`frame_stats_profile.c`).
+
+**Phase waterfall** (`frame_stats_phases.c`): `stats waterfall <frame|from-to|#episode>` cuts the longest pass of the
+game loop in those frames into phases at markers: the game's own `move.w #id,$dff1fe` writes (a free custom register,
+so it costs one instruction and does nothing on real hardware), or PCs given with `stats phases add <symbol> [name]`,
+caught with breakpoints during the replay only. Each phase gets its raster lines, ms, blits, blit DMA and interrupts,
+and the phases that crossed a vertical blank are flagged. Also in the report and the MORE DETAIL window.
+
+**Time per routine** (`frame_stats_calls.c`, `frame_stats_calls_ui.c`, core `e9k_calllog.c`): `stats calls
+<frame|from-to|#episode> [diff]` replays a game frame with the core's call log on. The log (in the Amiga core, off
+unless asked for) records every call, return and exception with the cycle count and A7; it needs one hook in
+`newcpu.c`'s `ExceptionX` besides the opcode handlers it already had via `e9k_debug.c`. The host builds the call tree
+(returns matched by stack pointer, so `addq #4,sp`/jump tails stay right; interrupts appear as entries of their own):
+inclusive and self ms and call counts per routine, and with `diff`, against a normal game frame. In the GUI it opens
+the FRAME CALLS window: a flame chart laid on the raster, the tree, and a by-routine table; also from MORE DETAIL's
+"Calls" button.
+
+**PAL and NTSC**: the per-frame tools take lines a frame, colour clocks a line and the chipset clock from the core
+(`e9k_debug_amiga_read_timing` in `e9k_calllog.c`, `amiga_timing.c` on the host), instead of PAL constants. NTSC
+machines and PAL ECS/AGA machines that a game switches to 60 Hz (BEAMCON0; PUAE then runs the NTSC clock) read
+right, and "a pause" (left out of slowdown figures) is now a game frame of a second or more rather than a frame count.
+`stats status` reports the video timing. `make-amiga-test-adf.py --60hz` writes a disk that switches to 60 Hz.
+
 **Remote**: `stats` (game frame rate, slow game frames), `stats keep <frames>`, `stats frames <from> <to>` (raw records) and
-`stats slow [n]` (the longest game frames with their DMA mix).
+`stats slow [n]` (the longest game frames with their DMA mix), and every console `stats` subcommand above (MCP
+`e9k_stats` actions `blits`, `waterfall`, `calls`, `compare`).
 
 **Test disk**: `tools/make-amiga-test-adf.py` writes a bootable ADF whose boot block (assembled from
 hand-checked 68000 opcodes, so no assembler is needed) runs four phases of known load. The statistics read
@@ -225,6 +262,9 @@ them back as expected:
 | blitter-bound | 28 | blitter 45% |
 | copper-heavy | 50 | copper 12% |
 | CPU-bound | 25 | no blitter or copper |
+
+The disk also writes phase markers 1-4 (loop, work, wait, swap) and calls `tick` (200 `dbf` passes), which calls
+`tick_inner` (400), so the waterfall and the call tree have known answers: `tick_inner`'s self time is twice `tick`'s.
 
 **On Alien Breed 3D AGA** (WHDLoad, drives read-only): while turning or walking, the picture changed every 3-5
 video frames (median 4, about 12 fps). The profiler's hottest addresses were mostly the renderer's pixel
@@ -277,11 +317,40 @@ is a small e9ui addition that gives the vsync wait.
   Amiga picture shows or hides the chart; recording starts with the chart's Record button and carries on with
   the chart closed, while the button pulses red.
 - A state saved part-way through an Amiga frame can run on one frame out after loading.
+- A replay can end a frame one tight-loop pass (a few cycles) later than the original run: restore jitter in the
+  core. The exact-replay test therefore uses the stress disk without the `tick` call chain. A core limit, not a
+  test problem.
+- The call log and NTSC timing are Amiga-only. The A1200 model's blitter phase stalls on the stress disk, so the
+  NTSC/60 Hz tests run on an A600.
 - Neo Geo is untested, and so are the Amiga core fixes on Linux and macOS.
 - The GUI seek bar and frame step back have not been retried by hand since the replay fixes.
 - Real-time pacing: after fast-forward the full sound queue can hold the emulation for up to about 0.15 s while
   it plays out (untested). With stats recording, single frames still take up to about 25 ms (history and
   statistics work on the main thread); catching up hides it.
+
+## Merging upstream `ce1405c`
+
+Upstream's `ce1405c` (Amiga frame timing trace, palette tools, opt-in repack) merged with five conflicts, each
+both sides adding lines next to each other; both were kept:
+
+- `ami9000/Makefile.common`: `e9k_calllog.c` and upstream's `e9k_frame_timing.c`.
+- `e9k-debugger/Makefile`: upstream's `E9K_ENABLE_REPACK` block and this branch's `E9K_ENABLE_REMOTE`.
+- `debugger.c`: both includes; at start-up the remote server starts first, then upstream's repack/intro block.
+- `runtime.c` (`runtime_runLoop`): upstream's `replayPaused`, then `time_travel_reset()`, then the loop with
+  `loop_timing_passBegin()` before upstream's repack checks.
+- `ui.c`: upstream's Repack button and this branch's Replay, speed and Autostep buttons.
+
+One change on top: part 6 runs up to four frames a pass, so in a repack build `runtime_shouldStopCatchUp()` also
+stops at the pass where `repack_replayFinished()` becomes true. Without it a repack replay could overrun its end by
+up to three frames. Only that pass stops, so running on after the inspection pause still catches up.
+
+Tested after the merge: `make w64 E9K_ENABLE_REMOTE=1` (with ami9000) and a separate `E9K_ENABLE_REPACK=1` build;
+`remote_test.py --kickstarts`: 367 passed; `repack_time_test` and `repack_core_test` pass. **Found in upstream, on
+Windows:** `repack.c` opens files with `fopen(..., "wbx")`, and MinGW's msvcrt rejects the C11 `x` mode, so
+`repack_test` and `repack_cli_test` fail on pure upstream too ("duplicate or unwritable ZIP entry"). With an
+`_open(_O_CREAT | _O_EXCL)` + `_fdopen` stand-in, `repack_test` passes and the CLI replay pauses exactly at its end
+frame; the CLI test's cleanup check still fails on Windows, because `terminate()` kills the process before it can
+remove its temporary folder.
 
 ## Also in the branch
 
