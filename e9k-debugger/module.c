@@ -6,6 +6,7 @@
  */
 
 #include <ctype.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 
 #include "module.h"
 #include "debug.h"
+#include "debugger.h"
 #include "libretro_host.h"
 #include "target.h"
 
@@ -62,13 +64,59 @@ typedef struct {
     int symCount;
     int symCap;
     double match;
+    /* a named address range (module range): one hunk with no file bytes, placed by an expression */
+    int isRange;
+    char rangeExpr[128];        /* "$200000", "sym", "sym+$10" or "[sym]" (the longword stored there) */
+    uint32_t rangeOffset;       /* the range's first byte is this offset (shown as name+$offset) */
+    /* found and kept found automatically (module watch, range modules) */
+    int watched;
+    char mapPath[MODULE_PATH_LEN];
+    uint64_t lastCheck;
+    int checkedOnce;
 } module_t;
 
 static module_t module_table[MODULE_MAX_MODULES];
+static int module_quiet;        /* locating from a poll: say only what changed */
+
+#define MODULE_WATCH_FRAMES 100u   /* how often watched modules are looked for, or checked still there */
+#define MODULE_MAX_REQUESTS 16
+static char module_requests[MODULE_MAX_REQUESTS][MODULE_PATH_LEN * 2];   /* --module before the core runs */
+static int module_requestCount;
 
 /* ------------------------------------------------------------------------ */
 /* Helpers                                                                  */
 /* ------------------------------------------------------------------------ */
+
+/* Console output, except while a poll looks for watched modules (it reports only what changed). */
+static void
+module_say(const char *fmt, ...)
+{
+    if (module_quiet) {
+        return;
+    }
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    debug_printf("%s", buf);
+}
+
+static void
+module_warn(const char *fmt, ...)
+{
+    if (module_quiet) {
+        return;
+    }
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    debug_error("%s", buf);
+}
+
+static int module_placeRange(module_t *m);
 
 static uint32_t
 module_be32(const uint8_t *p)
@@ -485,6 +533,129 @@ module_parseKind(const char *s)
     return -1;
 }
 
+/* A map file as plain text: UTF-16 (as PowerShell redirection writes it) becomes ASCII. */
+static char *
+module_readText(const char *path)
+{
+    uint8_t *data = NULL;
+    size_t len = 0;
+    if (!module_readFile(path, &data, &len)) {
+        return NULL;
+    }
+    char *text = (char *)malloc(len + 1);
+    if (!text) {
+        free(data);
+        return NULL;
+    }
+    size_t n = 0;
+    if (len >= 2 && ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF))) {
+        int little = data[0] == 0xFF;
+        for (size_t i = 2; i + 1 < len; i += 2) {
+            unsigned c = little ? (unsigned)data[i] | ((unsigned)data[i + 1] << 8) : ((unsigned)data[i] << 8) | data[i + 1];
+            text[n++] = c < 128 ? (char)c : '?';
+        }
+    } else {
+        memcpy(text, data, len);
+        n = len;
+    }
+    text[n] = '\0';
+    free(data);
+    return text;
+}
+
+/* Add a symbol from a map: range modules count offsets from the range's own offset. */
+static int
+module_addMapSym(module_t *m, const char *name, unsigned long off, int hunk, int kind)
+{
+    if (m->isRange) {
+        if (off < m->rangeOffset || off - m->rangeOffset >= m->hunks[0].size) {
+            return 0;
+        }
+        off -= m->rangeOffset;
+    }
+    if (kind == 0) {
+        kind = m->hunks[hunk].type == MODULE_HUNK_CODE ? 1 : 2;
+    }
+    return module_addSym(m, name, (uint32_t)off, hunk, kind);
+}
+
+/* vlink -M: "Section mapping" lists the sections (one hunk each, in order), then "Symbols of <section>:" blocks
+ * of "  0x0000001c name: global reloc, size 0". Returns symbols added, -1 when it is not such a map. */
+static int
+module_loadVlinkMap(module_t *m, char *text, int *bad)
+{
+    if (!strstr(text, "Symbols of ")) {
+        return -1;
+    }
+    char sections[64][32];
+    int sectionCount = 0, hunk = -1, added = 0, inMapping = 0;
+    for (char *line = strtok(text, "\r\n"); line; line = strtok(NULL, "\r\n")) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (strncmp(p, "Section mapping", 15) == 0) {
+            inMapping = 1;
+            continue;
+        }
+        if (strncmp(p, "Symbols of ", 11) == 0) {
+            inMapping = 0;
+            char sec[32];
+            snprintf(sec, sizeof(sec), "%s", p + 11);
+            char *colon = strrchr(sec, ':');
+            if (colon) {
+                *colon = '\0';
+            }
+            hunk = -1;
+            for (int i = 0; i < sectionCount; ++i) {
+                if (strcmp(sections[i], sec) == 0) {
+                    hunk = i;
+                    break;
+                }
+            }
+            continue;
+        }
+        if (strncmp(p, "Linker symbols", 14) == 0) {
+            hunk = -1;
+            continue;
+        }
+        if (inMapping) {
+            /* "00000000 code  (size 90d8)": a section; the file lines under it start with an address range */
+            unsigned long addr = 0;
+            char sec[32];
+            if (line[0] == ' ' && line[1] == ' ' && line[2] != ' ' && sscanf(p, "%lx %31s (size", &addr, sec) == 2 &&
+                strstr(p, "(size") && sectionCount < 64) {
+                snprintf(sections[sectionCount++], sizeof(sections[0]), "%s", sec);
+            }
+            continue;
+        }
+        if (hunk < 0 || strncmp(p, "0x", 2) != 0) {
+            continue;
+        }
+        char *end = NULL;
+        unsigned long off = strtoul(p + 2, &end, 16);
+        if (!end || *end != ' ') {
+            continue;
+        }
+        char name[256];
+        if (sscanf(end, " %255s", name) != 1) {
+            continue;
+        }
+        size_t len = strlen(name);
+        if (len && name[len - 1] == ':') {
+            name[len - 1] = '\0';
+        }
+        if (hunk >= m->hunkCount) {
+            (*bad)++;
+            continue;
+        }
+        if (module_addMapSym(m, name, off, hunk, 0)) {
+            added++;
+        }
+    }
+    return added;
+}
+
 int
 module_loadMap(const char *name, const char *path)
 {
@@ -493,94 +664,99 @@ module_loadMap(const char *name, const char *path)
         debug_error("module: no module named '%s' (load it first)", name ? name : "");
         return -1;
     }
-    FILE *f = fopen(path, "r");
-    if (!f) {
+    char *text = module_readText(path);
+    if (!text) {
         debug_error("module: cannot open map %s", path);
         return -1;
     }
-    char line[512];
-    int added = 0, lineNo = 0, bad = 0;
-    while (fgets(line, sizeof(line), f)) {
-        lineNo++;
-        char *p = line;
-        while (*p && isspace((unsigned char)*p)) {
-            p++;
-        }
-        if (!*p || *p == '#' || *p == ';') {
-            continue;
-        }
-        char *tok[4] = { 0 };
-        int nt = 0;
-        char *save = p;
-        while (nt < 4) {
-            while (*save && isspace((unsigned char)*save)) {
-                save++;
+    int bad = 0;
+    char *copy = (char *)malloc(strlen(text) + 1);
+    int added = copy ? (strcpy(copy, text), module_loadVlinkMap(m, copy, &bad)) : -1;
+    free(copy);
+    const char *format = "vlink";
+    if (added < 0) {
+        /* simple maps: "OFFSET NAME [function|variable|unknown] [hunk=N]" (or NAME OFFSET) */
+        format = NULL;
+        added = 0;
+        for (char *line = strtok(text, "\r\n"); line; line = strtok(NULL, "\r\n")) {
+            char *p = line;
+            while (*p && isspace((unsigned char)*p)) {
+                p++;
             }
-            if (!*save) {
-                break;
+            if (!*p || *p == '#' || *p == ';') {
+                continue;
             }
-            tok[nt++] = save;
-            while (*save && !isspace((unsigned char)*save)) {
-                save++;
+            char *tok[4] = { 0 };
+            int nt = 0;
+            char *save = p;
+            while (nt < 4) {
+                while (*save && isspace((unsigned char)*save)) {
+                    save++;
+                }
+                if (!*save) {
+                    break;
+                }
+                tok[nt++] = save;
+                while (*save && !isspace((unsigned char)*save)) {
+                    save++;
+                }
+                if (*save) {
+                    *save++ = '\0';
+                }
             }
-            if (*save) {
-                *save++ = '\0';
-            }
-        }
-        if (nt < 2) {
-            bad++;
-            continue;
-        }
-        const char *offText = tok[0];
-        int base = 0;
-        if (offText[0] == '$') {
-            offText++;
-            base = 16;
-        }
-        char *end = NULL;
-        unsigned long off = strtoul(offText, &end, base ? base : 0);
-        if (!end || *end) {
-            /* Also accept "NAME OFFSET" order. */
-            const char *o2 = tok[1];
-            int b2 = 0;
-            if (o2[0] == '$') {
-                o2++;
-                b2 = 16;
-            }
-            off = strtoul(o2, &end, b2 ? b2 : 0);
-            if (!end || *end) {
+            if (nt < 2) {
                 bad++;
                 continue;
             }
-            char *t = tok[0];
-            tok[0] = tok[1];
-            tok[1] = t;
-        }
-        int kind = 0, hunk = 0;
-        for (int k = 2; k < nt; ++k) {
-            if (strncmp(tok[k], "hunk=", 5) == 0) {
-                hunk = atoi(tok[k] + 5);
-            } else {
-                int kk = module_parseKind(tok[k]);
-                if (kk >= 0) {
-                    kind = kk;
+            const char *offText = tok[0];
+            int base = 0;
+            if (offText[0] == '$') {
+                offText++;
+                base = 16;
+            }
+            char *end = NULL;
+            unsigned long off = strtoul(offText, &end, base ? base : 0);
+            if (!end || *end) {
+                /* Also accept "NAME OFFSET" order. */
+                const char *o2 = tok[1];
+                int b2 = 0;
+                if (o2[0] == '$') {
+                    o2++;
+                    b2 = 16;
+                }
+                off = strtoul(o2, &end, b2 ? b2 : 0);
+                if (!end || *end) {
+                    bad++;
+                    continue;
+                }
+                char *t = tok[0];
+                tok[0] = tok[1];
+                tok[1] = t;
+            }
+            int kind = 0, hunk = 0;
+            for (int k = 2; k < nt; ++k) {
+                if (strncmp(tok[k], "hunk=", 5) == 0) {
+                    hunk = atoi(tok[k] + 5);
+                } else {
+                    int kk = module_parseKind(tok[k]);
+                    if (kk >= 0) {
+                        kind = kk;
+                    }
                 }
             }
-        }
-        if (hunk < 0 || hunk >= m->hunkCount) {
-            bad++;
-            continue;
-        }
-        if (kind == 0) {
-            kind = m->hunks[hunk].type == MODULE_HUNK_CODE ? 1 : 2;
-        }
-        if (module_addSym(m, tok[1], (uint32_t)off, hunk, kind)) {
-            added++;
+            if (hunk < 0 || hunk >= m->hunkCount) {
+                bad++;
+                continue;
+            }
+            if (module_addMapSym(m, tok[1], off, hunk, kind)) {
+                added++;
+            }
         }
     }
-    fclose(f);
-    debug_printf("module: %s: %d symbol(s) from %s%s", name, added, path, bad ? " (some lines skipped)" : "");
-    (void)lineNo;
+    free(text);
+    snprintf(m->mapPath, sizeof(m->mapPath), "%s", path);
+    module_say("module: %s: %d symbol(s) from %s%s%s", name, added, path, format ? " (vlink map)" : "",
+               bad ? " (some lines skipped)" : "");
     return added;
 }
 
@@ -903,14 +1079,17 @@ module_locate(const char *name, uint32_t start, uint32_t end)
 {
     module_t *m = module_find(name);
     if (!m) {
-        debug_error("module: no module named '%s'", name);
+        module_warn("module: no module named '%s'", name);
         return 0;
+    }
+    if (m->isRange) {
+        return module_placeRange(m);
     }
     module_range_t ranges[8];
     int rangeCount;
     if (start || end) {
         if (end <= start) {
-            debug_error("module: bad range");
+            module_warn("module: bad range");
             return 0;
         }
         ranges[0].start = start;
@@ -957,7 +1136,7 @@ module_locate(const char *name, uint32_t start, uint32_t end)
                         strcat(list, one);
                     }
                 }
-                debug_printf("module: %s hunk %d matches %d places: %s. Using $%06X; pick another with: module base %s <addr> %d",
+                module_say("module: %s hunk %d matches %d places: %s. Using $%06X; pick another with: module base %s <addr> %d",
                              name, idx, matches, list, (unsigned)base, name, idx);
             }
             for (int i = 0; i < m->hunkCount; ++i) {
@@ -969,7 +1148,7 @@ module_locate(const char *name, uint32_t start, uint32_t end)
             /* Mark it as tried so the loop moves on. */
             m->hunks[idx].hasBase = 0;
             if (idx == 0 || !located) {
-                debug_error("module: %s hunk %d not found in memory (not loaded yet, or packed?)", name, idx);
+                module_warn("module: %s hunk %d not found in memory (not loaded yet, or packed?)", name, idx);
                 return 0;
             }
             break;
@@ -977,14 +1156,14 @@ module_locate(const char *name, uint32_t start, uint32_t end)
     }
     for (int i = 0; i < m->hunkCount; ++i) {
         if (m->hunks[i].hasBase) {
-            debug_printf("module: %s hunk %d (%s, %u bytes) at $%06X", name, i,
+            module_say("module: %s hunk %d (%s, %u bytes) at $%06X", name, i,
                          m->hunks[i].type == MODULE_HUNK_CODE ? "code" : (m->hunks[i].type == MODULE_HUNK_DATA ? "data" : "bss"),
                          (unsigned)m->hunks[i].size, (unsigned)m->hunks[i].base);
         } else {
-            debug_printf("module: %s hunk %d not placed (set it with: module base %s %d <addr>)", name, i, name, i);
+            module_say("module: %s hunk %d not placed (set it with: module base %s %d <addr>)", name, i, name, i);
         }
     }
-    debug_printf("module: %s located, %.1f%% of bytes match", name, m->match * 100.0);
+    module_say("module: %s located, %.1f%% of bytes match", name, m->match * 100.0);
     return 1;
 }
 
@@ -1042,7 +1221,16 @@ module_list(void)
             continue;
         }
         any = 1;
-        debug_printf("%s: %s (%d symbols)", m->name, m->path, m->symCount);
+        if (m->isRange) {
+            debug_printf("%s: range at %s, %u bytes from offset $%X (%d symbols)%s", m->name, m->rangeExpr,
+                         (unsigned)m->hunks[0].size, (unsigned)m->rangeOffset, m->symCount,
+                         m->hunks[0].hasBase ? "" : ", not placed yet");
+            if (m->hunks[0].hasBase) {
+                debug_printf("  $%06X-$%06X", (unsigned)m->hunks[0].base, (unsigned)(m->hunks[0].base + m->hunks[0].size - 1));
+            }
+            continue;
+        }
+        debug_printf("%s: %s (%d symbols)%s", m->name, m->path, m->symCount, m->watched ? ", watched" : "");
         for (int h = 0; h < m->hunkCount; ++h) {
             const char *type = m->hunks[h].type == MODULE_HUNK_CODE ? "code" : (m->hunks[h].type == MODULE_HUNK_DATA ? "data" : "bss");
             if (m->hunks[h].hasBase) {
@@ -1139,17 +1327,55 @@ module_describeAddr(uint32_t addr, char *out, int cap)
     return module_describeAddrEx(addr, out, cap, NULL);
 }
 
+/* An address inside a placed range module: its nearest symbol, else "name+$offset". */
+static int
+module_describeRange(uint32_t addr, char *out, int cap, size_t skipLen, const char *skipPrefix)
+{
+    for (int i = 0; i < MODULE_MAX_MODULES; ++i) {
+        const module_t *m = &module_table[i];
+        if (!m->used || !m->isRange || !m->hunks[0].hasBase || addr < m->hunks[0].base ||
+            addr >= m->hunks[0].base + m->hunks[0].size) {
+            continue;
+        }
+        const module_sym_t *best = NULL;
+        uint32_t bestAddr = 0;
+        for (int k = 0; k < m->symCount; ++k) {
+            uint32_t a;
+            if ((skipLen && strncmp(m->syms[k].name, skipPrefix, skipLen) == 0) || !module_symAddr(m, &m->syms[k], &a) ||
+                a > addr) {
+                continue;
+            }
+            if (!best || a > bestAddr) {
+                best = &m->syms[k];
+                bestAddr = a;
+            }
+        }
+        if (best && addr == bestAddr) {
+            snprintf(out, (size_t)cap, "%s", best->name);
+        } else if (best) {
+            snprintf(out, (size_t)cap, "%s+$%X", best->name, (unsigned)(addr - bestAddr));
+        } else {
+            snprintf(out, (size_t)cap, "%s+$%X", m->name, (unsigned)(addr - m->hunks[0].base + m->rangeOffset));
+        }
+        return 1;
+    }
+    return 0;
+}
+
 int
 module_describeAddrEx(uint32_t addr, char *out, int cap, const char *skipPrefix)
 {
     size_t skipLen = skipPrefix ? strlen(skipPrefix) : 0;
     addr &= 0x00FFFFFFu;
+    if (module_describeRange(addr, out, cap, skipLen, skipPrefix)) {
+        return 1;   /* a named range is more specific than the program around it */
+    }
     const module_sym_t *best = NULL;
     uint32_t bestAddr = 0;
     const module_t *bestMod = NULL;
     for (int i = 0; i < MODULE_MAX_MODULES; ++i) {
         const module_t *m = &module_table[i];
-        if (!m->used) {
+        if (!m->used || m->isRange) {
             continue;
         }
         for (int s = 0; s < m->symCount; ++s) {
@@ -1285,6 +1511,266 @@ module_forEachSymbol(const char *filter, int (*cb)(const char *module, const cha
             if (!cb(m->name, sym->name, addr, sym->kind, user)) {
                 return;
             }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Ranges and watching                                                      */
+/* ------------------------------------------------------------------------ */
+
+static int
+module_parseNumber(const char *text, uint32_t *out)
+{
+    if (!text || !*text) {
+        return 0;
+    }
+    int base = 16;
+    if (text[0] == '$') {
+        text++;
+    } else if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+        text += 2;
+    } else if (text[0] == '#') {
+        text++;
+        base = 10;
+    }
+    char *end = NULL;
+    unsigned long v = strtoul(text, &end, base);
+    if (!end || *end || end == text) {
+        return 0;
+    }
+    *out = (uint32_t)v;
+    return 1;
+}
+
+/* "$200000", "sym", "sym+$10", or "[expr]": the longword stored at expr. */
+static int
+module_evalAddr(const char *expr, uint32_t *out)
+{
+    if (!expr || !*expr) {
+        return 0;
+    }
+    size_t len = strlen(expr);
+    if (expr[0] == '[' && len > 2 && expr[len - 1] == ']') {
+        char inner[128];
+        snprintf(inner, sizeof(inner), "%.*s", (int)(len - 2), expr + 1);
+        uint32_t at = 0;
+        uint8_t b[4];
+        if (!module_evalAddr(inner, &at) || !libretro_host_debugReadMemory(at, b, 4)) {
+            return 0;
+        }
+        *out = module_be32(b) & 0x00FFFFFFu;
+        return 1;
+    }
+    if (module_resolve(expr, out)) {
+        return 1;
+    }
+    return module_parseNumber(expr, out);
+}
+
+static int
+module_placeRange(module_t *m)
+{
+    uint32_t base = 0;
+    if (!module_evalAddr(m->rangeExpr, &base) || base == 0) {
+        m->hunks[0].hasBase = 0;
+        module_warn("module: %s: cannot work out %s yet", m->name, m->rangeExpr);
+        return 0;
+    }
+    int moved = !m->hunks[0].hasBase || m->hunks[0].base != base;
+    m->hunks[0].hasBase = 1;
+    m->hunks[0].base = base & 0x00FFFFFFu;
+    m->match = 1.0;
+    if (moved || !module_quiet) {
+        debug_printf("module: %s at $%06X-$%06X (offsets from $%X)", m->name, (unsigned)m->hunks[0].base,
+                     (unsigned)(m->hunks[0].base + m->hunks[0].size - 1), (unsigned)m->rangeOffset);
+    }
+    return 1;
+}
+
+int
+module_defineRange(const char *name, const char *startExpr, uint32_t len, uint32_t offset)
+{
+    if (!name || !*name || strlen(name) >= MODULE_NAME_LEN || !startExpr || !*startExpr || len == 0 ||
+        strlen(startExpr) >= sizeof(module_table[0].rangeExpr)) {
+        debug_error("module: usage: module range <name> <start|sym|[sym]> <length> [offset] [mapfile]");
+        return 0;
+    }
+    module_t *slot = module_find(name);
+    if (slot) {
+        module_freeOne(slot);
+    } else {
+        for (int i = 0; i < MODULE_MAX_MODULES && !slot; ++i) {
+            if (!module_table[i].used) {
+                slot = &module_table[i];
+            }
+        }
+    }
+    if (!slot) {
+        debug_error("module: too many modules (max %d)", MODULE_MAX_MODULES);
+        return 0;
+    }
+    memset(slot, 0, sizeof(*slot));
+    slot->hunks = (module_hunk_t *)calloc(1, sizeof(module_hunk_t));
+    if (!slot->hunks) {
+        debug_error("module: out of memory");
+        return 0;
+    }
+    slot->used = 1;
+    slot->isRange = 1;
+    slot->watched = 1;
+    slot->hunkCount = 1;
+    slot->hunks[0].type = MODULE_HUNK_CODE;
+    slot->hunks[0].size = len;
+    slot->rangeOffset = offset;
+    snprintf(slot->name, sizeof(slot->name), "%s", name);
+    snprintf(slot->path, sizeof(slot->path), "(range)");
+    snprintf(slot->rangeExpr, sizeof(slot->rangeExpr), "%s", startExpr);
+    if (debugger.libretro.enabled) {
+        (void)module_placeRange(slot);
+    }
+    return 1;
+}
+
+int
+module_watch(const char *name, const char *path, const char *mapPath)
+{
+    if (!module_load(name, path)) {
+        return 0;
+    }
+    if (mapPath && *mapPath && module_loadMap(name, mapPath) < 0) {
+        return 0;
+    }
+    module_t *m = module_find(name);
+    m->watched = 1;
+    m->lastCheck = debugger.frameCounter;
+    m->checkedOnce = 0;
+    int found = 0;
+    if (debugger.libretro.enabled) {
+        module_quiet = 1;
+        found = module_locate(name, 0, 0);
+        module_quiet = 0;
+    }
+    if (found) {
+        debug_printf("module: %s found at $%06X (watched: found again if it moves)", name, (unsigned)m->hunks[0].base);
+    } else {
+        debug_printf("module: watching for %s: it is looked for every %u frames until it is in memory", name,
+                     (unsigned)MODULE_WATCH_FRAMES);
+    }
+    return 1;
+}
+
+int
+module_watchRequest(const char *spec)
+{
+    /* name=file[,map] */
+    const char *eq = spec ? strchr(spec, '=') : NULL;
+    if (!eq || eq == spec || !eq[1] || module_requestCount >= MODULE_MAX_REQUESTS ||
+        strlen(spec) >= sizeof(module_requests[0])) {
+        return 0;
+    }
+    snprintf(module_requests[module_requestCount++], sizeof(module_requests[0]), "%s", spec);
+    return 1;
+}
+
+/* Is a placed module's code still where it was? A sample of its first hunk with file bytes is compared. */
+static int
+module_stillThere(const module_t *m)
+{
+    for (int i = 0; i < m->hunkCount; ++i) {
+        const module_hunk_t *h = &m->hunks[i];
+        if (!h->data || h->dataLen < 8 || !h->hasBase) {
+            continue;
+        }
+        uint32_t n = h->dataLen < 2048 ? h->dataLen : 2048;
+        uint8_t *mem = (uint8_t *)malloc(n);
+        uint8_t *mask = module_buildMask(h);
+        if (!mem || !mask || !libretro_host_debugReadMemory(h->base, mem, n)) {
+            free(mem);
+            free(mask);
+            return 1;   /* cannot tell: keep it */
+        }
+        uint32_t compared = 0, matched = 0;
+        for (uint32_t k = 0; k < n; ++k) {
+            if (!mask[k]) {
+                compared++;
+                matched += mem[k] == h->data[k];
+            }
+        }
+        free(mem);
+        free(mask);
+        return compared == 0 || (double)matched / (double)compared >= MODULE_MIN_MATCH;
+    }
+    return 1;
+}
+
+static void
+module_check(module_t *m)
+{
+    m->lastCheck = debugger.frameCounter;
+    module_quiet = 1;
+    if (m->isRange) {
+        (void)module_placeRange(m);
+    } else {
+        int placed = m->hunkCount > 0 && m->hunks[0].hasBase;
+        uint32_t was = placed ? m->hunks[0].base : 0;
+        if (!placed || !module_stillThere(m)) {
+            if (module_locate(m->name, 0, 0)) {
+                if (!placed || m->hunks[0].base != was) {
+                    debug_printf("module: %s found at $%06X (%.1f%% of bytes match)", m->name, (unsigned)m->hunks[0].base,
+                                 m->match * 100.0);
+                }
+            } else if (placed) {
+                debug_printf("module: %s is no longer at $%06X: looking for it again", m->name, (unsigned)was);
+            }
+        }
+    }
+    module_quiet = 0;
+    m->checkedOnce = 1;
+}
+
+void
+module_poll(void)
+{
+    if (!debugger.libretro.enabled) {
+        return;
+    }
+    if (module_requestCount) {
+        for (int i = 0; i < module_requestCount; ++i) {
+            char spec[sizeof(module_requests[0])];
+            snprintf(spec, sizeof(spec), "%s", module_requests[i]);
+            char *eq = strchr(spec, '=');
+            *eq = '\0';
+            char *file = eq + 1, *map = NULL;
+            char *comma = strrchr(file, ',');
+            if (comma) {
+                *comma = '\0';
+                map = comma + 1;
+            }
+            (void)module_watch(spec, file, map);
+        }
+        module_requestCount = 0;
+    }
+    for (int i = 0; i < MODULE_MAX_MODULES; ++i) {
+        module_t *m = &module_table[i];
+        if (m->used && m->watched &&
+            (!m->checkedOnce || debugger.frameCounter < m->lastCheck ||
+             debugger.frameCounter - m->lastCheck >= MODULE_WATCH_FRAMES)) {
+            module_check(m);
+        }
+    }
+}
+
+void
+module_refresh(void)
+{
+    if (!debugger.libretro.enabled) {
+        return;
+    }
+    for (int i = 0; i < MODULE_MAX_MODULES; ++i) {
+        module_t *m = &module_table[i];
+        if (m->used && m->watched) {
+            module_check(m);
         }
     }
 }

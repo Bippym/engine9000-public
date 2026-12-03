@@ -233,6 +233,21 @@ libretro_host_debugWriteMemory(uint32_t addr, uint32_t value, size_t size);
 size_t
 libretro_host_debugReadCheckpoints(e9k_debug_checkpoint_t *out, size_t cap);
 
+/* The Amiga core's call log (calls, returns, exceptions with cycles and A7), for per-frame call trees. */
+int
+libretro_host_debugHasCallLog(void);
+
+/* The Amiga chipset timing as the core runs it now (PAL, NTSC, or a 60 Hz BEAMCON0 switch). 0 when the core has no
+ * such call (an older core). */
+int
+libretro_host_amiga_readTiming(e9k_debug_ami_timing_t *out);
+
+int
+libretro_host_debugSetCallLog(int enabled);
+
+size_t
+libretro_host_debugReadCallEvents(e9k_debug_call_event_t *out, size_t cap, uint32_t *outDropped);
+
 bool
 libretro_host_debugResetCheckpoints(void);
 

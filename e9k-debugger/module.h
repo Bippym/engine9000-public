@@ -7,8 +7,14 @@
  * masked out, and a few patched bytes are tolerated). Its symbols then resolve to
  * absolute addresses wherever the program was loaded: WHDLoad, ADF, HDF or a savestate.
  *
- * Symbols come from the hunk file's HUNK_SYMBOL blocks and/or a map file with lines:
+ * Symbols come from the hunk file's HUNK_SYMBOL blocks and/or a map file: a vlink -M map (its sections are
+ * the hunks; UTF-16 files are read too), or lines of:
  *     OFFSET NAME [function|variable|unknown] [hunk=N]
+ *
+ * Watched modules are looked for every 100 frames until found, and found again when they move (a game
+ * loaded from disk, a reset). A range module names an address range with no file (a buffer the program
+ * fills, such as an arcade ROM copy): its start is an address, a symbol or the longword stored at one,
+ * worked out again as the program runs, and addresses in it show as name+$offset or by its map's symbols.
  *
  * Copyright © 2026 Mark Green
  * GNU General Public License version 2; see COPYING for license details.
@@ -92,3 +98,24 @@ module_getHunkInfo(int index, int hunk, module_hunk_info_t *out);
  * Calls cb for each; stops when cb returns 0. */
 void
 module_forEachSymbol(const char *filter, int (*cb)(const char *module, const char *name, uint32_t addr, int kind, void *user), void *user);
+
+/* Load a module and keep finding it: now if it is in memory, else every 100 frames; again when it moves. */
+int
+module_watch(const char *name, const char *path, const char *mapPath);
+
+/* --module name=file[,map] (before the core runs): watched once it does. Returns 0 for a bad spec. */
+int
+module_watchRequest(const char *spec);
+
+/* A named address range: start is "$addr", "symbol[+off]" or "[symbol]" (the pointer stored there); `offset`
+ * is what its first byte is called (a ROM copy loaded at $200000 from ROM offset 0: offset 0). */
+int
+module_defineRange(const char *name, const char *startExpr, uint32_t len, uint32_t offset);
+
+/* Hook (main loop): requested and watched modules looked for and checked, every 100 frames each. */
+void
+module_poll(void);
+
+/* Check every watched module now (before a profile or report resolves names). */
+void
+module_refresh(void);

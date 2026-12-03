@@ -1,4 +1,5 @@
-/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): m68k_go can return as soon as a restore is done. */
+/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): m68k_go can return as soon as a restore is done;
+ * December 2026: exceptions are reported to e9k's call log (e9k_calllog_exception). */
 /*
 * UAE - The Un*x Amiga Emulator
 *
@@ -38,6 +39,7 @@ extern bool libretro_restore_only;
 #include "newcpu.h"
 #if E9K_HACK_DEBUGGER_RUNTIME
 #include "e9k_debug.h"
+#include "e9k_calllog.h"
 #endif
 #include "disasm.h"
 #include "cpummu.h"
@@ -3524,6 +3526,9 @@ static void ExceptionX (int nr, uaecptr address, uaecptr oldpc)
 	}
 #ifdef DEBUGGER
 	debug_exception(nr);
+#endif
+#if E9K_HACK_DEBUGGER_HOST
+	e9k_calllog_exception(nr, pc);
 #endif
 	m68k_resumestopped();
 

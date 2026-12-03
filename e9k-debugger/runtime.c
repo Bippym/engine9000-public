@@ -6,7 +6,8 @@
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
  *   remote_poll(), debug-console text to the remote log, time-travel hooks,
  *   main loop timing, catch-up frames and audio-queue pacing (runtime_runRealTimeFrames);
- *   playback speed (runtime_setPlaybackSpeed); step player hooks; debug text to frame-stats markers.
+ *   playback speed (runtime_setPlaybackSpeed); step player hooks; debug text to frame-stats markers;
+ *   module_poll() (watched symbol modules found automatically).
  *
  * See COPYING for license details
  */
@@ -33,6 +34,7 @@
 #include "debugger_signal.h"
 #include "settings.h"
 #include "debugger.h"
+#include "module.h"
 #include "remote.h"
 #include "time_travel.h"
 #include "loop_timing.h"
@@ -538,6 +540,7 @@ runtime_runLoop(void)
             loop_timing_phaseEnd(LOOP_TIMING_EMU);
         }
         profile_drainStream();
+        module_poll();
         remote_poll();
         loop_timing_phaseEnd(LOOP_TIMING_REMOTE);
         if (!(debugger.cliPerf && debugger.cliHeadless) && !(debugger.cliHeadless && debugger.smokeTestNoInput &&

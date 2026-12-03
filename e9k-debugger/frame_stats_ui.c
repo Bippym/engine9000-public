@@ -521,7 +521,7 @@ frame_stats_ui_sample(frame_stats_ui_samples_t *s, int w, uint64_t lo, uint64_t 
         int usual = frame_stats_ui_usualUpdate();
         for (uint64_t f = lo; f < end + 255; ++f) {
             const frame_stats_record_t *rec = frame_stats_get(f);
-            if (!rec || !rec->flip || rec->updateFrames <= usual || rec->updateFrames == 255) {
+            if (!rec || !rec->flip || rec->updateFrames <= usual || rec->updateFrames > frame_stats_pauseFrames()) {
                 continue;
             }
             uint64_t from = f >= rec->updateFrames ? f - rec->updateFrames + 1 : 0;
@@ -1228,7 +1228,7 @@ frame_stats_ui_export(void)
     if (!path || !*path) {
         return;
     }
-    frame_stats_report_options_t opt = { 10, 5 };
+    frame_stats_report_options_t opt = { 10, 5, 10, 5 };
     char base[PATH_MAX], err[PATH_MAX + 64];
     if (!frame_stats_writeReport(path, &opt, base, sizeof(base), err, sizeof(err))) {
         debug_error("stats: report: %s", err);

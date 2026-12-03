@@ -13,6 +13,8 @@
 #include <string.h>
 
 #include "amiga_logger.h"
+#include "amiga_timing.h"
+#include "frame_stats_blits.h"
 #include "e9k-lib.h"
 #include "libretro_host.h"
 #include "time_travel.h"
@@ -47,7 +49,6 @@
 #define FRAME_STATS_BUFFER_JUMP 4096u
 /* A game that swapped bitplane buffers this recently is judged by them; else by the copper hash
  * (copper-chunky engines never move the bitplanes). */
-#define FRAME_STATS_BPL_MEMORY 100u
 #define FRAME_STATS_MAX_MARKERS 1024
 /* A replay after a seek prints the same text again, give or take a frame or two. */
 #define FRAME_STATS_MARKER_SAME_FRAMES 8u
@@ -273,6 +274,7 @@ frame_stats_isEnabled(void)
 void
 frame_stats_onCustomLogFrame(const void *entries, size_t count)
 {
+    frame_stats_blits_onCustomLogFrame(entries, count);
     if (!frame_stats.enabled || frame_stats.paused || !entries) {
         return;
     }
@@ -482,7 +484,7 @@ frame_stats_beforeFrame(uint64_t frame)
         frame_stats.prevBpl = rec->bplFirst;
         frame_stats.havePrevBpl = 1;
     }
-    rec->byBitplanes = (uint8_t)(frame_stats.haveBplFlip && ended - frame_stats.lastBplFlip <= FRAME_STATS_BPL_MEMORY);
+    rec->byBitplanes = (uint8_t)(frame_stats.haveBplFlip && ended - frame_stats.lastBplFlip <= amiga_timing_framesFor(2.0));
     if (rec->byBitplanes ? bplFlip : hashFlip) {
         rec->flip = 1;
         if (frame_stats.haveLastFlip && ended > frame_stats.lastFlipFrame) {

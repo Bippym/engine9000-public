@@ -70,6 +70,33 @@ console_cmd_module_command(int argc, char **argv)
         }
         return 1;
     }
+    if (strcmp(sub, "watch") == 0) {
+        if (argc < 4) {
+            debug_error("usage: module watch <name> <hunk-or-binary-file> [mapfile]");
+            return 0;
+        }
+        return module_watch(argv[2], argv[3], argc >= 5 ? argv[4] : NULL);
+    }
+    if (strcmp(sub, "range") == 0) {
+        /* module range <name> <start> <length> [offset] [mapfile] */
+        uint32_t len = 0, offset = 0;
+        if (argc < 5 || !console_cmd_module_parseAddr(argv[4], &len)) {
+            debug_error("usage: module range <name> <start|symbol|[symbol]> <length> [offset] [mapfile]");
+            return 0;
+        }
+        const char *map = NULL;
+        if (argc >= 6) {
+            if (console_cmd_module_parseAddr(argv[5], &offset)) {
+                map = argc >= 7 ? argv[6] : NULL;
+            } else {
+                map = argv[5];
+            }
+        }
+        if (!module_defineRange(argv[2], argv[3], len, offset)) {
+            return 0;
+        }
+        return !map || module_loadMap(argv[2], map) >= 0;
+    }
     if (strcmp(sub, "map") == 0) {
         if (argc < 4) {
             debug_error("usage: module map <name> <mapfile>");
@@ -144,6 +171,6 @@ console_cmd_module_command(int argc, char **argv)
         debug_printf("%s = $%06X", argv[2], (unsigned)addr);
         return 1;
     }
-    debug_error("usage: module [list|load|map|locate|base|unload|sym|where|addr] ...");
+    debug_error("usage: module [list|load|watch|range|map|locate|base|unload|sym|where|addr] ...");
     return 0;
 }

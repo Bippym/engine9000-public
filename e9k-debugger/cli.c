@@ -4,7 +4,7 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   --remote-port option.
+ *   --remote-port option; --module (watched symbol modules).
  *
  * See COPYING for license details
  */
@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <sys/stat.h>
 
+#include "module.h"
 #include "cli.h"
 #include "debugger.h"
 #include "debug.h"
@@ -996,6 +997,14 @@ cli_parseArgs(int argc, char **argv)
             debugger.cliRemotePort = (int)port;
             continue;
         }
+        if ((strcmp(argv[i], "--module") == 0 && i + 1 < argc) || strncmp(argv[i], "--module=", 9) == 0) {
+            const char *spec = argv[i][8] == '=' ? argv[i] + 9 : argv[++i];
+            if (!module_watchRequest(spec)) {
+                cli_setError("module: give name=file[,mapfile] (at most 16)");
+                return;
+            }
+            continue;
+        }
         if (strcmp(argv[i], "--fullscreen") == 0 || strcmp(argv[i], "--start-fullscreen") == 0) {
             debugger.cliStartFullscreen = 1;
             continue;
@@ -1046,6 +1055,7 @@ cli_printUsage(const char *argv0)
     printf("  --system-dir PATH            System/BIOS directory (applies to current system)\n");
     printf("  --save-dir PATH              Saves directory (applies to current system)\n");
     printf("  --source-dir PATH            Source directory (applies to current system)\n");
+    printf("  --module NAME=FILE[,MAP]     Find a program in RAM as it runs and name its addresses (hunk file, vlink map)\n");
     printf("  --toolchain-prefix PREFIX    Toolchain command prefix (applies to current system)\n");
     printf("  --audio-buffer-ms MS         Audio buffer in milliseconds\n");
     printf("  --volume VOLUME              Audio volume (0..100)\n");

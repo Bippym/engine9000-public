@@ -145,6 +145,46 @@ def test_megadrive(c, work):
         c.check("profile names the loop", rep.get("total_samples", 0) > 0 and ("Loop" in top or "Start" in top), str(top))
 
         c.check("source without debug info is a clear error", c.cmd("source").get("ok") is False)
+
+        # module watch: found at once when the program is already in memory
+        r = c.ok("module watch", f'module watch counter2 "{rom_copy}" "{mapfile}"')
+        c.check("module watch finds it", any("found at" in l and "watched" in l for l in r.get("output", [])), str(r.get("output")))
+        # a vlink -M map (UTF-16, as PowerShell writes it): sections are the hunks
+        hunkfile = os.path.join(work, "two.hunk")
+        words = [0x3F3, 0, 2, 0, 1, 2, 1,              # header: 2 hunks, sizes 2 and 1 longwords
+                 0x3E9, 2, 0x4E714E71, 0x4E714E75,     # code
+                 0x3EA, 1, 0x12345678, 0x3F2]          # data
+        code_end = words.index(0x4E714E75) + 1
+        words.insert(code_end, 0x3F2)
+        with open(hunkfile, "wb") as f:
+            f.write(b"".join(w.to_bytes(4, "big") for w in words))
+        vmap = os.path.join(work, "two.map")
+        text = "\n".join([
+            "Files:", "  two.s:  code 0(8), data 0(4) hex", "",
+            "Section mapping (numbers in hex):", "------------------------------",
+            "  00000000 code  (size 8)", "           00000000 - 00000008 two.s(code)",
+            "  00000000 data  (size 4)", "           00000000 - 00000004 two.s(data)", "",
+            "Symbols of code:", "  0x00000000 start: global reloc, size 0", "  0x00000006 done: local reloc, size 0", "",
+            "Symbols of data:", "  0x00000000 counter: local reloc, size 0", "", "Linker symbols:", ""])
+        with open(vmap, "wb") as f:
+            f.write(b"\xff\xfe" + text.encode("utf-16-le"))
+        r = c.ok("module load two (vlink map)", f'module load two "{hunkfile}" "{vmap}"')
+        c.check("vlink map read", any("3 symbol(s)" in l and "vlink map" in l for l in r.get("output", [])), str(r.get("output")))
+        c.ok("module base two hunk 0", "module base two 0x100000 0")
+        c.ok("module base two hunk 1", "module base two 0x200000 1")
+        syms = {x["name"]: x["addr"] for x in c.ok("syms two", "syms * 500").get("symbols", []) if x.get("module") == "two"}
+        c.check("vlink map: code and data symbols in their hunks",
+                syms.get("done") == "0x100006" and syms.get("counter") == "0x200000", str(syms))
+        c.ok("module unload two", "module unload two")
+        # module range: a named address range, by address or by a pointer stored in memory
+        c.ok("module range by address", "module range work $FF0000 100 10")
+        c.check("range names an address by offset", c.ok("where in range", "where 0xFF0020").get("sym") == "work+$30")
+        c.ok("write a pointer", "write 0xFF0F00 00FF0400")
+        c.ok("module range by pointer", "module range buf [$FF0F00] 40")
+        c.check("pointer range placed", c.ok("where in pointer range", "where 0xFF0408").get("sym") == "buf+$8")
+        c.ok("move the pointer", "write 0xFF0F00 00FF0800")
+        c.ok("frames for the watch", "frames 110")
+        c.check("pointer range follows the pointer", c.ok("where after move", "where 0xFF0808").get("sym") == "buf+$8")
     finally:
         e9k_remote.stop(c.port)
 
@@ -362,13 +402,13 @@ def test_input_journal(c, work):
         del os.environ["E9K_INPUT_JOURNAL_MAX"]
 
 
-def launch_stress_disk(c, work, kickstarts, kickstart_file, extra=(), history=True):
+def launch_stress_disk(c, work, kickstarts, kickstart_file, extra=(), history=True, calls=True):
     spec = importlib.util.spec_from_file_location("make_amiga_test_adf", os.path.join(REPO, "tools", "make-amiga-test-adf.py"))
     adfgen = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(adfgen)
     adf = os.path.join(work, "stress2.adf")
     with open(adf, "wb") as f:
-        f.write(adfgen.build_adf())
+        f.write(adfgen.build_adf(calls=calls))
     uae = os.path.join(work, "stress2.uae")
     with open(uae, "w") as f:
         f.write("\n".join(["nr_floppies=1", "floppy0=" + adf, "puae_floppy_speed=0", "puae_kickstart=" + kickstart_file,
@@ -380,7 +420,9 @@ def launch_stress_disk(c, work, kickstarts, kickstart_file, extra=(), history=Tr
 def test_amiga_exact(c, work, kickstarts, kickstart_file):
     """The stress disk counts its own video frames at $7F000: e9k's frames and restores must agree with it."""
     vblanks = lambda: int(c.cmd("read 0x7F000 4")["hex"], 16)
-    launch_stress_disk(c, work, kickstarts, kickstart_file)
+    # without the tick call chain: a replay can end a frame a few cycles (one tight-loop pass) later, which tick's
+    # loop counter would show in D2; the waiting loop leaves no trace of it
+    launch_stress_disk(c, work, kickstarts, kickstart_file, calls=False)
     try:
         c.ok("amiga exact: pause", "pause")
         c.ok("amiga exact: boot", "frames 320", timeout=120)
@@ -551,6 +593,193 @@ def test_amiga_stats(c, work, kickstarts, kickstart_file):
         e9k_remote.stop(c.port)
 
 
+def test_amiga_module_watch(c, work, kickstarts, kickstart_file):
+    """--module finds the stress disk's program by itself once it has booted and copied itself to $78000."""
+    spec = importlib.util.spec_from_file_location("make_amiga_test_adf", os.path.join(REPO, "tools", "make-amiga-test-adf.py"))
+    adfgen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adfgen)
+    prog = os.path.join(work, "stress_prog.bin")
+    with open(prog, "wb") as f:
+        f.write(adfgen.program())
+    pmap = os.path.join(work, "stress_prog.map")
+    with open(pmap, "w") as f:
+        for n, o in adfgen.program.labels.items():
+            f.write(f"${o:X} {n}"+chr(10))
+    launch_stress_disk(c, work, kickstarts, kickstart_file, extra=("--module", f"stress={prog},{pmap}"), history=False)
+    try:
+        found = False
+        for _ in range(12):
+            r = c.ok("module watch: run", "frames 100", timeout=120)
+            if any("stress found at $078000" in l for l in r.get("output", [])):
+                found = True
+                break
+        c.check("module watch: found by itself after boot", found)
+        c.check("module watch: names the loop", c.ok("where loop", "where 0x780AA").get("sym") == "loop")
+    finally:
+        e9k_remote.stop(c.port)
+
+
+def test_amiga_video_standards(c, work, kickstarts, kickstart_file):
+    """The per-frame tools on an NTSC A600 and on a PAL A600 switched to 60 Hz through BEAMCON0 (the stress disk's
+    --60hz): timing from the core, blit cycles, waterfall lines against 262/263-line frames, call-tree times."""
+    spec = importlib.util.spec_from_file_location("make_amiga_test_adf", os.path.join(REPO, "tools", "make-amiga-test-adf.py"))
+    adfgen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adfgen)
+    for label, beam60, extra_cfg in (("NTSC", False, ["puae_video_standard=NTSC"]), ("PAL at 60 Hz", True, [])):
+        adf = os.path.join(work, f"stress_{int(beam60)}.adf")
+        with open(adf, "wb") as f:
+            f.write(adfgen.build_adf(beam60))
+        prog, pmap = os.path.join(work, f"vs_{int(beam60)}.bin"), os.path.join(work, f"vs_{int(beam60)}.map")
+        with open(prog, "wb") as f:
+            f.write(adfgen.program(beam60))
+        with open(pmap, "w") as f:
+            for n, o in adfgen.program.labels.items():
+                f.write(f"${o:X} {n}" + chr(10))
+        uae = os.path.join(work, f"stress_{int(beam60)}.uae")
+        with open(uae, "w") as f:
+            f.write(chr(10).join(["nr_floppies=1", "floppy0=" + adf, "puae_floppy_speed=0", "puae_kickstart=" + kickstart_file,
+                                  "puae_model=A600", "puae_model_fd=A600"] + extra_cfg + [""]))
+        e9k_remote.launch(["--amiga", "--uae", uae, "--module", f"stress={prog},{pmap}"], port=c.port, system_dir=kickstarts,
+                          headless=True, history=True)
+        try:
+            c.ok(f"{label}: boot", "frames 800", timeout=300)
+            c.ok(f"{label}: stats on", "stats on")
+            c.ok(f"{label}: run the phases", "frames 1200", timeout=600)
+            video = c.ok(f"{label}: stats status", "stats").get("video", {})
+            c.check(f"{label}: the core reports NTSC timing",
+                    video.get("standard") == "NTSC" and video.get("lines_per_frame") in (262, 263) and video.get("from_core") is True
+                    and abs(video.get("clocks_per_line", 0) - 227.5) < 0.01 and abs(video.get("fps", 0) - 59.94) < 0.2, str(video))
+            eps = c.ok(f"{label}: episodes", "stats episodes").get("episodes", [])
+            blit = [e for e in eps if "blitter" in e.get("summary", "")]
+            c.check(f"{label}: episodes compare against 60 fps", bool(blit) and abs(blit[-1].get("base_fps", 0) - 60) < 1.5,
+                    str([(e.get("number"), e.get("base_fps")) for e in eps]))
+            if not blit:
+                continue
+            b = c.ok(f"{label}: blits", f"stats blits #{blit[-1]['number']}", timeout=300)
+            c.check(f"{label}: the clear used one DMA cycle per word",
+                    any(x.get("dma_cycles") == 64 * 896 and x.get("finished") and not x.get("carried") for x in b.get("blits", [])),
+                    str([(x.get("width"), x.get("dma_cycles")) for x in b.get("blits", [])][:4]))
+            for i, n in ((1, "loop"), (2, "work"), (3, "wait"), (4, "swap")):
+                c.cmd(f"stats phases name {i} {n}")
+            w = c.ok(f"{label}: waterfall", f"stats waterfall #{blit[-1]['number']} start=loop", timeout=300)
+            c.check(f"{label}: waterfall counts 262/263-line frames",
+                    w.get("lines_per_frame") in (262, 263) and w.get("video_frames", 0) > 1.0
+                    and abs(w.get("ms", 0) - w.get("lines", 0) * 227.5 * 1000.0 / 3579545.0) < 0.5, str(w)[:300])
+            f0 = b.get("from", 0)
+            k = c.ok(f"{label}: calls", f"stats calls {f0}-{f0 + 1}", timeout=300)
+            fns = {fn.get("name"): fn for fn in k.get("functions", [])}
+            t, ti = fns.get("tick", {}), fns.get("tick_inner", {})
+            c.check(f"{label}: two frames last 2/59.94 s", abs(k.get("ms", 0) - 2000.0 / 59.94) < 0.5, str(k.get("ms")))
+            c.check(f"{label}: tick_inner's own time is twice tick's",
+                    t.get("self_ms") and 1.8 <= ti.get("self_ms", 0) / t["self_ms"] <= 2.2, str((t, ti)))
+        finally:
+            e9k_remote.stop(c.port)
+
+
+def adfgen_label(name):
+    spec = importlib.util.spec_from_file_location("make_amiga_test_adf", os.path.join(REPO, "tools", "make-amiga-test-adf.py"))
+    adfgen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adfgen)
+    return adfgen.label_address(name)
+
+
+def test_amiga_blits(c, work, kickstarts, kickstart_file):
+    """Blit lists and the phase waterfall on the stress disk: its blitter phase clears 64x896 words (D only) once
+    per game frame, and it writes phase markers to $DFF1FE."""
+    spec = importlib.util.spec_from_file_location("make_amiga_test_adf", os.path.join(REPO, "tools", "make-amiga-test-adf.py"))
+    adfgen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adfgen)
+    prog, pmap = os.path.join(work, "stress_calls.bin"), os.path.join(work, "stress_calls.map")
+    with open(prog, "wb") as f:
+        f.write(adfgen.program())
+    with open(pmap, "w") as f:
+        for n, o in adfgen.program.labels.items():
+            f.write(f"${o:X} {n}" + chr(10))
+    launch_stress_disk(c, work, kickstarts, kickstart_file, extra=("--module", f"stress={prog},{pmap}"))
+    try:
+        c.ok("blits: boot the stress disk", "frames 300", timeout=120)
+        c.ok("blits: stats on", "stats on")
+        c.ok("blits: run into the blitter phase", "frames 650", timeout=300)
+        eps = c.ok("blits: episodes", "stats episodes").get("episodes", [])
+        blit_eps = [e for e in eps if "blitter" in e.get("summary", "")]
+        c.check("blits: a blitter-bound episode", bool(blit_eps), str([e.get("summary") for e in eps]))
+        if not blit_eps:
+            return
+        r = c.ok("blits: stats blits #episode", f"stats blits #{blit_eps[-1]['number']}", timeout=120)
+        clears = [b for b in r.get("blits", []) if b.get("width") == 64 and b.get("height") == 896]
+        c.check("blits: the 64x896 clear is listed", bool(clears) and all(b.get("channels") == "---D" for b in clears),
+                str(r.get("blits", [])[:2]))
+        done = [b for b in clears if b.get("finished") and not b.get("carried")]
+        c.check("blits: a finished clear used one DMA cycle per word", any(b.get("dma_cycles") == 64 * 896 for b in done),
+                str([(b.get("dma_cycles"), b.get("finished")) for b in clears]))
+        c.check("blits: cycles measured, not estimated", r.get("estimated") is False and r.get("dma_frames", 0) >= 1, str(r)[:300])
+        c.check("blits: grouped by who started them", r.get("groups") and r["groups"][0].get("count", 0) >= 1, str(r.get("groups")))
+        c.check("blits: same clear for each picture is not a repeat", r.get("repeats") == 0, str(r.get("repeats")))
+        f0 = r.get("from", 0)
+        rr = c.ok("blits: a frame range", f"stats blits {f0}-{f0 + 1} max=1")
+        c.check("blits: range and max", rr.get("from") == f0 and rr.get("to") == f0 + 1 and len(rr.get("blits", [])) <= 1, str(rr)[:200])
+        c.check("blits: a bad frame spec is refused", c.cmd("stats blits nonsense").get("ok") is False)
+        out = c.ok("blits: console", f"console stats blits #{blit_eps[-1]['number']}", timeout=120).get("output", [])
+        c.check("blits: console lists them", any("blits in frames" in l for l in out) and any("---D" in l for l in out), str(out[:3]))
+        import json
+        rep = c.ok("blits: report with blit lists", f"stats report {os.path.join(work, 'blitreport')} shots=0 profile=0 blits=2",
+                   timeout=300)
+        with open(rep.get("json", "")) as f:
+            j = json.load(f)
+        c.check("blits: report json has an episode's blits", any("blits" in e for e in j.get("episodes", [])),
+                str([list(e.keys()) for e in j.get("episodes", [])][:1]))
+        with open(rep.get("html", ""), encoding="utf-8") as f:
+            html = f.read()
+        c.check("blits: report html shows them", "blits started by" in html)
+        c.check("phases: report has the waterfall (the disk writes markers)",
+                any("waterfall" in e for e in j.get("episodes", [])) and "phases of the longest pass" in html)
+        # phase waterfall: the disk writes 1 loop, 2 work, 3 wait, 4 swap to $DFF1FE every game frame
+        for i, n in ((1, "loop"), (2, "work"), (3, "wait_vbl"), (4, "swap")):
+            c.ok(f"phases: name marker {i}", f"stats phases name {i} {n}")
+        swap_pc = adfgen_label("swap")
+        ph = c.ok("phases: add a PC marker", f"stats phases add ${swap_pc:X} pc_swap")
+        c.check("phases: the PC marker is listed", any(m.get("name") == "pc_swap" for m in ph.get("pc_markers", [])), str(ph))
+        wf = c.ok("phases: waterfall of the blitter episode", f"stats waterfall #{blit_eps[-1]['number']} start=loop", timeout=300)
+        phases = {p.get("name"): p for p in wf.get("phases", [])}
+        work = phases.get("work", {})
+        c.check("phases: loop pass longer than a frame", wf.get("lines", 0) > wf.get("lines_per_frame", 999) and wf.get("loop") == "loop",
+                str({k: wf.get(k) for k in ("loop", "lines", "lines_per_frame", "passes")}))
+        c.check("phases: the work phase holds the clear and crossed VBL",
+                work.get("blit_dma_cycles") == 64 * 896 and work.get("crossed_vbl") is True, str(work))
+        c.check("phases: every marker is in the pass", all(n in phases for n in ("loop", "work", "wait_vbl", "swap", "pc_swap")),
+                str(list(phases)))
+        if "swap" in phases and "pc_swap" in phases:
+            c.check("phases: the PC marker sits on its write marker (exact, within a line)",
+                    phases["pc_swap"].get("exact") is True and abs(phases["pc_swap"]["start"] - phases["swap"]["start"]) < 1.0,
+                    str((phases["pc_swap"], phases["swap"])))
+        out = c.ok("phases: console waterfall", f"console stats waterfall #{blit_eps[-1]['number']}", timeout=300).get("output", [])
+        c.check("phases: console shows the phases", any("crossed VBL" in l for l in out), str(out[:4]))
+        bad = c.cmd(f"stats waterfall #{blit_eps[-1]['number']} start=nonesuch", timeout=300)
+        c.check("phases: an unknown start marker is refused", bad.get("ok") is False and "nonesuch" in bad.get("error", ""), str(bad))
+        # per-frame call tree: the disk calls tick (200 dbf passes), which calls tick_inner (400 passes)
+        calls = c.ok("calls: a call tree", f"stats calls {f0}-{f0 + 1} max=50", timeout=300)
+        fns = {fn.get("name"): fn for fn in calls.get("functions", [])}
+        tick, inner = fns.get("tick", {}), fns.get("tick_inner", {})
+        c.check("calls: both routines with their calls", tick.get("calls", 0) >= 1 and inner.get("calls") == tick.get("calls"),
+                str(list(fns))[:300])
+        ratio = inner.get("self_ms", 0) / tick.get("self_ms", 1) if tick.get("self_ms") else 0
+        c.check("calls: tick_inner's own time is twice tick's", 1.8 <= ratio <= 2.2, f"{ratio:.2f} {tick} {inner}")
+        c.check("calls: inclusive = self + callee",
+                abs(tick.get("incl_ms", 0) - (tick.get("self_ms", 0) + inner.get("incl_ms", 0))) < 0.02, str((tick, inner)))
+        c.check("calls: the vertical blank interrupt is its own entry",
+                any(fn.get("kind") == "exception" for fn in calls.get("functions", [])), str(list(fns))[:300])
+        c.check("calls: covers the frames", abs(calls.get("ms", 0) - 2 * 1000.0 / 50.0) < 1.0, str(calls.get("ms")))
+        d = c.ok("calls: diff against a normal frame", f"stats calls #{blit_eps[-1]['number']} diff", timeout=600)
+        c.check("calls: diff gives normal figures", "normal_ms" in d and all("change_ms" in fn for fn in d.get("functions", [])),
+                str({k: d.get(k) for k in ("normal_ms", "normal_note", "from", "to")}))
+        out = c.ok("calls: console", f"console stats calls {f0}-{f0 + 1}", timeout=300).get("output", [])
+        c.check("calls: console tree shows the chain", any("tick_inner" in l for l in out), str(out[:5]))
+        c.ok("phases: clear", "stats phases clear")
+        c.check("phases: cleared", c.cmd("stats phases").get("pc_markers") == [])
+    finally:
+        e9k_remote.stop(c.port)
+
+
 def test_amiga_source(c, work, kickstarts, kickstart_file):
     vasm = os.path.join(REPO, "e9k-debugger", "tests", "amiga", "vasm")
     uae = os.path.join(work, "vasm.uae")
@@ -638,6 +867,9 @@ def main():
         groups.append(("Amiga source level", lambda: test_amiga_source(c, work, opts.kickstarts, opts.kickstart_file)))
         groups.append(("Amiga exact frames and replay", lambda: test_amiga_exact(c, work, opts.kickstarts, opts.kickstart_file)))
         groups.append(("Amiga frame statistics", lambda: test_amiga_stats(c, work, opts.kickstarts, opts.kickstart_file)))
+        groups.append(("Amiga NTSC and 60 Hz", lambda: test_amiga_video_standards(c, work, opts.kickstarts, opts.kickstart_file)))
+        groups.append(("Amiga module watch", lambda: test_amiga_module_watch(c, work, opts.kickstarts, opts.kickstart_file)))
+        groups.append(("Amiga blit lists and phases", lambda: test_amiga_blits(c, work, opts.kickstarts, opts.kickstart_file)))
     else:
         print("(Amiga source-level checks skipped: pass --kickstarts DIR)")
     for name, fn in groups:

@@ -5,7 +5,9 @@
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
  *   inputs logged for time travel (input_journal); audio queue level for pacing and loop timing,
- *   a full audio queue drops new sound instead of clearing what is queued.
+ *   a full audio queue drops new sound instead of clearing what is queued; the core's call log
+ *   (libretro_host_debugSetCallLog / ReadCallEvents, for frame_stats_calls.c); the Amiga chipset timing
+ *   (libretro_host_amiga_readTiming, for amiga_timing.c).
  *
  * See COPYING for license details
  */
@@ -1894,6 +1896,9 @@ libretro_host_start(const char *corePath, const char *romPath,
     libretro_host.debugReadKnownPcs = (e9k_debug_read_known_pcs_fn_t)libretro_host_loadSymbol("e9k_debug_read_known_pcs");
     libretro_host.debugResetKnownPcs = (e9k_debug_reset_known_pcs_fn_t)libretro_host_loadSymbol("e9k_debug_reset_known_pcs");
     libretro_host.debugReadCheckpoints = (e9k_debug_read_checkpoints_fn_t)libretro_host_loadSymbol("e9k_debug_read_checkpoints");
+    libretro_host.debugSetCallLog = (e9k_debug_set_call_log_fn_t)libretro_host_loadSymbol("e9k_debug_set_call_log");
+    libretro_host.debugAmigaReadTiming = (e9k_debug_amiga_read_timing_fn_t)libretro_host_loadSymbol("e9k_debug_amiga_read_timing");
+    libretro_host.debugReadCallEvents = (e9k_debug_read_call_events_fn_t)libretro_host_loadSymbol("e9k_debug_read_call_events");
     libretro_host.debugResetCheckpoints = (e9k_debug_reset_checkpoints_fn_t)libretro_host_loadSymbol("e9k_debug_reset_checkpoints");
     libretro_host.debugSetCheckpointEnabled = (e9k_debug_set_checkpoint_enabled_fn_t)libretro_host_loadSymbol("e9k_debug_set_checkpoint_enabled");
     libretro_host.debugGetCheckpointEnabled = (e9k_debug_get_checkpoint_enabled_fn_t)libretro_host_loadSymbol("e9k_debug_get_checkpoint_enabled");
@@ -2767,6 +2772,36 @@ libretro_host_debugTextRead(char *out, size_t cap)
         return 0;
     }
     return libretro_host.debugTextRead(out, cap);
+}
+
+int
+libretro_host_amiga_readTiming(e9k_debug_ami_timing_t *out)
+{
+    return out && libretro_host.debugAmigaReadTiming ? libretro_host.debugAmigaReadTiming(out) : 0;
+}
+
+int
+libretro_host_debugHasCallLog(void)
+{
+    return libretro_host.debugSetCallLog && libretro_host.debugReadCallEvents;
+}
+
+int
+libretro_host_debugSetCallLog(int enabled)
+{
+    return libretro_host.debugSetCallLog ? libretro_host.debugSetCallLog(enabled) : 0;
+}
+
+size_t
+libretro_host_debugReadCallEvents(e9k_debug_call_event_t *out, size_t cap, uint32_t *outDropped)
+{
+    if (outDropped) {
+        *outDropped = 0;
+    }
+    if (!out || cap == 0 || !libretro_host.debugReadCallEvents) {
+        return 0;
+    }
+    return libretro_host.debugReadCallEvents(out, cap, outDropped);
 }
 
 size_t

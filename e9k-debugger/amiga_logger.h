@@ -12,6 +12,7 @@ typedef enum {
     AMIGA_LOGGER_WINDOW = 0,   /* the custom log window */
     AMIGA_LOGGER_REMOTE,       /* remote control's customlog */
     AMIGA_LOGGER_STATS,        /* frame statistics */
+    AMIGA_LOGGER_BLITS,        /* blit lists (frame_stats_blits.c), while a capture replays */
     AMIGA_LOGGER_CLIENTS
 } amiga_logger_client_t;
 

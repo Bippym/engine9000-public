@@ -35,6 +35,10 @@ typedef struct frame_stats_episode {
     double displayLine, baseDisplayLine;   /* mean line of the CPU's buffer-swap writes, -1: none */
 } frame_stats_episode_t;
 
+/* The most video frames a slow game frame can take: longer is a pause (a second: 50 PAL, 60 NTSC). */
+unsigned
+frame_stats_pauseFrames(void);
+
 /* "cpu", "copper", ... */
 const char *
 frame_stats_ownerName(int owner);

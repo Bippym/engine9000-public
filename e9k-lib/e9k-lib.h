@@ -109,6 +109,36 @@ typedef struct e9k_debug_checkpoint {
 
 typedef e9k_debug_checkpoint_t e9k_debug_counter_t;
 
+/* Call log (Amiga core, e9k_calllog.c): what the CPU called and returned from, for per-frame call trees. */
+enum {
+    E9K_DEBUG_CALL_EVENT_CALL = 1,     /* pc: the routine entered (JSR/BSR target), from: the call instruction */
+    E9K_DEBUG_CALL_EVENT_RETURN = 2,   /* pc: where RTS/RTD/RTR returned to, from: the return instruction */
+    E9K_DEBUG_CALL_EVENT_EXCEPTION = 3,/* pc: the handler's first instruction, from: where it interrupted, vector */
+    E9K_DEBUG_CALL_EVENT_RTE = 4       /* pc: where RTE resumed, from: the RTE */
+};
+
+/* The Amiga chipset's timing as the core runs it now (e9k_calllog.c): PAL or NTSC machine, or a PAL machine a
+ * game switched to 60 Hz through BEAMCON0 (the core then runs the NTSC chipset clock). */
+typedef struct e9k_debug_ami_timing {
+    uint32_t chipsetClock;             /* colour clocks a second: 3546895 PAL, 3579545 NTSC */
+    uint16_t maxhpos;                  /* colour clocks a line (NTSC lines alternate this and one more) */
+    uint16_t maxvpos;                  /* lines this frame */
+    float vblankHz;                    /* frames a second */
+    uint8_t ntsc;                      /* runs at the NTSC rate */
+    uint8_t reserved[3];
+} e9k_debug_ami_timing_t;
+
+typedef struct e9k_debug_call_event {
+    uint64_t cycles;                   /* colour clocks (the core's cycle counter) */
+    uint32_t pc;
+    uint32_t from;
+    uint32_t sp;                       /* A7 after the event */
+    uint8_t kind;
+    uint8_t vector;                    /* exceptions: the vector number (25-31: interrupt levels 1-7) */
+    uint8_t supervisor;
+    uint8_t reserved;
+} e9k_debug_call_event_t;
+
 typedef struct e9k_debug_ami_blitter_vis_span {
     uint16_t x;
     uint16_t y;

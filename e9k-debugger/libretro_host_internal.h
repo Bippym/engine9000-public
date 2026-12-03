@@ -106,6 +106,9 @@ typedef size_t (*e9k_debug_disassemble_quick_fn_t)(uint32_t pc, char *out, size_
 typedef size_t (*e9k_debug_read_known_pcs_fn_t)(uint32_t startAddr, uint32_t endAddr, uint32_t *out, size_t cap);
 typedef void (*e9k_debug_reset_known_pcs_fn_t)(void);
 typedef size_t (*e9k_debug_read_checkpoints_fn_t)(e9k_debug_checkpoint_t *out, size_t cap);
+typedef int (*e9k_debug_set_call_log_fn_t)(int enabled);
+typedef int (*e9k_debug_amiga_read_timing_fn_t)(e9k_debug_ami_timing_t *out);
+typedef size_t (*e9k_debug_read_call_events_fn_t)(e9k_debug_call_event_t *out, size_t cap, uint32_t *outDropped);
 typedef void (*e9k_debug_reset_checkpoints_fn_t)(void);
 typedef void (*e9k_debug_set_checkpoint_enabled_fn_t)(int enabled);
 typedef int (*e9k_debug_get_checkpoint_enabled_fn_t)(void);
@@ -299,6 +302,9 @@ typedef struct {
     e9k_debug_read_known_pcs_fn_t debugReadKnownPcs;
     e9k_debug_reset_known_pcs_fn_t debugResetKnownPcs;
     e9k_debug_read_checkpoints_fn_t debugReadCheckpoints;
+    e9k_debug_set_call_log_fn_t debugSetCallLog;
+    e9k_debug_amiga_read_timing_fn_t debugAmigaReadTiming;
+    e9k_debug_read_call_events_fn_t debugReadCallEvents;
     e9k_debug_reset_checkpoints_fn_t debugResetCheckpoints;
     e9k_debug_set_checkpoint_enabled_fn_t debugSetCheckpointEnabled;
     e9k_debug_get_checkpoint_enabled_fn_t debugGetCheckpointEnabled;

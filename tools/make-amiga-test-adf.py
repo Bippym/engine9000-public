@@ -15,10 +15,21 @@ one-plane screen and loops in four phases of 250 video frames each, repeating:
 A game frame ends with a buffer swap: the CPU points both copper lists at the other bitplane,
 which is what e9k's frame statistics (stats) watch for. A level-3 interrupt counts video frames.
 
+Phase markers for e9k's phase waterfall (stats waterfall): each game frame writes 1 to the marker
+register $DFF1FE (a no-op register) at the top of the loop, 2 before the work, 3 when it starts waiting
+for the vertical blank and 4 before the buffer swap. label_address() gives code addresses for PC markers.
+Each game frame also calls tick (a 200-pass dbf loop), which calls tick_inner (400 passes), for e9k's
+per-frame call trees (stats calls): tick_inner's own time is about twice tick's. build_adf(calls=False) leaves
+the call out (for exact-replay checks: a replay can end a frame one tight-loop pass later, which tick's counter
+in D2 would show).
+
 Memory: code copy $78000, stacks below $7E000, frame counter $7F000, copper lists $30000 and
 $32000, bitplanes $40000 and $44000, blitter target $50000-$6BFFF.
 
-Usage: make-amiga-test-adf.py out.adf
+With --60hz the program first writes 0 to BEAMCON0, switching an ECS/AGA PAL machine to 60 Hz (262 lines) as
+some games do; the core then runs the NTSC chipset clock.
+
+Usage: make-amiga-test-adf.py [--60hz] out.adf
 """
 
 import struct
@@ -72,6 +83,7 @@ class Asm:
             if item[0] == "label":
                 labels[item[1]] = pc
             pc += self._size(item)
+        self.labels = labels
         out, pc = bytearray(), 0
         for item in self.items:
             kind = item[0]
@@ -94,7 +106,7 @@ class Asm:
         return bytes(out)
 
 
-def program():
+def program(beam60=False, calls=True):
     a = Asm()
     # --- copy ourselves to CODE_COPY, enter supervisor mode there through TRAP #0
     a.label("start")
@@ -114,6 +126,8 @@ def program():
     a.w(0x3B7C, 0x7FFF, 0x009A)                # move.w  #$7fff,INTENA(a5)
     a.w(0x3B7C, 0x7FFF, 0x0096)                # move.w  #$7fff,DMACON(a5)
     a.w(0x3B7C, 0x7FFF, 0x009C)                # move.w  #$7fff,INTREQ(a5)
+    if beam60:
+        a.w(0x3B7C, 0x0000, 0x01DC)            # move.w  #0,BEAMCON0(a5)  (60 Hz on an ECS/AGA PAL machine)
     a.w(0x49F9, 0x0007, 0xF000)                # lea     $7f000,a4      (frame counter)
     a.w(0x4294)                                # clr.l   (a4)
     # --- two bitplanes with different patterns, so a swap is visible
@@ -144,6 +158,7 @@ def program():
     a.w(0x7C00)                                # moveq   #0,d6          (which buffer)
     # --- the game loop
     a.label("loop")
+    a.w(0x3B7C, 0x0001, 0x01FE)                # move.w  #1,$1fe(a5)    (phase marker: loop)
     a.w(0x2A14)                                # move.l  (a4),d5        (frame at start of game frame)
     a.w(0x2005)                                # move.l  d5,d0
     a.w(0x80FC, 250)                           # divu    #250,d0
@@ -160,6 +175,9 @@ def program():
     a.label("light")
     a.w(0x2B7C, 0x0003, 0x0000, 0x0080)        # move.l  #$30000,COP1LC(a5)
     a.label("work")
+    a.w(0x3B7C, 0x0002, 0x01FE)                # move.w  #2,$1fe(a5)    (phase marker: work)
+    if calls:
+        a.b16(0x6100, "tick")                  # bsr     tick           (a known call chain)
     a.w(0x0C40, 0x0002)                        # cmpi.w  #2,d0          (phase 1: blitter)
     a.b8(0x66, "notblit")                      # bne.s   notblit
     a.w(0x7400 | (BLITS - 1))                  # moveq   #BLITS-1,d2
@@ -183,9 +201,12 @@ def program():
     a.w(0x5382)                                # subq.l  #1,d2
     a.b8(0x66, "cpu")                          # bne.s   cpu
     a.label("done")
+    a.w(0x3B7C, 0x0003, 0x01FE)                # move.w  #3,$1fe(a5)    (phase marker: wait)
     a.label("waitvbl")
     a.w(0xBA94)                                # cmp.l   (a4),d5
     a.b8(0x67, "waitvbl")                      # beq.s   waitvbl
+    a.label("swap")
+    a.w(0x3B7C, 0x0004, 0x01FE)                # move.w  #4,$1fe(a5)    (phase marker: swap)
     # --- swap buffers: point BPL1PT in both copper lists at the other plane
     a.w(0x0A46, 0x0001)                        # eori.w  #1,d6
     a.w(0x223C, 0x0004, 0x0000)                # move.l  #$40000,d1
@@ -205,6 +226,18 @@ def program():
     a.w(0x33FC, 0x0020, 0x00DF, 0xF09C)        # move.w  #$0020,INTREQ
     a.w(0x33FC, 0x0020, 0x00DF, 0xF09C)        # move.w  #$0020,INTREQ
     a.w(0x4E73)                                # rte
+    # --- tick: 200 dbf passes, then tick_inner: 400 passes
+    a.label("tick")
+    a.w(0x343C, 199)                           # move.w  #199,d2
+    a.label("tickloop")
+    a.b16(0x51CA, "tickloop")                  # dbf     d2,tickloop
+    a.b16(0x6100, "tick_inner")                # bsr     tick_inner
+    a.w(0x4E75)                                # rts
+    a.label("tick_inner")
+    a.w(0x343C, 399)                           # move.w  #399,d2
+    a.label("tickinloop")
+    a.b16(0x51CA, "tickinloop")                # dbf     d2,tickinloop
+    a.w(0x4E75)                                # rts
     # --- build a copper list at a0; d0 != 0 adds 20 COLOR00 moves on each line $2c-$ef
     a.label("build")
     a.w(0x20FC, 0x00E0, 0x0004)                # BPL1PTH $0004   (offset 0, value at +2)
@@ -236,11 +269,20 @@ def program():
     a.w(0x4E75)                                # rts
     a.label("colours")
     a.w(0x0006, 0x0600, 0x0060, 0x0660)        # blue, red, green, yellow
-    return a.assemble()
+    code = a.assemble()
+    program.labels = a.labels
+    return code
 
 
-def bootblock():
-    code = program()
+def label_address(name):
+    """Where a label of the program runs (after it copies itself to CODE_COPY)."""
+    if not getattr(program, "labels", None):
+        program()
+    return CODE_COPY + program.labels[name]
+
+
+def bootblock(beam60=False, calls=True):
+    code = program(beam60, calls)
     assert len(code) <= 1024 - 12, f"boot code is {len(code)} bytes"
     block = bytearray(1024)
     block[0:4] = b"DOS\0"
@@ -255,16 +297,19 @@ def bootblock():
     return bytes(block)
 
 
-def build_adf():
+def build_adf(beam60=False, calls=True):
     adf = bytearray(901120)
-    adf[0:1024] = bootblock()
+    adf[0:1024] = bootblock(beam60, calls)
     return bytes(adf)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    beam60 = "--60hz" in args
+    paths = [x for x in args if x != "--60hz"]
+    if len(paths) != 1 or paths[0].startswith("-"):
         print(__doc__)
         sys.exit(2)
-    with open(sys.argv[1], "wb") as f:
-        f.write(build_adf())
-    print(sys.argv[1])
+    with open(paths[0], "wb") as f:
+        f.write(build_adf(beam60))
+    print(paths[0])

@@ -91,7 +91,26 @@ change, rows open to their hottest lines, click: source pane, right-click: disas
 from the episode's start; the selected profile shows as heat in the source and disassembly views (`profile_heat.c`),
 `stats export f.csv`, `stats markers [prefix]` (game debug text as chart markers) (`frame_stats_episodes.c`); `stats report f`
 (chart **Export** button) writes f.html + f.json with every episode's figures, pictures and profiles (`frame_stats_report.c`),
-`tools/e9k_stats_compare.py a.json b.json` (MCP `e9k_stats action=compare`) compares two runs. Records also count blits, blit
+`tools/e9k_stats_compare.py a.json b.json` (MCP `e9k_stats action=compare`) compares two runs. Blit list: `stats blits <frame|from-to|#ep> [all]`
+(MCP `e9k_stats action=blits`, report `blits=N`) replays a game frame with the register log and DMA recorder on and lists
+each blit: who wrote BLTSIZE, WxH, channels, minterm, pointers, start/end raster position and the blitter DMA cycles it used
+(estimated as words x channels when the blitter is not cycle-exact), grouped by caller, with repeats flagged
+(`frame_stats_blits.c`; episode replays share `frame_stats_replayFrames` in `frame_stats_profile.c`). Phase waterfall:
+`stats waterfall <frame|from-to|#ep>` (MCP `action=waterfall`) cuts the longest game-loop pass of those frames at phase
+markers (the game's `move.w #id,$dff1fe` writes, or PCs set with `stats phases add <sym> [name]`, caught with breakpoints
+during the replay only) into phases with lines, ms, blits, blit DMA and interrupts, and which crossed VBL; also in the report
+and the MORE DETAIL window (`frame_stats_phases.c`). The stress disk writes markers 1-4 (loop, work, wait, swap). Time per
+routine: `stats calls <frame|from-to|#ep> [diff]` (MCP `action=calls`, report `calls=N`) replays a game frame with the core's
+call log on (`ami9000/libretro/e9k_calllog.c`: calls, returns, exceptions with cycles and A7; one hook in `newcpu.c`
+ExceptionX) and builds the call tree (`frame_stats_calls.c`: returns matched by stack pointer, interrupts as entries):
+inclusive/self ms and calls per routine, diff against a normal game frame; in the GUI it opens the FRAME CALLS window (flame
+chart on the raster, tree, by routine; `frame_stats_calls_ui.c`), also from MORE DETAIL's "Calls" button. The stress disk
+calls tick (200 dbf passes) -> tick_inner (400), so tick_inner's self time is twice tick's. PAL and NTSC:
+the per-frame tools take lines a frame, colour clocks a line and the chipset clock from the core
+(`e9k_debug_amiga_read_timing` in `e9k_calllog.c`, `amiga_timing.c` on the host), so NTSC machines and PAL ECS/AGA
+machines a game switches to 60 Hz (BEAMCON0; PUAE then runs the NTSC clock) read right; "a pause" is a game frame of a
+second or more. `make-amiga-test-adf.py --60hz` makes a disk that switches to 60 Hz; the tests run NTSC and 60 Hz on
+an A600 (the A1200 model's blitter phase stalls on the stress disk). Records also count blits, blit
 words, interrupt acks and the buffer-swap line per frame. `tools/make-amiga-test-adf.py`
 writes a bootable stress-test disk with known phases (light, blitter, copper, CPU).
 
@@ -104,7 +123,10 @@ on Ubuntu and runs it on every push.
 
 Symbols for relocated code (Amiga programs load anywhere): `console module load <name> <hunk-or-binary> [map]`
 finds the program in RAM by its bytes; then names work in `break`, `read`, `disasm`, and replies
-carry `pc_sym`. `module.c` / `console_cmd_module.c`; MCP `e9k_module`.
+carry `pc_sym`. `module watch` (or `--module name=file[,map]`, `e9k_launch modules`) keeps finding it as it loads and moves
+(`module_poll` in the main loop); `module range <name> <start|sym|[sym]> <len> [offset] [map]` names a buffer such as an
+arcade ROM copy (`rom+$1234`). Maps: vlink `-M` output (UTF-16 too) or `OFFSET NAME` lines. `module.c` /
+`console_cmd_module.c`; MCP `e9k_module` (watch, range).
 
 Main loop speed: console `looptime` reports the last second (emulated fps against real time, passes, ms per phase:
 events, emu, remote, draw, present/vsync, extra windows; audio underruns/overflows). `runtime_runRealTimeFrames()`

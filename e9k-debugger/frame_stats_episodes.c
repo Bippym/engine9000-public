@@ -13,9 +13,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "amiga_timing.h"
 #include "libretro_host.h"
 
-#define FRAME_STATS_EPISODE_MAX_UPDATE 50u    /* a game frame longer than this is a pause */
 #define FRAME_STATS_EPISODE_CONTEXT_SECONDS 3.0   /* normal frames compared, each side */
 
 static const char *frame_stats_ownerNames[FRAME_STATS_OWNERS] = {
@@ -33,6 +33,13 @@ frame_stats_episodes_videoFps(void)
 {
     double fps = libretro_host_getTimingFps();
     return fps >= 1.0 ? fps : 50.0;
+}
+
+unsigned
+frame_stats_pauseFrames(void)
+{
+    unsigned f = amiga_timing_framesFor(1.0);
+    return f > 255u ? 255u : f;   /* the records keep up to 255 */
 }
 
 int
@@ -163,6 +170,7 @@ frame_stats_findEpisodes(uint64_t lo, uint64_t hi, int usual, frame_stats_episod
     }
     double videoFps = frame_stats_episodes_videoFps();
     uint64_t gap = (uint64_t)videoFps;   /* slow game frames closer than a second join up */
+    unsigned pauseFrames = frame_stats_pauseFrames();
 
     /* pass 1: the spans */
     size_t cap = 64, count = 0;
@@ -175,7 +183,7 @@ frame_stats_findEpisodes(uint64_t lo, uint64_t hi, int usual, frame_stats_episod
     memset(&cur, 0, sizeof(cur));
     for (uint64_t f = lo; f <= hi; ++f) {
         const frame_stats_record_t *r = frame_stats_get(f);
-        if (r && r->flip && r->updateFrames > (unsigned)usual && r->updateFrames <= FRAME_STATS_EPISODE_MAX_UPDATE) {
+        if (r && r->flip && r->updateFrames > (unsigned)usual && r->updateFrames <= pauseFrames) {
             uint64_t from = f >= lo + r->updateFrames - 1 ? f - r->updateFrames + 1 : lo;
             if (open && from <= cur.end + gap) {
                 cur.end = f;
@@ -388,7 +396,7 @@ frame_stats_exportCsv(const char *path, uint64_t lo, uint64_t hi)
             }
         }
         if (r) {
-            int slow = curUpdate > (unsigned)usual && curUpdate <= FRAME_STATS_EPISODE_MAX_UPDATE;
+            int slow = curUpdate > (unsigned)usual && curUpdate <= frame_stats_pauseFrames();
             fprintf(fp, "%llu,%d,%u,", (unsigned long long)f, r->flip ? 1 : 0, (unsigned)r->updateFrames);
             if (curUpdate && curUpdate != 255) {
                 fprintf(fp, "%.2f", videoFps / (double)curUpdate);

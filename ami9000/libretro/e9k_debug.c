@@ -1,5 +1,7 @@
-/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): resuming does not count a frame that never ran. */
+/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): resuming does not count a frame that never ran;
+ * December 2026: the call log (e9k_calllog.c) is fed from the instruction hook. */
 #include "e9k_debug.h"
+#include "e9k_calllog.h"
 #include "e9k_checkpoint.h"
 #include "e9k_debug_rom.h"
 #include "e9k_debug_sprite.h"
@@ -2584,6 +2586,9 @@ e9k_debug_instructionHook(uaecptr pc, uae_u16 opcode)
 	}
 
 	e9k_debug_profiler_instrHook(pc24);
+	if (e9k_calllog_on) {
+		e9k_calllog_instruction(pc24, opcode);
+	}
 
 	if (e9k_debug_stepInstrAfter) {
 		e9k_debug_requestBreak();

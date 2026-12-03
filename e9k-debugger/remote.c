@@ -68,6 +68,11 @@ typedef int remote_socket_t;
 #include "frame_stats.h"
 #include "frame_stats_episodes.h"
 #include "frame_stats_profile.h"
+#include "frame_stats_blits.h"
+#include "frame_stats_phases.h"
+#include "frame_stats_calls.h"
+#include "amiga_timing.h"
+#include "console_cmd.h"
 #include "frame_stats_report.h"
 #include "amiga_logger.h"
 #include "target.h"
@@ -733,10 +738,13 @@ remote_cmdHelp(void)
         "unbreak <addr|all>           - remove one breakpoint or all of them",
         "history [on|off|clear|replay on|off] - rolling state history: range, capacity, enable; input replay",
         "stats [on|off|clear|pause|record] | stats keep [frames] | stats frames <from> [to] | stats slow [n] - per-frame DMA load and game frame rate",
-        "stats episodes [n] | stats profile <#> | stats export <file.csv> | stats report <file> [shots=N] [profile=N] | stats markers [prefix|all] - slowdowns against the frames around them, one replayed with the profiler, CSV of every frame, the game's debug text as markers",
+        "stats episodes [n] | stats profile <#> | stats export <file.csv> | stats report <file> [shots=N] [profile=N] [blits=N] [calls=N] | stats markers [prefix|all] - slowdowns against the frames around them, one replayed with the profiler, CSV of every frame, the game's debug text as markers",
+        "stats blits <frame>|<from>-<to>|#<episode> [max=N|all] - replay those frames and list every blit (who started it, size, channels, minterm, pointers, DMA cycles used, repeats)",
+        "stats phases [add <loc> [name]|del <name|loc>|name <id> [text]|clear] | stats waterfall <frame>|<from>-<to>|#<episode> [start=<marker>] - phase markers ($DFF1FE writes, PCs) and the longest loop pass cut into phases on the raster",
+        "stats calls <frame>|<from>-<to>|#<episode> [diff] [max=N] - replay a game frame with the core's call log on: time per routine (inclusive and self, calls), the call tree, diff against a normal game frame",
         "seek <frame> | rewind <n>    - pause and restore a recorded frame; running on replays the recorded inputs and frames",
         "smoke [status|mark]          - smoke-test (regression baseline) mode; mark ends a --make-smoke recording at this frame",
-        "module load|map|locate|base|sym|where|addr|list|unload ... - symbol modules (as the console command; quoted paths allowed)",
+        "module load|watch|range|map|locate|base|sym|where|addr|list|unload ... - symbol modules (as the console command; quoted paths allowed)",
         "modules                      - loaded symbol modules and where they are (load with: console module load ...)",
         "syms [filter] [limit]        - symbols of located modules with their current addresses",
         "where <addr|symbol>          - which module symbol an address is in",
@@ -1081,7 +1089,7 @@ remote_cmdStats(int argc, char **argv)
                 }
                 frames++;
                 flips += r->flip;
-                slow += (r->updateFrames >= 2 && r->updateFrames <= 50) ? 1 : 0;   /* longer is a pause */
+                slow += (r->updateFrames >= 2 && r->updateFrames <= frame_stats_pauseFrames()) ? 1 : 0;   /* longer is a pause */
             }
         }
         remote_str_t s = {0};
@@ -1091,6 +1099,14 @@ remote_cmdStats(int argc, char **argv)
         uint32_t dmaRecords = 0;
         frame_stats_getDmaLayout(&dmaH, &dmaV, &dmaRecords);
         remote_strAppendf(&s, ",\"recording\":%s", frame_stats_isRecording() ? "true" : "false");
+        if (libretro_host_amiga_getCustomRegs()) {
+            amiga_timing_t timing;
+            amiga_timing_get(&timing);
+            remote_strAppendf(&s, ",\"video\":{\"standard\":\"%s\",\"fps\":%.3f,\"lines_per_frame\":%d,\"clocks_per_line\":%.1f,"
+                              "\"chipset_clock\":%.0f,\"from_core\":%s}",
+                              timing.ntsc ? "NTSC" : "PAL", timing.fps, timing.linesPerFrame, timing.clocksPerLine, timing.chipsetClock,
+                              timing.fromCore ? "true" : "false");
+        }
         remote_strAppendf(&s, ",\"keep_frames\":%zu,\"keep_bytes\":%zu", frame_stats_getCapacity(),
                           frame_stats_getCapacity() * frame_stats_recordBytes());
         remote_strAppendf(&s, ",\"custom_logger\":%s", amiga_logger_isOn() ? "true" : "false");
@@ -1155,7 +1171,7 @@ remote_cmdStats(int argc, char **argv)
         size_t n = 0;
         for (uint64_t f = oldest; f <= newest; ++f) {
             const frame_stats_record_t *r = frame_stats_get(f);
-            if (!r || r->updateFrames < 2 || r->updateFrames > 50) {
+            if (!r || r->updateFrames < 2 || r->updateFrames > frame_stats_pauseFrames()) {
                 continue;
             }
             size_t pos = n;
@@ -1358,6 +1374,332 @@ remote_cmdStats(int argc, char **argv)
         remote_sendReply(&s);
         return;
     }
+    if (strcmp(sub, "calls") == 0) {
+        const char *spec = NULL;
+        int diff = 0;
+        uint32_t max = 60;
+        for (int i = 2; i < argc; ++i) {
+            uint32_t v = 0;
+            if (strcmp(argv[i], "diff") == 0) {
+                diff = 1;
+            } else if (strncmp(argv[i], "max=", 4) == 0 && remote_parseU32(argv[i] + 4, &v)) {
+                max = v;
+            } else {
+                spec = argv[i];
+            }
+        }
+        uint64_t from = 0, to = 0;
+        int episode = 0;
+        char err[200];
+        if (!frame_stats_callsResolve(spec, 0, &from, &to, &episode, err, sizeof(err))) {
+            remote_replyError(err);
+            return;
+        }
+        frame_stats_calls_t c, base;
+        if (!frame_stats_captureCalls(from, to, &c, err, sizeof(err))) {
+            remote_replyError(err);
+            return;
+        }
+        int haveBase = 0;
+        uint64_t bFrom = 0, bTo = 0;
+        char bErr[200] = "";
+        if (diff) {
+            int unused = 0;
+            haveBase = frame_stats_callsResolve(spec, 1, &bFrom, &bTo, &unused, bErr, sizeof(bErr)) &&
+                       frame_stats_captureCalls(bFrom, bTo, &base, bErr, sizeof(bErr));
+        }
+        double ms = (double)c.total / c.clocksPerLine * c.lineMs;
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"from\":%llu,\"to\":%llu", (unsigned long long)from, (unsigned long long)to);
+        if (episode) {
+            remote_strAppendf(&s, ",\"episode\":%d", episode);
+        }
+        remote_strAppendf(&s, ",\"ms\":%.3f,\"clocks\":%llu,\"lines_per_frame\":%d,\"routines\":%d,\"events\":%u,\"dropped\":%u,"
+                          "\"max_depth\":%d",
+                          ms, (unsigned long long)c.total, c.linesPerFrame, c.fnCount, c.events, c.dropped, c.maxDepth);
+        if (err[0]) {
+            remote_strAppend(&s, ",\"note\":");
+            remote_strAppendJsonString(&s, err);
+        }
+        if (haveBase) {
+            remote_strAppendf(&s, ",\"normal_frames\":[%llu,%llu],\"normal_ms\":%.3f", (unsigned long long)bFrom,
+                              (unsigned long long)bTo, (double)base.total / base.clocksPerLine * base.lineMs);
+        } else if (diff) {
+            remote_strAppend(&s, ",\"normal_note\":");
+            remote_strAppendJsonString(&s, bErr);
+        }
+        remote_strAppend(&s, ",\"functions\":[");
+        int *order = (int *)malloc((size_t)(c.fnCount ? c.fnCount : 1) * sizeof(int));
+        int n = order ? frame_stats_callsByInclusive(&c, order, c.fnCount) : 0;
+        uint32_t shown = 0;
+        for (int i = 0; i < n && shown < max; ++i) {
+            const frame_stats_call_fn_t *fn = &c.fns[order[i]];
+            if (fn->inclusive == 0 && fn->calls == 0) {
+                continue;
+            }
+            double inc = (double)fn->inclusive / c.clocksPerLine * c.lineMs;
+            remote_strAppendf(&s, "%s{\"name\":", shown ? "," : "");
+            remote_strAppendJsonString(&s, fn->name);
+            remote_strAppendf(&s, ",\"entry\":\"0x%06X\",\"kind\":\"%s\",\"incl_ms\":%.3f,\"self_ms\":%.3f,\"calls\":%u,\"pct\":%.2f",
+                              (unsigned)fn->entry,
+                              fn->kind == FRAME_STATS_CALL_FN_EXCEPTION ? "exception"
+                                                                         : (fn->kind == FRAME_STATS_CALL_FN_IMPLICIT ? "running" : "routine"),
+                              inc, (double)fn->self / c.clocksPerLine * c.lineMs, fn->calls,
+                              c.total ? 100.0 * (double)fn->inclusive / (double)c.total : 0.0);
+            if (haveBase) {
+                uint32_t bCalls = 0;
+                double b = (double)frame_stats_callsInclusiveOf(&base, fn->name, &bCalls) / base.clocksPerLine * base.lineMs;
+                remote_strAppendf(&s, ",\"normal_ms\":%.3f,\"normal_calls\":%u,\"change_ms\":%.3f", b, bCalls, inc - b);
+            }
+            remote_strAppend(&s, "}");
+            shown++;
+        }
+        free(order);
+        remote_strAppend(&s, "],\"tree\":[");
+        int first = 1;
+        for (int i = 0; i < c.nodeCount; ++i) {
+            const frame_stats_call_node_t *nd = &c.nodes[i];
+            if (!c.total || (double)nd->inclusive * 200.0 < (double)c.total) {
+                continue;   /* under 0.5% */
+            }
+            remote_strAppendf(&s, "%s{\"id\":%d,\"parent\":%d,\"depth\":%d,\"name\":", first ? "" : ",", i, nd->parent, nd->depth);
+            remote_strAppendJsonString(&s, c.fns[nd->fn].name);
+            remote_strAppendf(&s, ",\"incl_ms\":%.3f,\"self_ms\":%.3f,\"calls\":%u}", (double)nd->inclusive / c.clocksPerLine * c.lineMs,
+                              (double)nd->self / c.clocksPerLine * c.lineMs, nd->calls);
+            first = 0;
+        }
+        remote_strAppend(&s, "]");
+        if (haveBase) {
+            frame_stats_callsFree(&base);
+        }
+        frame_stats_callsFree(&c);
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "phases") == 0) {
+        if (argc >= 4 && strcmp(argv[2], "add") == 0) {
+            uint32_t pc = 0;
+            if (!console_cmd_break_resolveLocation("stats phases", argv[3], &pc)) {
+                remote_replyError("unknown location (symbol, file:line or address)");
+                return;
+            }
+            if (frame_stats_phases_addPc(pc, argc >= 5 ? argv[4] : NULL) < 0) {
+                remote_replyError("too many PC markers");
+                return;
+            }
+        } else if (argc >= 4 && strcmp(argv[2], "del") == 0) {
+            uint32_t pc = 0;
+            if (!frame_stats_phases_removePc(argv[3], 0, 0) &&
+                !(console_cmd_break_resolveLocation("stats phases", argv[3], &pc) && frame_stats_phases_removePc(NULL, pc, 1))) {
+                remote_replyError("no such PC marker");
+                return;
+            }
+        } else if (argc >= 4 && strcmp(argv[2], "name") == 0) {
+            char *end = NULL;
+            const char *num = argv[3][0] == '$' ? argv[3] + 1 : argv[3];
+            unsigned long id = strtoul(num, &end, argv[3][0] == '$' ? 16 : 0);
+            if (!end || *end || id > 0xFFFFu) {
+                remote_replyError("usage: stats phases name <id> [name]");
+                return;
+            }
+            frame_stats_phases_nameWrite((uint16_t)id, argc >= 5 ? argv[4] : "");
+        } else if (argc >= 3 && strcmp(argv[2], "clear") == 0) {
+            frame_stats_phases_clear();
+        } else if (argc >= 3) {
+            remote_replyError("usage: stats phases [add <loc> [name]|del <name|loc>|name <id> [text]|clear]");
+            return;
+        }
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"marker_register\":\"0xDFF1FE\",\"pc_markers\":[");
+        for (int i = 0; i < frame_stats_phases_pcCount(); ++i) {
+            uint32_t pc = 0;
+            const char *name = NULL;
+            char who[128];
+            frame_stats_phases_pcAt(i, &pc, &name);
+            frame_stats_blitWho(pc, 0, who, sizeof(who));
+            remote_strAppendf(&s, "%s{\"pc\":\"0x%06X\",\"where\":", i ? "," : "", (unsigned)pc);
+            remote_strAppendJsonString(&s, who);
+            remote_strAppend(&s, ",\"name\":");
+            remote_strAppendJsonString(&s, name ? name : "");
+            remote_strAppend(&s, "}");
+        }
+        remote_strAppend(&s, "],\"names\":[");
+        for (int i = 0; i < frame_stats_phases_writeNameCount(); ++i) {
+            uint16_t id = 0;
+            const char *name = NULL;
+            frame_stats_phases_writeNameAt(i, &id, &name);
+            remote_strAppendf(&s, "%s{\"id\":%u,\"name\":", i ? "," : "", (unsigned)id);
+            remote_strAppendJsonString(&s, name ? name : "");
+            remote_strAppend(&s, "}");
+        }
+        remote_strAppend(&s, "]");
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "waterfall") == 0) {
+        const char *spec = NULL, *start = NULL;
+        for (int i = 2; i < argc; ++i) {
+            if (strncmp(argv[i], "start=", 6) == 0) {
+                start = argv[i] + 6;
+            } else {
+                spec = argv[i];
+            }
+        }
+        uint64_t from = 0, to = 0;
+        int episode = 0;
+        char err[200];
+        if (!frame_stats_waterfallResolve(spec, &from, &to, &episode, err, sizeof(err))) {
+            remote_replyError(err);
+            return;
+        }
+        frame_stats_waterfall_t wf;
+        if (!frame_stats_waterfall(from, to, start, &wf, err, sizeof(err))) {
+            remote_replyError(err);
+            return;
+        }
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"from\":%llu,\"to\":%llu", (unsigned long long)from, (unsigned long long)to);
+        if (episode) {
+            remote_strAppendf(&s, ",\"episode\":%d", episode);
+        }
+        remote_strAppend(&s, ",\"loop\":");
+        remote_strAppendJsonString(&s, wf.loopName);
+        remote_strAppendf(&s, ",\"passes\":%d,\"pass_frame\":%llu,\"lines\":%.1f,\"ms\":%.3f,\"video_frames\":%.3f,"
+                          "\"lines_per_frame\":%d,\"lines_over_one_frame\":%.1f,\"markers\":%d",
+                          wf.passes, (unsigned long long)wf.passFrame, wf.lines, wf.ms, wf.frames, wf.linesPerFrame,
+                          wf.lines - (double)wf.linesPerFrame, wf.markCount);
+        if (err[0]) {
+            remote_strAppend(&s, ",\"note\":");
+            remote_strAppendJsonString(&s, err);
+        }
+        remote_strAppend(&s, ",\"phases\":[");
+        for (int p = 0; p < wf.count; ++p) {
+            const frame_stats_phase_t *ph = &wf.phases[p];
+            remote_strAppendf(&s, "%s{\"name\":", p ? "," : "");
+            remote_strAppendJsonString(&s, ph->name);
+            remote_strAppendf(&s, ",\"kind\":\"%s\"", ph->kind == FRAME_STATS_MARK_PC ? "pc" : "write");
+            if (ph->kind == FRAME_STATS_MARK_PC) {
+                remote_strAppendf(&s, ",\"pc\":\"0x%06X\"", (unsigned)ph->pc);
+            } else {
+                remote_strAppendf(&s, ",\"id\":%u,\"pc\":\"0x%06X\"", (unsigned)ph->id, (unsigned)ph->pc);
+            }
+            remote_strAppendf(&s, ",\"frame\":%llu,\"line\":%u,\"hpos\":%u,\"start\":%.1f,\"end\":%.1f,\"lines\":%.1f,\"ms\":%.3f,"
+                              "\"blits\":%u,\"blit_words\":%u,\"blit_dma_cycles\":%u,\"ints\":{\"vertb\":%u,\"copper\":%u,"
+                              "\"blitter\":%u},\"crossed_vbl\":%s,\"exact\":%s}",
+                              (unsigned long long)ph->frame, (unsigned)ph->line, (unsigned)ph->hpos, ph->start, ph->end,
+                              ph->end - ph->start, ph->ms, ph->blits, ph->blitWords, ph->blitCycles, ph->intAcks[0],
+                              ph->intAcks[1], ph->intAcks[2], ph->crossedVbl ? "true" : "false", ph->exact ? "true" : "false");
+        }
+        remote_strAppend(&s, "]");
+        frame_stats_waterfallFree(&wf);
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "blits") == 0) {
+        const char *spec = NULL;
+        size_t max = 200;
+        for (int i = 2; i < argc; ++i) {
+            uint32_t v = 0;
+            if (strcmp(argv[i], "all") == 0) {
+                max = (size_t)-1;
+            } else if (strncmp(argv[i], "max=", 4) == 0 && remote_parseU32(argv[i] + 4, &v)) {
+                max = v;
+            } else {
+                spec = argv[i];
+            }
+        }
+        uint64_t from = 0, to = 0;
+        int episode = 0;
+        char err[160];
+        if (!frame_stats_blitsResolve(spec, &from, &to, &episode, err, sizeof(err))) {
+            remote_replyError(err);
+            return;
+        }
+        frame_stats_blit_list_t list;
+        if (!frame_stats_captureBlits(from, to, &list, err, sizeof(err))) {
+            remote_replyError(err);
+            return;
+        }
+        uint32_t words = 0, repeats = 0;
+        for (size_t i = 0; i < list.count; ++i) {
+            words += frame_stats_blitWords(&list.blits[i]);
+            repeats += list.blits[i].repeatOf ? 1u : 0u;
+        }
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"from\":%llu,\"to\":%llu", (unsigned long long)from, (unsigned long long)to);
+        if (episode) {
+            remote_strAppendf(&s, ",\"episode\":%d", episode);
+        }
+        remote_strAppendf(&s, ",\"count\":%zu,\"words\":%u,\"dma_cycles\":%u,\"dma_ms\":%.3f,\"carried_cycles\":%u,"
+                          "\"repeats\":%u,\"dma_frames\":%u,\"estimated\":%s",
+                          list.count, words, list.dmaSlots, frame_stats_blitMicros(list.dmaSlots) / 1000.0, list.carriedSlots,
+                          repeats, list.dmaFrames, list.estimated ? "true" : "false");
+        if (err[0]) {
+            remote_strAppend(&s, ",\"note\":");
+            remote_strAppendJsonString(&s, err);
+        }
+        remote_strAppend(&s, ",\"swaps\":[");
+        int firstSwap = 1;
+        for (uint64_t f = from; f <= to && f - from < FRAME_STATS_BLITS_MAX_FRAMES; ++f) {
+            if (list.swapLine[f - from] != FRAME_STATS_BLITS_NO_LINE) {
+                remote_strAppendf(&s, "%s{\"frame\":%llu,\"line\":%u}", firstSwap ? "" : ",", (unsigned long long)f,
+                                  (unsigned)list.swapLine[f - from]);
+                firstSwap = 0;
+            }
+        }
+        remote_strAppend(&s, "],\"groups\":[");
+        frame_stats_blit_group_t groups[30];
+        int ng = frame_stats_blitGroups(&list, groups, 30);
+        for (int g = 0; g < ng; ++g) {
+            char who[128];
+            frame_stats_blitWho(groups[g].pc, groups[g].copper, who, sizeof(who));
+            remote_strAppendf(&s, "%s{\"who\":", g ? "," : "");
+            remote_strAppendJsonString(&s, who);
+            remote_strAppendf(&s, ",\"pc\":\"0x%06X\",\"copper\":%s,\"count\":%u,\"words\":%u,\"dma_cycles\":%u,\"dma_ms\":%.3f,"
+                              "\"repeats\":%u,\"width\":[%u,%u],\"height\":[%u,%u]}",
+                              (unsigned)groups[g].pc, groups[g].copper ? "true" : "false", groups[g].count, groups[g].words,
+                              groups[g].dmaSlots, frame_stats_blitMicros(groups[g].dmaSlots) / 1000.0, groups[g].repeats,
+                              groups[g].minW, groups[g].maxW, groups[g].minH, groups[g].maxH);
+        }
+        remote_strAppend(&s, "],\"blits\":[");
+        size_t shown = list.count < max ? list.count : max;
+        for (size_t i = 0; i < shown; ++i) {
+            const frame_stats_blit_t *b = &list.blits[i];
+            char ch[8], who[128];
+            frame_stats_blitChannels(b, ch, sizeof(ch));
+            frame_stats_blitWho(b->pc, b->copper, who, sizeof(who));
+            remote_strAppendf(&s, "%s{\"n\":%zu,\"frame\":%llu,\"line\":%u,\"hpos\":%u", i ? "," : "", i + 1,
+                              (unsigned long long)b->frame, (unsigned)b->line, (unsigned)b->hpos);
+            if (b->dmaSlots) {
+                remote_strAppendf(&s, ",\"end_frame\":%llu,\"end_line\":%u,\"end_hpos\":%u", (unsigned long long)b->endFrame,
+                                  (unsigned)b->endLine, (unsigned)b->endHpos);
+            }
+            remote_strAppend(&s, ",\"who\":");
+            remote_strAppendJsonString(&s, who);
+            remote_strAppendf(&s, ",\"pc\":\"0x%06X\",\"copper\":%s,\"width\":%u,\"height\":%u,\"channels\":\"%s\","
+                              "\"minterm\":\"%02X\",\"bltcon0\":\"%04X\",\"bltcon1\":\"%04X\",\"afwm\":\"%04X\",\"alwm\":\"%04X\","
+                              "\"pt\":[\"0x%06X\",\"0x%06X\",\"0x%06X\",\"0x%06X\"],\"mod\":[%d,%d,%d,%d],\"dma_cycles\":%u,"
+                              "\"finished\":%s",
+                              (unsigned)b->pc, b->copper ? "true" : "false", (unsigned)b->width, (unsigned)b->height, ch,
+                              (unsigned)(b->con0 & 0xFFu), (unsigned)b->con0, (unsigned)b->con1, (unsigned)b->afwm,
+                              (unsigned)b->alwm, (unsigned)b->pt[0], (unsigned)b->pt[1], (unsigned)b->pt[2], (unsigned)b->pt[3],
+                              b->mod[0], b->mod[1], b->mod[2], b->mod[3], b->dmaSlots, b->finished ? "true" : "false");
+            if (b->repeatOf) {
+                remote_strAppendf(&s, ",\"repeat_of\":%u", (unsigned)b->repeatOf);
+            }
+            if (b->carried) {
+                remote_strAppend(&s, ",\"carried\":true");
+            }
+            remote_strAppend(&s, "}");
+        }
+        remote_strAppend(&s, "]");
+        if (shown < list.count) {
+            remote_strAppendf(&s, ",\"blits_shown\":%zu", shown);
+        }
+        frame_stats_blitListFree(&list);
+        remote_sendReply(&s);
+        return;
+    }
     if (strcmp(sub, "export") == 0) {
         if (argc < 3) {
             remote_replyError("usage: stats export <file.csv>");
@@ -1379,7 +1721,7 @@ remote_cmdStats(int argc, char **argv)
         return;
     }
     if (strcmp(sub, "report") == 0) {
-        frame_stats_report_options_t opt = { 10, 5 };
+        frame_stats_report_options_t opt = { 10, 5, 10, 5 };
         const char *path = NULL;
         for (int i = 2; i < argc; ++i) {
             uint32_t v = 0;
@@ -1387,12 +1729,16 @@ remote_cmdStats(int argc, char **argv)
                 opt.shots = (int)v;
             } else if (strncmp(argv[i], "profile=", 8) == 0 && remote_parseU32(argv[i] + 8, &v)) {
                 opt.profile = (int)v;
+            } else if (strncmp(argv[i], "blits=", 6) == 0 && remote_parseU32(argv[i] + 6, &v)) {
+                opt.blits = (int)v;
+            } else if (strncmp(argv[i], "calls=", 6) == 0 && remote_parseU32(argv[i] + 6, &v)) {
+                opt.calls = (int)v;
             } else {
                 path = argv[i];
             }
         }
         if (!path) {
-            remote_replyError("usage: stats report <file> [shots=N] [profile=N]");
+            remote_replyError("usage: stats report <file> [shots=N] [profile=N] [blits=N] [calls=N]");
             return;
         }
         char base[PATH_MAX], err[160];
@@ -1439,7 +1785,7 @@ remote_cmdStats(int argc, char **argv)
         return;
     }
     remote_replyError("usage: stats [on|off|clear] | stats frames <from> [to] | stats slow [n] | stats episodes [n] | "
-                      "stats profile <#> | stats export <file> | stats report <file> [shots=N] [profile=N] | stats markers [prefix|all]");
+                      "stats profile <#> | stats blits <frame|from-to|#ep> | stats phases ... | stats waterfall <frame|from-to|#ep> | stats calls <frame|from-to|#ep> [diff] | stats export <file> | stats report <file> [shots=N] [profile=N] [blits=N] [calls=N] | stats markers [prefix|all]");
 }
 
 /* seek <frame> / rewind <n> */

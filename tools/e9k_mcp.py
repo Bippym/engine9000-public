@@ -58,6 +58,8 @@ TOOLS = [
            "headless": {"type": "boolean", "description": "Hide the window (default false)."},
            "extra_args": {"type": "array", "items": {"type": "string"},
                           "description": "More e9k-debugger command-line arguments, e.g. [\"--warp\"]."},
+           "modules": {"type": "array", "items": {"type": "string"},
+                       "description": "Amiga symbol modules to watch for: \"name=program-file[,mapfile]\" each (hunk exe or raw binary; map: vlink -M or OFFSET NAME lines). Each is found in RAM once loaded and again if it moves, so profiles, reports, breakpoints and replies use its symbol names."},
            "shared_config": {"type": "boolean", "description": "Use the user's real e9k settings file (default false)."},
            "original_disks": {"type": "boolean", "description": "Run from the original disk images, not copies (default false)."},
            "copy_hdfs": {"type": "boolean", "description": "Also copy HDF hard drive images (default false). "
@@ -79,7 +81,7 @@ TOOLS = [
           "reason 'break'). action=wait blocks until emulation pauses (after a breakpoint, step or "
           "continue). pause/resume as named. Replies include console output printed meanwhile.",
           {"action": {"type": "string", "enum": ["frames", "wait", "pause", "resume"]},
-           "frames": {"type": "integer", "description": "For action=frames (50 = 1 PAL second)."},
+           "frames": {"type": "integer", "description": "For action=frames (50 = 1 second on a PAL Amiga, 60 on NTSC)."},
            "timeout_ms": {"type": "integer", "description": "For frames/wait (default 60000/10000)."}},
           ["action"]),
     _tool("e9k_input",
@@ -124,14 +126,22 @@ TOOLS = [
           "RAM for the code. If the program isn't in memory yet (still loading, packed on disk), run "
           "frames and use action=locate later. Once located, symbol names work in e9k_breakpoint, "
           "e9k_read, e9k_disasm, e9k_write, and replies show pc_sym. action=base sets an address by hand; "
-          "syms lists symbols with current addresses; where names an address.",
-          {"action": {"type": "string", "enum": ["load", "locate", "base", "list", "unload", "syms", "where"]},
+          "syms lists symbols with current addresses; where names an address. "
+          "action=watch is load that keeps finding it: now if it is in memory, else every 100 frames, and again when it "
+          "moves (best for programs loaded from disk later; e9k_launch modules does the same from the start). "
+          "action=range names an address range with no file, e.g. a buffer holding an arcade ROM copy: start is an "
+          "address, a symbol or [symbol] (the pointer stored there, followed as it changes), length and offset in hex; "
+          "addresses in it show as name+$offset (or by its map's symbols) in profiles and reports. Map files: vlink -M "
+          "output (sections = hunks; UTF-16 files are fine) or 'OFFSET NAME' lines.",
+          {"action": {"type": "string", "enum": ["load", "watch", "range", "locate", "base", "list", "unload", "syms", "where"]},
            "name": {"type": "string", "description": "Module name, e.g. game."},
            "file": {"type": "string", "description": "For load: program file (hunk exe or raw binary)."},
            "map": {"type": "string", "description": "For load: optional symbol map file."},
            "addr": {"type": "string", "description": "For base: load address. For where: address or symbol."},
            "hunk": {"type": "integer", "description": "For base: hunk number (default 0)."},
-           "start": {"type": "string", "description": "For locate: optional search start address."},
+           "length": {"type": "string", "description": "For range: its length (hex)."},
+           "offset": {"type": "string", "description": "For range: what its first byte is called (hex, default 0)."},
+           "start": {"type": "string", "description": "For locate: optional search start address. For range: its start (address, symbol or [symbol])."},
            "end": {"type": "string", "description": "For locate: optional search end address."},
            "filter": {"type": "string", "description": "For syms: substring to match (default all)."},
            "limit": {"type": "integer", "description": "For syms: maximum results (default 200)."}},
@@ -191,12 +201,17 @@ TOOLS = [
           "Find slowdown. Per-frame statistics: Amiga DMA load by owner (CPU, copper, blitter, bitplane, sprite, "
           "audio, disk) and the game's own frame rate (a 'game frame' ends when the display buffer changes). "
           "action=on starts collecting (switches on the core's DMA recorder: a third to half slower), then run frames; "
-          "status gives game_fps and how many game frames took 2-50 video frames; slow lists the longest game frames "
+          "status gives game_fps, the Amiga video timing (video: PAL/NTSC, fps, lines per frame; blits, waterfall and calls convert lines and cycles to ms with it, so NTSC machines and PAL machines switched to 60 Hz read right) and how many game frames took from 2 video frames up to a second (longer is a pause); slow lists the longest game frames "
           "with their DMA mix (an unchanged picture is not a new frame, so measure while it moves; idle bus = CPU work in fast RAM or a wait, e9k_profile tells which); "
           "pause stops recording (keeps what was recorded, full speed again); record starts a fresh recording (clears the stats and the time-travel history, so both cover only what follows: start it when the part to test begins); "
           "episodes lists the slowdowns (stretches slower than usual, newest last) each against the frames around it: bus busier "
           "(DMA starves the CPU) or not (more CPU work), the owners and register writes that changed, and game debug-text markers; "
           "profile replays episode `number` (and the normal frames before it) from the time-travel history with the profiler on and returns its busiest functions with pct, base_pct and change (sort by change: what grew is usually the cause); "
+          "blits replays a few frames and lists every blit started in them: who started it (pc, symbol, or copper), WxH words, channels, minterm, BLTCON0/1, masks, pointers, modulos, start and end raster position and the blitter DMA cycles it really used, grouped by who started them, plus repeat_of (the same D/size/BLTCON blit twice for one picture) and the buffer-swap lines; "
+          "give number (episode: its slowest game frame), or from (the game frame shown at or after it) and optionally to (exact video frames, at most 50); count caps the blits listed (default 200); "
+          "waterfall (same number/from/to) cuts the longest pass of the game loop in those frames into phases at phase markers: lines, ms, blits/words/blit DMA cycles and interrupts per phase, which phase crossed the vertical blank, and lines_over_one_frame (start names the marker a pass begins at); "
+          "calls (same number/from/to) replays that game frame with the core's call log on and gives the time in each routine: incl_ms (with what it called), self_ms, calls, pct of the frame, entry address, plus the call tree (nodes over 0.5%); diff=true also replays a normal game frame near the episode and adds normal_ms/change_ms per routine (sort by change_ms: what grew made it slow); interrupts are their own entries, returns are matched by stack pointer; names come from symbol modules (e9k_module watch); "
+          "markers are CPU writes of an id to $DFF1FE (move.w #id,$dff1fe in the game: a no-op register) and PCs added with phases (add = symbol/file:line/address, name = a label; remove = name or address; id + name labels a $DFF1FE id; clear); "
           "export writes every frame to a CSV file (path); report writes the whole log as path.html (summary, chart, each episode "
           "ranked by frames lost with its bus table, blits, interrupts, swap line, a picture of its slowest frame and a profile) "
           "and path.json (shots/profile: how many of the worst episodes get a picture / a profile, default 10 / 5); "
@@ -205,17 +220,24 @@ TOOLS = [
           "frames from/to gives the raw per-frame records; keep sets how many frames are kept (clears them; status shows keep_frames/keep_bytes, 112 bytes a frame). Seek there with e9k_time_travel to inspect the chipset "
           "(e9k_chipset) at that moment.",
           {"action": {"type": "string", "enum": ["on", "off", "clear", "pause", "record", "status", "slow", "frames", "keep",
-                                                 "episodes", "profile", "export", "markers", "report", "compare"]},
+                                                 "episodes", "profile", "blits", "waterfall", "calls", "phases", "export", "markers", "report", "compare"]},
            "before": {"type": "string", "description": "compare: the earlier report .json."},
+           "add": {"type": "string", "description": "phases: a PC marker location (symbol, file:line or address)."},
+           "remove": {"type": "string", "description": "phases: remove the PC marker with this name or address."},
+           "name": {"type": "string", "description": "phases: a name for the PC marker being added, or for marker id `id`."},
+           "id": {"type": "integer", "description": "phases: a $DFF1FE marker id to name."},
+           "clear": {"type": "boolean", "description": "phases: forget all PC markers and names."},
+           "start": {"type": "string", "description": "waterfall: the marker each loop pass starts at (name or id)."},
+           "diff": {"type": "boolean", "description": "calls: also replay a normal game frame and give each routine's change."},
            "after": {"type": "string", "description": "compare: the later report .json."},
            "shots": {"type": "integer", "description": "report: pictures of this many of the worst episodes (default 10)."},
-           "number": {"type": "integer", "description": "profile: the episode number (from episodes). report: how many of the worst episodes to profile (default 5)."},
+           "number": {"type": "integer", "description": "profile, blits: the episode number (from episodes). report: how many of the worst episodes to profile (default 5)."},
            "path": {"type": "string", "description": "export: the CSV file to write."},
            "prefix": {"type": "string", "description": "markers: only note debug-text lines starting with this ('all': every line)."},
-           "frames": {"type": "integer", "description": "keep: frames to keep (default 32768, about 11 min PAL)."},
-           "count": {"type": "integer", "description": "slow: how many (default 10)."},
-           "from": {"type": "integer", "description": "frames: first frame."},
-           "to": {"type": "integer", "description": "frames: last frame (at most 2000 frames)."}},
+           "frames": {"type": "integer", "description": "keep: frames to keep (default 32768: about 11 minutes PAL, 9 NTSC)."},
+           "count": {"type": "integer", "description": "slow: how many (default 10). blits: most blits listed (default 200). calls: most routines listed (default 60)."},
+           "from": {"type": "integer", "description": "frames, blits: first frame."},
+           "to": {"type": "integer", "description": "frames: last frame (at most 2000 frames). blits: last frame (at most 50)."}},
           ["action"]),
     _tool("e9k_source",
           "Source-level view of the developer's program (needs a debug build: --elf with DWARF for Neo Geo / "
@@ -259,7 +281,7 @@ TOOLS = [
           "`skip` folds labels with a prefix (e.g. 'L_' for auto-generated ones) into the nearest "
           "named routine. Percentages are of CPU cycles (or samples if the core gives no cycles).",
           {"action": {"type": "string", "enum": ["run", "start", "stop", "reset", "report", "status"]},
-           "frames": {"type": "integer", "description": "For run: frames to profile (default 250 = 5 PAL seconds)."},
+           "frames": {"type": "integer", "description": "For run: frames to profile (default 250: 5 s PAL, 4.2 s NTSC)."},
            "top": {"type": "integer", "description": "Entries to return (default 25)."},
            "group": {"type": "string", "enum": ["function", "label", "pc"]},
            "skip": {"type": "string", "description": "Fold symbols starting with this prefix into the nearest other one, e.g. L_."},
@@ -353,6 +375,8 @@ def _game_args(a):
                       ("toolchain_prefix", "--toolchain-prefix")):
         if a.get(key):
             args += [flag, a[key]]
+    for spec in a.get("modules") or []:
+        args += ["--module", spec]
     return args + list(a.get("extra_args") or [])
 
 
@@ -499,7 +523,7 @@ def _module_cmd(line, port):
 def t_module(a, port):
     action = a["action"]
     name = a.get("name")
-    if action in ("load", "locate", "base", "unload") and not name:
+    if action in ("load", "watch", "range", "locate", "base", "unload") and not name:
         raise ToolError(f"action={action} needs name")
     if action == "load":
         if not a.get("file"):
@@ -509,6 +533,20 @@ def t_module(a, port):
             line += f" {_q(os.path.abspath(a['map']))}"
         reply = _module_cmd(line, port)
         return _text(_console_text(reply))
+    if action == "watch":
+        if not a.get("file"):
+            raise ToolError("watch needs file")
+        line = f"module watch {name} {_q(os.path.abspath(a['file']))}"
+        if a.get("map"):
+            line += f" {_q(os.path.abspath(a['map']))}"
+        return _text(_console_text(_module_cmd(line, port)))
+    if action == "range":
+        if not a.get("start") or not a.get("length"):
+            raise ToolError("range needs start and length")
+        line = f"module range {name} {_q(a['start'])} {a['length']} {a.get('offset') or '0'}"
+        if a.get("map"):
+            line += f" {_q(os.path.abspath(a['map']))}"
+        return _text(_console_text(_module_cmd(line, port)))
     if action == "locate":
         line = f"module locate {name}"
         if a.get("start") and a.get("end"):
@@ -634,6 +672,47 @@ def t_stats(a, port):
         if a.get("number") is None:
             raise ToolError("profile needs number (from episodes)")
         return _text(_cmd(f"stats profile {int(a['number'])}", port, timeout=600))
+    if action == "phases":
+        if a.get("clear"):
+            line = "stats phases clear"
+        elif a.get("add"):
+            line = f"stats phases add {_q(a['add'])}" + (f" {_q(a['name'])}" if a.get("name") else "")
+        elif a.get("remove"):
+            line = f"stats phases del {_q(a['remove'])}"
+        elif a.get("id") is not None:
+            line = f"stats phases name {int(a['id'])}" + (f" {_q(a['name'])}" if a.get("name") else "")
+        else:
+            line = "stats phases"
+        return _text(_cmd(line, port))
+    if action == "calls":
+        if a.get("number") is not None:
+            spec = f"#{int(a['number'])}"
+        elif a.get("from") is not None:
+            spec = str(int(a["from"])) + (f"-{int(a['to'])}" if a.get("to") is not None else "")
+        else:
+            raise ToolError("calls needs number (an episode) or from (and to)")
+        line = f"stats calls {spec} max={int(a.get('count') or 60)}" + (" diff" if a.get("diff") else "")
+        return _text(_cmd(line, port, timeout=900))
+    if action == "waterfall":
+        if a.get("number") is not None:
+            spec = f"#{int(a['number'])}"
+        elif a.get("from") is not None:
+            spec = str(int(a["from"])) + (f"-{int(a['to'])}" if a.get("to") is not None else "")
+        else:
+            raise ToolError("waterfall needs number (an episode) or from (and to)")
+        line = f"stats waterfall {spec}" + (f" start={_q(a['start'])}" if a.get("start") else "")
+        return _text(_cmd(line, port, timeout=600))
+    if action == "blits":
+        if a.get("number") is not None:
+            spec = f"#{int(a['number'])}"
+        elif a.get("from") is not None:
+            spec = str(int(a["from"]))
+            if a.get("to") is not None:
+                spec += f"-{int(a['to'])}"
+        else:
+            raise ToolError("blits needs number (an episode) or from (and to)")
+        line = f"stats blits {spec} max={int(a.get('count') or 200)}"
+        return _text(_cmd(line, port, timeout=600))
     if action == "export":
         if not a.get("path"):
             raise ToolError("export needs path")

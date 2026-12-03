@@ -7,6 +7,9 @@
  */
 
 #include "frame_stats_profile_ui.h"
+#include "frame_stats_phases.h"
+#include "frame_stats_calls.h"
+#include "frame_stats_calls_ui.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -70,6 +73,9 @@ typedef struct {
     double *inBasePct;  /* per address in in[]: its share around the episode */
     char (*desc)[128];  /* per address: source line or instruction, filled when first shown */
     unsigned char *descDone;
+    int haveWaterfall;  /* the slowest game frame's loop pass cut at the phase markers */
+    frame_stats_waterfall_t waterfall;
+    char waterfallNote[200];
 } fspu_prof_t;
 
 typedef struct {
@@ -105,7 +111,7 @@ static const char *fspu_menuText[FSPU_MENU_ITEMS] = {
 };
 static const char *fspu_groupText[FRAME_STATS_PROFILE_GROUPS] = { "function", "label", "line", "address" };
 
-enum { FSPU_BTN_EPISODES, FSPU_BTN_GROUP, FSPU_BTN_SORT, FSPU_BUTTONS };
+enum { FSPU_BTN_EPISODES, FSPU_BTN_GROUP, FSPU_BTN_SORT, FSPU_BTN_CALLS, FSPU_BUTTONS };
 
 static struct {
     e9ui_window_t *host;
@@ -472,6 +478,7 @@ fspu_freeProf(fspu_prof_t *p)
     free(p->groups);
     free(p->blockLo);
     free(p->blockHi);
+    frame_stats_waterfallFree(&p->waterfall);
     free(p);
 }
 
@@ -526,6 +533,14 @@ fspu_profile(const frame_stats_episode_t *ep)
     p->baseFrom = bFrom;
     p->baseTo = bTo;
     fspu_prepare(p);
+    /* the phase waterfall of its slowest game frame (when the game marks its phases, or PC markers are set) */
+    char spec[32];
+    uint64_t wFrom = 0, wTo = 0;
+    int unusedEpisode = 0;
+    snprintf(spec, sizeof(spec), "%llu", (unsigned long long)ep->worstFrame);
+    if (frame_stats_waterfallResolve(spec, &wFrom, &wTo, &unusedEpisode, p->waterfallNote, sizeof(p->waterfallNote))) {
+        p->haveWaterfall = frame_stats_waterfall(wFrom, wTo, NULL, &p->waterfall, p->waterfallNote, sizeof(p->waterfallNote));
+    }
     return p;
 }
 
@@ -1023,6 +1038,69 @@ fspu_compareDelta(const void *a, const void *b)
     return x->delta < y->delta ? 1 : (x->delta > y->delta ? -1 : 0);
 }
 
+/* The phases of the slowest game frame's loop pass: a bar each on a raster-line axis, frame starts in red. */
+static void
+fspu_drawWaterfall(fspu_panel_t *pn, const frame_stats_waterfall_t *wf)
+{
+    char v[200];
+    double over = wf->lines - (double)wf->linesPerFrame;
+    if (over > 0.0) {
+        snprintf(v, sizeof(v), "%s pass: %.0f lines, %.1f ms, %.0f past one frame", wf->loopName, wf->lines, wf->ms, over);
+    } else {
+        snprintf(v, sizeof(v), "%s pass: %.0f lines, %.1f ms", wf->loopName, wf->lines, wf->ms);
+    }
+    fspu_panelLine(pn, "Phases", v, over > 0.0 ? fspu_worse : fspu_plain);
+    double axis = wf->count ? wf->phases[wf->count - 1].end : wf->lines;
+    if (axis < (double)wf->linesPerFrame) {
+        axis = (double)wf->linesPerFrame;
+    }
+    SDL_Renderer *r = pn->ctx->renderer;
+    int msW = fspu_textWidth(pn->ctx, "00.00 ms ");
+    int x0 = pn->area.x + pn->labelW;
+    int barW = pn->area.x + pn->area.w - x0 - msW - e9ui_scale_px(pn->ctx, 6);
+    int shown = 0;
+    for (int p = 0; p < wf->count && shown < 12; ++p) {
+        const frame_stats_phase_t *ph = &wf->phases[p];
+        if (pn->y + pn->th > pn->area.y + pn->area.h) {
+            break;
+        }
+        char name[64];
+        snprintf(name, sizeof(name), "  %s", ph->name);
+        for (size_t len = strlen(name); len > 3 && fspu_textWidth(pn->ctx, name) > pn->labelW - e9ui_scale_px(pn->ctx, 6);) {
+            name[--len] = '\0';   /* fits the label column */
+        }
+        fspu_text(pn->ctx, name, pn->area.x, pn->y, ph->crossedVbl ? (SDL_Color){ 255, 215, 90, 255 } : fspu_plain, 0);
+        if (barW > 20) {
+            int bh = pn->th / 2, by = pn->y + (pn->th - bh) / 2 - e9ui_scale_px(pn->ctx, 2);
+            SDL_SetRenderDrawColor(r, 40, 40, 48, 255);
+            SDL_Rect track = { x0, by, barW, bh };
+            SDL_RenderFillRect(r, &track);
+            int a = (int)((double)barW * ph->start / axis), b = (int)((double)barW * ph->end / axis);
+            SDL_Rect bar = { x0 + a, by, b - a < 1 ? 1 : b - a, bh };
+            if (ph->crossedVbl) {
+                SDL_SetRenderDrawColor(r, 255, 215, 90, 255);
+            } else {
+                SDL_SetRenderDrawColor(r, 124, 196, 255, 255);
+            }
+            SDL_RenderFillRect(r, &bar);
+            SDL_SetRenderDrawColor(r, 255, 60, 60, 255);
+            for (int f = 1; (double)(f * wf->linesPerFrame) < axis; ++f) {
+                int fx = x0 + (int)((double)barW * (double)(f * wf->linesPerFrame) / axis);
+                SDL_RenderDrawLine(r, fx, by - 2, fx, by + bh + 1);
+            }
+            snprintf(v, sizeof(v), "%.2f ms", ph->ms);
+            fspu_text(pn->ctx, v, pn->area.x + pn->area.w - e9ui_scale_px(pn->ctx, 4), pn->y, fspu_plain, 1);
+        }
+        pn->y += pn->th;
+        shown++;
+    }
+    if (wf->count > shown) {
+        snprintf(v, sizeof(v), "  (%d more: stats waterfall %llu lists them all)", wf->count - shown,
+                 (unsigned long long)wf->passFrame);
+        fspu_panelLine(pn, NULL, v, fspu_dimmed);
+    }
+}
+
 static void
 fspu_drawPanel(e9ui_context_t *ctx, SDL_Rect area)
 {
@@ -1132,6 +1210,13 @@ fspu_drawPanel(e9ui_context_t *ctx, SDL_Rect area)
 
     /* the profile: what grew most */
     const fspu_prof_t *p = e->prof;
+    if (p && p->haveWaterfall) {
+        fspu_drawWaterfall(&pn, &p->waterfall);
+        fspu_panelGap(&pn);
+    } else if (p && p->waterfallNote[0] && frame_stats_phases_pcCount() > 0) {
+        fspu_panelLine(&pn, "Phases", p->waterfallNote, fspu_dimmed);
+        fspu_panelGap(&pn);
+    }
     if (!p) {
         fspu_panelLine(&pn, "CPU time", "open the episode (its arrow) to profile it", fspu_dimmed);
     } else {
@@ -1226,7 +1311,12 @@ fspu_render(e9ui_component_t *self, e9ui_context_t *ctx)
     snprintf(label, sizeof(label), "Group: %s", fspu_groupText[fspu.group]);
     x += fspu_button(ctx, FSPU_BTN_GROUP, label, x, y, th) + pad / 2;
     snprintf(label, sizeof(label), "Sort: %s", fspu.sortByChange ? "change" : "time during");
-    (void)fspu_button(ctx, FSPU_BTN_SORT, label, x, y, th);
+    x += fspu_button(ctx, FSPU_BTN_SORT, label, x, y, th) + pad / 2;
+    if (fspu_findEpisode(fspu.selected) >= 0 && frame_stats_callsAvailable()) {
+        (void)fspu_button(ctx, FSPU_BTN_CALLS, "Calls: slowest frame", x, y, th);
+    } else {
+        fspu.button[FSPU_BTN_CALLS] = (SDL_Rect){ 0, 0, 0, 0 };
+    }
     fspu_text(ctx, "arrow: profile  click: details  right-click: options", area.x + area.w - pad, y, dim, 1);
     y += th + pad;
 
@@ -1461,6 +1551,19 @@ fspu_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_event_t
         if (SDL_PointInRect(&pt, &fspu.button[FSPU_BTN_SORT])) {
             fspu.sortByChange = !fspu.sortByChange;
             fspu_resortAll();
+            return 1;
+        }
+        if (fspu.button[FSPU_BTN_CALLS].w > 0 && SDL_PointInRect(&pt, &fspu.button[FSPU_BTN_CALLS])) {
+            /* the selected episode's slowest game frame, routine by routine */
+            char spec[32], err[200];
+            uint64_t from = 0, to = 0;
+            int ep = 0;
+            snprintf(spec, sizeof(spec), "#%d", fspu.selected);
+            if (frame_stats_callsResolve(spec, 0, &from, &to, &ep, err, sizeof(err))) {
+                (void)frame_stats_calls_ui_open(from, to, ep);
+            } else {
+                debug_error("calls: %s", err);
+            }
             return 1;
         }
     }

@@ -21,6 +21,9 @@
 #include "frame_stats.h"
 #include "frame_stats_episodes.h"
 #include "frame_stats_profile.h"
+#include "frame_stats_blits.h"
+#include "frame_stats_phases.h"
+#include "frame_stats_calls.h"
 #include "libretro_host.h"
 #include "machine.h"
 #include "state_buffer.h"
@@ -46,7 +49,19 @@ typedef struct {
     int haveProfileBase;
     uint64_t baseFrom, baseTo;
     char profileNote[160];
+    int haveBlits;              /* the slowest game frame's blits */
+    frame_stats_blit_list_t blits;
+    char blitNote[160];
+    int haveWaterfall;          /* the slowest game frame's loop pass cut at the phase markers */
+    frame_stats_waterfall_t waterfall;
+    char waterfallNote[200];
+    int haveCalls, haveCallsBase;   /* time per routine in the slowest game frame, and in a normal one */
+    frame_stats_calls_t calls, callsBase;
+    char callsNote[200];
 } frame_stats_report_ep_t;
+
+#define FRAME_STATS_REPORT_BLIT_GROUPS 10
+#define FRAME_STATS_REPORT_BLIT_LIST 200
 
 /* ------------------------------------------------------------------------ */
 /* small writers                                                            */
@@ -269,6 +284,253 @@ frame_stats_report_jsonPair(FILE *fp, const char *name, double base, double in)
     fprintf(fp, ",\"%s\":[%.2f,%.2f]", name, base, in);
 }
 
+#define FRAME_STATS_REPORT_TOP_CALLS 20
+
+static void
+frame_stats_report_callsJson(FILE *fp, const frame_stats_calls_t *c, const frame_stats_calls_t *base, int haveBase)
+{
+    fprintf(fp, ",\"calls\":{\"from\":%llu,\"to\":%llu,\"ms\":%.3f,\"routines\":%d", (unsigned long long)c->from,
+            (unsigned long long)c->to, (double)c->total / c->clocksPerLine * c->lineMs, c->fnCount);
+    if (haveBase) {
+        fprintf(fp, ",\"normal_frames\":[%llu,%llu],\"normal_ms\":%.3f", (unsigned long long)base->from,
+                (unsigned long long)base->to, (double)base->total / base->clocksPerLine * base->lineMs);
+    }
+    fputs(",\"functions\":[", fp);
+    int *order = (int *)malloc((size_t)(c->fnCount ? c->fnCount : 1) * sizeof(int));
+    int n = order ? frame_stats_callsByInclusive(c, order, c->fnCount) : 0, shown = 0;
+    for (int i = 0; i < n && shown < FRAME_STATS_REPORT_TOP_CALLS; ++i) {
+        const frame_stats_call_fn_t *fn = &c->fns[order[i]];
+        if (fn->inclusive == 0 && fn->calls == 0) {
+            continue;
+        }
+        fprintf(fp, "%s{\"name\":", shown ? "," : "");
+        frame_stats_report_json(fp, fn->name);
+        fprintf(fp, ",\"incl_ms\":%.3f,\"self_ms\":%.3f,\"calls\":%u", (double)fn->inclusive / c->clocksPerLine * c->lineMs,
+                (double)fn->self / c->clocksPerLine * c->lineMs, fn->calls);
+        if (haveBase) {
+            fprintf(fp, ",\"normal_ms\":%.3f",
+                    (double)frame_stats_callsInclusiveOf(base, fn->name, NULL) / base->clocksPerLine * base->lineMs);
+        }
+        fputc('}', fp);
+        shown++;
+    }
+    free(order);
+    fputs("]}", fp);
+}
+
+static void
+frame_stats_report_callsHtml(FILE *fp, const frame_stats_calls_t *c, const frame_stats_calls_t *base, int haveBase)
+{
+    double ms = (double)c->total / c->clocksPerLine * c->lineMs;
+    fprintf(fp, "<div class=\"muted\">time per routine in the slowest game frame (video frames %llu-%llu, %.2f ms)",
+            (unsigned long long)c->from, (unsigned long long)c->to, ms);
+    if (haveBase) {
+        fprintf(fp, " against a normal one (frames %llu-%llu, %.2f ms)", (unsigned long long)base->from,
+                (unsigned long long)base->to, (double)base->total / base->clocksPerLine * base->lineMs);
+    }
+    fputs("</div>\n<table><tr><th>routine</th><th>incl ms</th><th>self ms</th><th>calls</th>", fp);
+    fputs(haveBase ? "<th>normal ms</th><th>change</th></tr>\n" : "<th>% of the frame</th></tr>\n", fp);
+    int *order = (int *)malloc((size_t)(c->fnCount ? c->fnCount : 1) * sizeof(int));
+    int n = order ? frame_stats_callsByInclusive(c, order, c->fnCount) : 0, shown = 0;
+    for (int i = 0; i < n && shown < FRAME_STATS_REPORT_TOP_CALLS; ++i) {
+        const frame_stats_call_fn_t *fn = &c->fns[order[i]];
+        if (fn->inclusive == 0 && fn->calls == 0) {
+            continue;
+        }
+        double inc = (double)fn->inclusive / c->clocksPerLine * c->lineMs;
+        fputs("<tr><td>", fp);
+        frame_stats_report_html(fp, fn->name);
+        fprintf(fp, "</td><td>%.2f</td><td>%.2f</td><td>%u</td>", inc, (double)fn->self / c->clocksPerLine * c->lineMs, fn->calls);
+        if (haveBase) {
+            double b = (double)frame_stats_callsInclusiveOf(base, fn->name, NULL) / base->clocksPerLine * base->lineMs;
+            double d = inc - b;
+            fprintf(fp, "<td>%.2f</td><td%s>%+.2f</td></tr>\n", b, d >= 1.0 ? " class=\"up\"" : (d <= -1.0 ? " class=\"down\"" : ""), d);
+        } else {
+            fprintf(fp, "<td>%.1f</td></tr>\n", c->total ? 100.0 * (double)fn->inclusive / (double)c->total : 0.0);
+        }
+        shown++;
+    }
+    free(order);
+    fputs("</table><div class=\"muted\">incl: with what it called; self: on its own; interrupts are their own rows</div>\n", fp);
+}
+
+static void
+frame_stats_report_waterfallJson(FILE *fp, const frame_stats_waterfall_t *wf)
+{
+    fprintf(fp, ",\"waterfall\":{\"from\":%llu,\"to\":%llu,\"loop\":", (unsigned long long)wf->from, (unsigned long long)wf->to);
+    frame_stats_report_json(fp, wf->loopName);
+    fprintf(fp, ",\"passes\":%d,\"pass_frame\":%llu,\"lines\":%.1f,\"ms\":%.3f,\"video_frames\":%.3f,\"lines_over_one_frame\":%.1f,"
+                "\"phases\":[",
+            wf->passes, (unsigned long long)wf->passFrame, wf->lines, wf->ms, wf->frames,
+            wf->lines - (double)wf->linesPerFrame);
+    for (int p = 0; p < wf->count; ++p) {
+        const frame_stats_phase_t *ph = &wf->phases[p];
+        fprintf(fp, "%s{\"name\":", p ? "," : "");
+        frame_stats_report_json(fp, ph->name);
+        fprintf(fp, ",\"start\":%.1f,\"end\":%.1f,\"ms\":%.3f,\"blits\":%u,\"blit_words\":%u,\"blit_dma_cycles\":%u,"
+                    "\"ints\":[%u,%u,%u],\"crossed_vbl\":%s}",
+                ph->start, ph->end, ph->ms, ph->blits, ph->blitWords, ph->blitCycles, ph->intAcks[0], ph->intAcks[1],
+                ph->intAcks[2], ph->crossedVbl ? "true" : "false");
+    }
+    fputs("]}", fp);
+}
+
+static void
+frame_stats_report_waterfallHtml(FILE *fp, const frame_stats_waterfall_t *wf)
+{
+    double over = wf->lines - (double)wf->linesPerFrame;
+    fputs("<div class=\"muted\">phases of the longest pass of ", fp);
+    frame_stats_report_html(fp, wf->loopName);
+    fprintf(fp, " (frame %llu): %.0f lines, %.2f ms = %.2f video frames", (unsigned long long)wf->passFrame, wf->lines, wf->ms,
+            wf->frames);
+    if (over > 0.0) {
+        fprintf(fp, ", <b>%.0f lines past one frame</b>", over);
+    }
+    fputs("</div>\n", fp);
+    /* the axis: from line 0 of the pass's first frame to its end, frame boundaries marked */
+    double axis = wf->phases && wf->count ? wf->phases[wf->count - 1].end : wf->lines;
+    if (axis < (double)wf->linesPerFrame) {
+        axis = (double)wf->linesPerFrame;
+    }
+    fputs("<table><tr><th>phase</th><th>lines</th><th>ms</th><th>blits</th><th>words</th><th>blit DMA</th><th>ints</th>"
+          "<th style=\"width:260px\">on the raster</th></tr>\n", fp);
+    for (int p = 0; p < wf->count; ++p) {
+        const frame_stats_phase_t *ph = &wf->phases[p];
+        fputs("<tr><td>", fp);
+        frame_stats_report_html(fp, ph->name);
+        fprintf(fp, "</td><td>%.0f-%.0f</td><td>%.2f</td><td>%u</td><td>%u</td><td>%u</td><td>%u/%u/%u</td><td>", ph->start,
+                ph->end, ph->ms, ph->blits, ph->blitWords, ph->blitCycles, ph->intAcks[0], ph->intAcks[1], ph->intAcks[2]);
+        fputs("<svg width=\"260\" height=\"12\" style=\"display:block\">", fp);
+        for (int f = 1; (double)(f * wf->linesPerFrame) < axis; ++f) {
+            double x = 260.0 * (double)(f * wf->linesPerFrame) / axis;
+            fprintf(fp, "<line x1=\"%.1f\" x2=\"%.1f\" y1=\"0\" y2=\"12\" stroke=\"#ff3c3c\" stroke-opacity=\".7\"/>", x, x);
+        }
+        double x0 = 260.0 * ph->start / axis, w = 260.0 * (ph->end - ph->start) / axis;
+        fprintf(fp, "<rect x=\"%.1f\" y=\"2\" width=\"%.1f\" height=\"8\" fill=\"%s\"/></svg></td></tr>\n", x0, w < 1.0 ? 1.0 : w,
+                ph->crossedVbl ? "#ffd75a" : "#7cc4ff");
+    }
+    fputs("</table><div class=\"muted\">lines count from line 0 of the pass's first frame; red: a new frame begins; yellow: "
+          "the phase crossed it; ints: vertical blank/copper/blitter interrupts acknowledged</div>\n", fp);
+}
+
+static void
+frame_stats_report_blitTotals(const frame_stats_blit_list_t *list, uint32_t *words, uint32_t *repeats)
+{
+    *words = 0;
+    *repeats = 0;
+    for (size_t i = 0; i < list->count; ++i) {
+        *words += frame_stats_blitWords(&list->blits[i]);
+        *repeats += list->blits[i].repeatOf ? 1u : 0u;
+    }
+}
+
+static void
+frame_stats_report_blitsJson(FILE *fp, const frame_stats_blit_list_t *list)
+{
+    uint32_t words = 0, repeats = 0;
+    frame_stats_report_blitTotals(list, &words, &repeats);
+    fprintf(fp, ",\"blits\":{\"from\":%llu,\"to\":%llu,\"count\":%zu,\"words\":%u,\"dma_cycles\":%u,\"dma_ms\":%.3f,"
+                "\"repeats\":%u,\"estimated\":%s,\"groups\":[",
+            (unsigned long long)list->from, (unsigned long long)list->to, list->count, words, list->dmaSlots,
+            frame_stats_blitMicros(list->dmaSlots) / 1000.0, repeats, list->estimated ? "true" : "false");
+    frame_stats_blit_group_t groups[FRAME_STATS_REPORT_BLIT_GROUPS];
+    int ng = frame_stats_blitGroups(list, groups, FRAME_STATS_REPORT_BLIT_GROUPS);
+    for (int g = 0; g < ng; ++g) {
+        char who[128];
+        frame_stats_blitWho(groups[g].pc, groups[g].copper, who, sizeof(who));
+        fprintf(fp, "%s{\"who\":", g ? "," : "");
+        frame_stats_report_json(fp, who);
+        fprintf(fp, ",\"pc\":\"0x%06X\",\"copper\":%s,\"count\":%u,\"words\":%u,\"dma_cycles\":%u,\"repeats\":%u}",
+                (unsigned)groups[g].pc, groups[g].copper ? "true" : "false", groups[g].count, groups[g].words,
+                groups[g].dmaSlots, groups[g].repeats);
+    }
+    fputs("],\"list\":[", fp);
+    size_t shown = list->count < FRAME_STATS_REPORT_BLIT_LIST ? list->count : FRAME_STATS_REPORT_BLIT_LIST;
+    for (size_t i = 0; i < shown; ++i) {
+        const frame_stats_blit_t *b = &list->blits[i];
+        char ch[8], who[128];
+        frame_stats_blitChannels(b, ch, sizeof(ch));
+        frame_stats_blitWho(b->pc, b->copper, who, sizeof(who));
+        fprintf(fp, "%s{\"frame\":%llu,\"line\":%u,\"who\":", i ? "," : "", (unsigned long long)b->frame, (unsigned)b->line);
+        frame_stats_report_json(fp, who);
+        fprintf(fp, ",\"pc\":\"0x%06X\",\"width\":%u,\"height\":%u,\"channels\":\"%s\",\"minterm\":\"%02X\",\"bltcon1\":\"%04X\","
+                    "\"d\":\"0x%06X\",\"dma_cycles\":%u",
+                (unsigned)b->pc, (unsigned)b->width, (unsigned)b->height, ch, (unsigned)(b->con0 & 0xFFu), (unsigned)b->con1,
+                (unsigned)b->pt[3], b->dmaSlots);
+        if (b->repeatOf) {
+            fprintf(fp, ",\"repeat_of\":%u", (unsigned)b->repeatOf);
+        }
+        fputc('}', fp);
+    }
+    fputs("]}", fp);
+}
+
+static void
+frame_stats_report_blitsHtml(FILE *fp, const frame_stats_blit_list_t *list)
+{
+    uint32_t words = 0, repeats = 0;
+    frame_stats_report_blitTotals(list, &words, &repeats);
+    fprintf(fp, "<div class=\"muted\">blits in the slowest game frame (video frames %llu-%llu): %zu blits, %u words, "
+                "%u blitter DMA cycles%s (%.2f ms)%s</div>\n",
+            (unsigned long long)list->from, (unsigned long long)list->to, list->count, words, list->dmaSlots,
+            list->estimated ? " estimated (words x channels: the blitter is not cycle-exact in this configuration)" : "",
+            frame_stats_blitMicros(list->dmaSlots) / 1000.0, repeats ? "" : ", no repeats");
+    if (repeats) {
+        fprintf(fp, "<div class=\"lead\">%u blit%s repeated an earlier one for the same picture (same D, size and BLTCON)</div>\n",
+                repeats, repeats == 1 ? "" : "s");
+    }
+    frame_stats_blit_group_t groups[FRAME_STATS_REPORT_BLIT_GROUPS];
+    int ng = frame_stats_blitGroups(list, groups, FRAME_STATS_REPORT_BLIT_GROUPS);
+    if (ng > 0) {
+        fputs("<table><tr><th>blits started by</th><th>blits</th><th>WxH words</th><th>words</th><th>DMA cycles</th><th>ms</th>"
+              "<th>repeats</th></tr>\n", fp);
+        for (int g = 0; g < ng; ++g) {
+            char who[128], size[48];
+            frame_stats_blitWho(groups[g].pc, groups[g].copper, who, sizeof(who));
+            if (groups[g].minW == groups[g].maxW && groups[g].minH == groups[g].maxH) {
+                snprintf(size, sizeof(size), "%ux%u", groups[g].minW, groups[g].minH);
+            } else {
+                snprintf(size, sizeof(size), "%u-%u x %u-%u", groups[g].minW, groups[g].maxW, groups[g].minH, groups[g].maxH);
+            }
+            fputs("<tr><td>", fp);
+            frame_stats_report_html(fp, who);
+            fprintf(fp, "</td><td>%u</td><td>%s</td><td>%u</td><td>%u</td><td>%.2f</td><td%s>%u</td></tr>\n", groups[g].count,
+                    size, groups[g].words, groups[g].dmaSlots, frame_stats_blitMicros(groups[g].dmaSlots) / 1000.0,
+                    groups[g].repeats ? " class=\"up\"" : "", groups[g].repeats);
+        }
+        fputs("</table>\n", fp);
+    }
+    if (list->count == 0) {
+        return;
+    }
+    size_t shown = list->count < FRAME_STATS_REPORT_BLIT_LIST ? list->count : FRAME_STATS_REPORT_BLIT_LIST;
+    fprintf(fp, "<details><summary class=\"muted\">every blit, in order (%zu)</summary><table><tr><th>#</th><th>frame</th>"
+                "<th>line</th><th>WxH</th><th>ch</th><th>mt</th><th>D</th><th>DMA cycles</th><th>started by</th><th></th></tr>\n",
+            list->count);
+    for (size_t i = 0; i < shown; ++i) {
+        const frame_stats_blit_t *b = &list->blits[i];
+        char ch[8], who[128], note[48] = "";
+        frame_stats_blitChannels(b, ch, sizeof(ch));
+        frame_stats_blitWho(b->pc, b->copper, who, sizeof(who));
+        if (b->carried) {
+            snprintf(note, sizeof(note), "started earlier");
+        } else if (b->repeatOf) {
+            snprintf(note, sizeof(note), "repeats #%u", (unsigned)b->repeatOf);
+        }
+        fprintf(fp, "<tr><td>%zu</td><td>%llu</td><td>%u</td><td>%ux%u</td><td>%s</td><td>%02X</td><td>$%06X</td><td>%u</td><td>",
+                i + 1, (unsigned long long)b->frame, (unsigned)b->line, (unsigned)b->width, (unsigned)b->height, ch,
+                (unsigned)(b->con0 & 0xFFu), (unsigned)b->pt[3], b->dmaSlots);
+        frame_stats_report_html(fp, who);
+        fprintf(fp, "</td><td%s>%s</td></tr>\n", b->repeatOf ? " class=\"up\"" : "", note);
+    }
+    fputs("</table>", fp);
+    if (shown < list->count) {
+        fprintf(fp, "<div class=\"muted\">the first %zu (stats blits %llu-%llu all lists every one)</div>", shown,
+                (unsigned long long)list->from, (unsigned long long)list->to);
+    }
+    fputs("</details>\n", fp);
+}
+
 static int
 frame_stats_report_writeJson(const char *path, frame_stats_report_ep_t *eps, int count, uint64_t lo, uint64_t hi,
                              int usual, double videoFps, const char *shotsDir)
@@ -285,7 +547,7 @@ frame_stats_report_writeJson(const char *path, frame_stats_report_ep_t *eps, int
         if (r) {
             frames++;
             flips += r->flip;
-            if (r->flip && r->updateFrames > (unsigned)usual && r->updateFrames <= 50) {
+            if (r->flip && r->updateFrames > (unsigned)usual && r->updateFrames <= frame_stats_pauseFrames()) {
                 slow++;
             }
             for (int k = 0; k < FRAME_STATS_OWNERS; ++k) {
@@ -450,6 +712,19 @@ frame_stats_report_writeJson(const char *path, frame_stats_report_ep_t *eps, int
         if (e->profileNote[0]) {
             fprintf(fp, ",\"profile_note\":");
             frame_stats_report_json(fp, e->profileNote);
+        }
+        if (e->haveBlits) {
+            frame_stats_report_blitsJson(fp, &e->blits);
+        }
+        if (e->blitNote[0]) {
+            fprintf(fp, ",\"blits_note\":");
+            frame_stats_report_json(fp, e->blitNote);
+        }
+        if (e->haveWaterfall) {
+            frame_stats_report_waterfallJson(fp, &e->waterfall);
+        }
+        if (e->haveCalls) {
+            frame_stats_report_callsJson(fp, &e->calls, &e->callsBase, e->haveCallsBase);
         }
         fputc('}', fp);
     }
@@ -646,6 +921,29 @@ frame_stats_report_writeHtml(const char *path, frame_stats_report_ep_t **ranked,
             frame_stats_report_html(fp, e->profileNote);
             fputs("</div>\n", fp);
         }
+        if (e->haveWaterfall) {
+            frame_stats_report_waterfallHtml(fp, &e->waterfall);
+        }
+        if (e->haveCalls) {
+            frame_stats_report_callsHtml(fp, &e->calls, &e->callsBase, e->haveCallsBase);
+        } else if (e->callsNote[0]) {
+            fputs("<div class=\"muted\">routines: ", fp);
+            frame_stats_report_html(fp, e->callsNote);
+            fputs("</div>\n", fp);
+        }
+        if (e->waterfallNote[0]) {
+            fputs("<div class=\"muted\">phases: ", fp);
+            frame_stats_report_html(fp, e->waterfallNote);
+            fputs("</div>\n", fp);
+        }
+        if (e->haveBlits) {
+            frame_stats_report_blitsHtml(fp, &e->blits);
+        }
+        if (e->blitNote[0]) {
+            fputs("<div class=\"muted\">blits: ", fp);
+            frame_stats_report_html(fp, e->blitNote);
+            fputs("</div>\n", fp);
+        }
         fputs("</div><div>", fp);
         if (e->shot[0]) {
             char shotPath[PATH_MAX];
@@ -746,7 +1044,9 @@ frame_stats_writeReport(const char *path, const frame_stats_report_options_t *op
     snprintf(shotsName, sizeof(shotsName), "%s", slash);
     int wantShots = options ? options->shots : 0;
     int wantProfile = options ? options->profile : 0;
-    if (total && (wantShots > 0 || wantProfile > 0)) {
+    int wantBlits = options ? options->blits : 0;
+    int wantCalls = options ? options->calls : 0;
+    if (total && (wantShots > 0 || wantProfile > 0 || wantBlits > 0 || wantCalls > 0)) {
         state_buffer_info_t info;
         state_buffer_getInfo(&info);
         if (info.rollingPaused || info.count < 2) {
@@ -773,6 +1073,37 @@ frame_stats_writeReport(const char *path, const frame_stats_report_options_t *op
                         if (!frame_stats_report_saveShot(file)) {
                             e->shot[0] = '\0';
                         }
+                    }
+                }
+                if (r < wantBlits && inHistory && libretro_host_amiga_getCustomRegs()) {
+                    uint64_t bFrom = 0, bTo = 0;
+                    if (frame_stats_gameFrameRange(e->ep.worstFrame, &bFrom, &bTo) && bFrom >= info.oldestFrameNo) {
+                        e->haveBlits = frame_stats_captureBlits(bFrom, bTo, &e->blits, e->blitNote, sizeof(e->blitNote));
+                        /* the phase waterfall, when the game marks its phases (or PC markers are set) */
+                        int marked = frame_stats_phases_pcCount() > 0;
+                        for (size_t m = 0; e->haveBlits && !marked && m < e->blits.markCount; ++m) {
+                            marked = e->blits.marks[m].kind == FRAME_STATS_MARK_WRITE;
+                        }
+                        if (marked) {
+                            uint64_t wFrom = bFrom > info.oldestFrameNo ? bFrom - 1 : bFrom;
+                            uint64_t wTo = bTo < info.newestFrameNo && bTo - wFrom + 1 < FRAME_STATS_BLITS_MAX_FRAMES ? bTo + 1 : bTo;
+                            e->haveWaterfall = frame_stats_waterfall(wFrom, wTo, NULL, &e->waterfall, e->waterfallNote,
+                                                                     sizeof(e->waterfallNote));
+                        }
+                    }
+                }
+                if (r < wantCalls && inHistory && frame_stats_callsAvailable()) {
+                    char spec[32];
+                    uint64_t cFrom = 0, cTo = 0;
+                    int ep = 0;
+                    snprintf(spec, sizeof(spec), "#%d", e->number);
+                    if (frame_stats_callsResolve(spec, 0, &cFrom, &cTo, &ep, e->callsNote, sizeof(e->callsNote))) {
+                        e->haveCalls = frame_stats_captureCalls(cFrom, cTo, &e->calls, e->callsNote, sizeof(e->callsNote));
+                    }
+                    char bErr[200];
+                    if (e->haveCalls && frame_stats_callsResolve(spec, 1, &cFrom, &cTo, &ep, bErr, sizeof(bErr)) &&
+                        cFrom >= info.oldestFrameNo) {
+                        e->haveCallsBase = frame_stats_captureCalls(cFrom, cTo, &e->callsBase, bErr, sizeof(bErr));
                     }
                 }
                 if (r < wantProfile) {
@@ -827,6 +1158,12 @@ frame_stats_writeReport(const char *path, const frame_stats_report_options_t *op
     snprintf(htmlPath, sizeof(htmlPath), "%s.html", base);
     int ok = frame_stats_report_writeJson(jsonPath, eps, total, lo, hi, usual, videoFps, shotsName) &&
              frame_stats_report_writeHtml(htmlPath, ranked, eps, total, lo, hi, usual, videoFps, shotsPath);
+    for (int i = 0; i < total; ++i) {
+        frame_stats_blitListFree(&eps[i].blits);
+        frame_stats_waterfallFree(&eps[i].waterfall);
+        frame_stats_callsFree(&eps[i].calls);
+        frame_stats_callsFree(&eps[i].callsBase);
+    }
     free(eps);
     free(ranked);
     if (!ok) {
