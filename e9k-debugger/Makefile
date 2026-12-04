@@ -127,7 +127,7 @@ MINIZ_SRC = deps/miniz/miniz.c
 MINIZ_OBJ = $(BUILD_DIR)/deps/miniz/miniz.o
 W64_MINIZ_OBJ = $(W64_BUILD_DIR)/deps/miniz/miniz.o
 
-E9UI_SRCS=e9ui_textbox.c e9ui_data_edit.c e9ui_text_cache.c e9ui_text_select.c e9ui_text.c e9ui_scroll.c e9ui_scrollbar.c e9ui_step_buttons.c e9ui.c e9ui_split.c e9ui_split_stack.c e9ui_stack.c\
+E9UI_SRCS=e9ui_textbox.c e9ui_data_edit.c e9ui_text_cache.c e9ui_text_select.c e9ui_text.c e9ui_scroll.c e9ui_scrollbar.c e9ui_step_buttons.c e9ui.c e9ui_split.c e9ui_dock.c e9ui_split_stack.c e9ui_stack.c\
 	  e9ui_image.c e9ui_box.c e9ui_hstack.c e9ui_button.c e9ui_checkbox.c e9ui_flow.c e9ui_header_flow.c e9ui_spacer.c e9ui_vspacer.c e9ui_separator.c\
           e9ui_badge.c e9ui_overlay.c e9ui_center.c e9ui_fileselect.c e9ui_labeled_textbox.c e9ui_labeled_checkbox.c e9ui_labeled_select.c e9ui_range_bar.c e9ui_seek_bar.c e9ui_slider.c e9ui_event.c \
 	  e9ui_theme.c e9ui_link.c e9ui_modal.c e9ui_child.c e9ui_window.c 

@@ -3135,6 +3135,7 @@ e9ui_shutdown(void)
   e9ui_fpsFrames = 0;
   e9ui_fpsValue = 0.0f;
   e9ui_split_resetCursors();
+  e9ui_dock_resetCursors();
   e9ui_split_stack_resetCursors();
   e9ui_box_resetCursors();
   e9ui_shutdownHostUi(&e9ui->ctx);

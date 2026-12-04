@@ -147,6 +147,16 @@ fetches a frame each vblank while the window or remote wants it. Remote `audio o
 call), `audio mute <0-3> [on|off]` (MCP `e9k_chipset action=audio|audio_mute`); `make-amiga-test-adf.py --audio` plays
 a square wave on channel 0 (period 428 = C-2, 8287 Hz PAL).
 
+Docking: the main window's panes sit in an `e9ui_dock` (`e9ui/e9ui_dock.c`, built in `ui_build`): splits and tab groups
+over panels with short ids (reg, src, con, emu, stk, mem, brk, hot, chk, trn), saved per system as
+`comp.dock.layout.<system>.<n>`; the layout text is described in `e9ui_dock.h`. `emu` is fixed. Panels move by dragging
+their titlebar or tab; right-click one to float, dock, hide or show panels or reset. Floating panels are overlay windows
+whose body is a proxy (the panel stays the dock's child). Console `layout [reset|show|hide|float|dock <id>|set <text>]`.
+Tool windows (any `e9ui_window`: AUDIO, Stats, ...) dock as panels `w_<title>` (`layout dock w_frame_statistics`): the dock
+observes windows opening and closing (`e9ui_windowSetObserver`), hides a docked window and shows its body in a box; a
+closed one leaves a placeholder, so reopening it docks it again. Remote `layout` (same arguments; replies the text and every panel's `where`: docked,
+floating, hidden, window, closed; MCP `e9k_layout`), checked by remote_test's "window layout" group.
+
 Protocol and command reference: `e9k-debugger/docs/remote-control.md`.
 `tools/make-md-test-rom.py out.bin` writes a BIOS-free Mega Drive test ROM for checking the interface.
 

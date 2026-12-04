@@ -7,7 +7,9 @@ assistants, and adds time-travel debugging and a slowdown chart to the GUI.
 
 Most of it is new files: about 10,000 lines. Changes to existing debugger files come to about 300 added and 26
 removed lines in 19 files; the Amiga core gets about 45 lines in 6 files. Part 7 (the Amiga AUDIO window) adds
-about 2,000 lines of new files, about 120 lines in 9 existing debugger files and about 55 in 3 core files.
+about 2,000 lines of new files, about 120 lines in 9 existing debugger files and about 55 in 3 core files. Part 8
+(docking) is a new e9ui file of about 3,000 lines, about 25 lines added to `e9ui_box.c/.h`, about 85 to
+`e9ui_window.c/.h`, and about 110 changed lines in `ui.c`, `console_cmd.c`, `e9ui.c/.h` and the Makefile.
 
 **What changes without opting in:** inputs are always logged in memory, and the core fixes change how pauses,
 breakpoint stops and state loads count frames. Part 6 (real-time pacing) is a fix and is always on: the
@@ -24,6 +26,7 @@ control and frame statistics do nothing until switched on.
 | 5. Frame statistics | Per-frame bus use by owner and the rate the picture changes, in a chart window; slowdown log, blit lists, phase waterfall, per-frame call trees; PAL and NTSC | part 1 | `emu_ami.c`, `amiga_custom_log.c`, `libretro_host.c`, console table; `ami9000`: `newcpu.c` (one hook), `e9k_debug.c` |
 | 6. Real-time pacing | No slowdown or audio dropouts while the UI is busy; `looptime` console command | nothing (`remote.h` hook when part 3 is present) | `runtime.c`, `libretro_host.c`, `e9ui.c/.h`, console table |
 | 7. Amiga AUDIO window | The Neo Geo AUDIO window for Paula: channel meters with volume, period, Hz, note, DMA and sample address; output levels and spectrum; channel mutes; remote `audio` | nothing (remote command when part 3 is present) | `emu_ami.c`, `target_amiga.c`, `target_amiga_stub.c`, `amiga_custom_ui_audio.c/.h`, `config.c`, `debugger.c`, `Makefile`, `e9k-lib.h`; `ami9000`: `audio.c`, `libretro-core.c`, `Makefile.common` |
+| 8. Docking | The panes between the toolbar and the status bar become a dock: splits with grips and tab groups; drag panels by titlebar or tab, float them in overlay windows, hide, show, reset; tool windows dock as panels too; saved per system; `layout` console and remote command | nothing (the remote command when part 3 is present) | `ui.c`, `console_cmd.c`, `e9ui.c/.h`, `e9ui_box.c/.h`, `e9ui_window.c/.h`, `Makefile` |
 
 Parts 1, 2, and 1 with 5 were each built on a clean upstream `77a20a1` (build only; they are tested together).
 
@@ -327,6 +330,48 @@ over a frame (channel registers, peaks, samples) and starts the next. The struct
 `audio mute <0-3> [on|off]`; MCP `e9k_chipset action=audio|audio_mute`. `make-amiga-test-adf.py --audio` plays a
 known square wave on channel 0 (period 428, C-2, 8287 Hz on PAL, volume 64), and the tests check its registers,
 rate, note, level, loops (518 a second), that it is on the left only, and that muting silences it.
+
+## 8. Docking
+
+Everything between the toolbar and the status bar is one `e9ui_dock` (`e9ui/e9ui_dock.c/.h`): a tree of splits (side by
+side or stacked, any number of children, a grip between each pair) and tab groups (panels sharing a place, with a tab
+strip when there are two or more). The panels are the old boxes, unchanged: registers, source, console (now with the
+prompt under it), the emulator view (fixed: it cannot be left out), stack, memory, breakpoints, and the profiler
+hotspots, checkpoints and trainer, which share one tab group instead of three thin rows.
+
+- The arrangement is a short text, saved per system as `comp.dock.layout.<system>.<n>` (in pieces of 200 characters,
+  since a settings value is at most 255): `H(...)` side by side, `V(...)` stacked, shares in thousandths,
+  `T<active>(id,...)` a tab group. The default rebuilds today's layout:
+  `H(700:V(200:reg,800:V(660:src,340:H(600:con,400:emu))),300:V(500:stk,300:mem,100:brk,100:T0(hot,chk,trn)))`.
+- Unknown ids are dropped and panels a saved layout leaves out join its last tab group, so adding a panel later does
+  not break saved layouts; a layout that does not parse, or lacks the emulator, falls back to the default.
+- A collapsed box in a stacked split keeps its collapsed height, as with `e9ui_split`. All panels stay children of the
+  dock, so `e9ui_findById`, focus, fullscreen and the boxes' own saved state work as before; the old split ratios
+  (`upper`, `src_console`, `gdb_geo`, `left_right`, `right`) are no longer read.
+- Moving: drag a panel's titlebar or tab. Over another panel, its edges put the panel beside it (half its space) and
+  its middle or tab strip adds it as a tab; the dock's outer edges put it along the whole side (a quarter). A blue
+  rectangle shows where it will go, and its name follows the pointer. A plain click on a titlebar still collapses
+  the box. Splits inside splits of the same direction merge, so the tree stays flat.
+- Right-click a titlebar or tab: Float or Dock it, Hide it (not the emulator), Show any hidden panel (it joins the last
+  tab group), Reset layout. Hidden panels are saved after a `/` in the layout text.
+- Floating: the panel moves into an overlay window (`e9ui_window`, like AUDIO or Stats) where it was. The window's body
+  is a small proxy that lays out, draws and passes events to the panel, which stays the dock's child, so
+  `e9ui_findById`, saving and the panels' own settings work unchanged, and closing all overlay windows cannot destroy
+  it (the panel docks again). Drag the panel's own titlebar inside the window over the dock to dock it; closing the
+  window hides the panel. Floating windows are saved as `|id:x,y,w,h` after the layout and reopen on start.
+- Console `layout` prints the layout and the panel ids; `layout reset|show|hide|float|dock <id>|set <text>`.
+- Tool windows (AUDIO, Stats, Chipset Log, MORE DETAIL, FRAME CALLS, any `e9ui_window`) can be docked too, with no
+  change to their code: the dock watches every overlay window that opens or closes (`e9ui_windowSetObserver`), and a
+  docked window stays open but hidden (`e9ui_windowSetHidden`) while a panel (a box titled with the window's title over
+  a view that lays out, draws and passes events to the window's body) shows it in the dock. Its id is `w_` and the
+  title (`w_frame_statistics`). Right-click: Undock (the window shows again) or Close (the window closes); the menu
+  also lists open tool windows to Dock. Closing a docked tool window leaves a placeholder that keeps its place, so
+  reopening it later (the button, or `stats window`) puts it straight back in its tab; the placeholder takes no space
+  and has no tab meanwhile, and is saved with the layout.
+- `e9ui_window.c` gets the observer, `e9ui_windowGetTitle`, `e9ui_windowGetBody`, `e9ui_windowSetHidden` and
+  `e9ui_windowRequestClose`; `e9ui_windowCloseTopOverlay` (Escape) skips hidden windows.
+- `e9ui_box_getTitlebarRects` (new, in `e9ui_box.c`) tells the dock where a box's titlebar and fullscreen button are.
+- Remote `layout` (same arguments as the console command) replies the layout text and every panel (id, title, where: docked, floating, hidden, window, closed), through `ui_layoutRun` / `ui_layoutPanel` in `ui.c`; MCP `e9k_layout`; remote_test's "window layout" group and a stats-window check in the Amiga statistics group.
 
 ## Small fixes found along the way
 

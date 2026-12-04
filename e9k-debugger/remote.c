@@ -769,6 +769,7 @@ remote_cmdHelp(void)
         "customlog on|off / customlog [filter] [source=copper|cpu] [max=N] - every custom register write last frame",
         "audio on|off | audio | audio mute <0-3> [on|off] - Amiga Paula: per channel level, volume, period, Hz, note, DMA/CPU, "
         "sample address; output levels (the frames since the last audio call); channel mutes",
+        "layout [reset|show|hide|float|dock <id>|set <text>] - the window layout (dock): its text and every panel (id, title, docked/floating/hidden/window/closed); tool windows are w_<title>",
         "log                          - console output since the last log call",
         "quit                         - exit the debugger",
     };
@@ -2285,6 +2286,46 @@ remote_cmdAudio(int argc, char **argv)
             remote_strAppendJsonString(&s, sym);
         }
         remote_strAppend(&s, "}");
+    }
+    remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+/* layout [reset | show|hide|float|dock <id> | set <text>]: the dock arrangement (as the console command), with every
+ * panel's state. */
+static void
+remote_cmdLayout(int argc, char **argv)
+{
+    char err[2200];
+    if (!ui_layoutRun(argc, argv, err, sizeof(err))) {
+        remote_replyError(err);
+        return;
+    }
+    char text[2048];
+    if (!ui_layoutText(text, sizeof(text))) {
+        remote_replyError("no layout");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"layout\":");
+    remote_strAppendJsonString(&s, text);
+    remote_strAppend(&s, ",\"panels\":[");
+    int first = 1;
+    for (int i = 0; i < ui_layoutPanelCount(); i++) {
+        ui_layout_panel_t p;
+        if (!ui_layoutPanel(i, &p)) {
+            continue;
+        }
+        remote_strAppend(&s, first ? "{\"id\":" : ",{\"id\":");
+        first = 0;
+        remote_strAppendJsonString(&s, p.id ? p.id : "");
+        remote_strAppend(&s, ",\"title\":");
+        remote_strAppendJsonString(&s, p.title ? p.title : "");
+        /* a closed tool window keeps its place in the tree as a placeholder: "closed" */
+        const char *where = p.hidden ? "hidden" : (p.tool && !p.open) ? "closed" : p.floating ? "floating" :
+                            p.docked ? "docked" : "window";
+        remote_strAppendf(&s, ",\"where\":\"%s\",\"fixed\":%s,\"tool\":%s,\"open\":%s}", where,
+                          p.fixed ? "true" : "false", p.tool ? "true" : "false", p.open ? "true" : "false");
     }
     remote_strAppend(&s, "]");
     remote_sendReply(&s);
@@ -3963,6 +4004,8 @@ remote_handleLine(char *line)
         remote_cmdCheckpoints(argc, argv);
     } else if (strcmp(cmd, "audio") == 0) {
         remote_cmdAudio(argc, argv);
+    } else if (strcmp(cmd, "layout") == 0) {
+        remote_cmdLayout(argc, argv);
     } else if (strcmp(cmd, "custom") == 0) {
         remote_cmdCustom(argc, argv);
     } else if (strcmp(cmd, "copper") == 0) {

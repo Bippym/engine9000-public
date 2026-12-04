@@ -67,3 +67,7 @@ e9ui_box_setChild(e9ui_component_t *box, e9ui_component_t *child, e9ui_context_t
 void
 e9ui_box_resetCursors(void);
 
+
+/* The titlebar of a box (and its fullscreen button, zero-sized when it has none); 0 when comp is not a box with one. */
+int
+e9ui_box_getTitlebarRects(e9ui_component_t *box, e9ui_context_t *ctx, SDL_Rect *titleRect, SDL_Rect *fullscreenRect);

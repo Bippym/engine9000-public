@@ -172,3 +172,24 @@ e9ui_windowResolveStateOpenRect(const e9ui_context_t *ctx,
 
 int
 e9ui_windowDispatchKeydown(e9ui_component_t *root, e9ui_context_t *ctx, const e9ui_event_t *ev);
+
+/* For hosts that show a window's body elsewhere (e9ui_dock): told when a window opens (opened 1) and before it closes
+ * (0); one observer. */
+typedef void (*e9ui_window_observer_t)(e9ui_window_t *window, int opened, void *user);
+
+void
+e9ui_windowSetObserver(e9ui_window_observer_t observer, void *user);
+
+const char *
+e9ui_windowGetTitle(const e9ui_window_t *window);
+
+e9ui_component_t *
+e9ui_windowGetBody(const e9ui_window_t *window);
+
+/* Hide the window itself (its body is shown elsewhere) or show it again. */
+void
+e9ui_windowSetHidden(e9ui_window_t *window, int hidden);
+
+/* Close as its close button does (the owner's close callback runs). */
+void
+e9ui_windowRequestClose(e9ui_window_t *window);

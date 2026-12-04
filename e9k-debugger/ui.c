@@ -20,6 +20,7 @@
 #include <strings.h>
 
 #include "ui.h"
+#include "e9ui_dock.h"
 #include "aux_window.h"
 #include "breakpoints.h"
 #include "clipboard.h"
@@ -65,6 +66,111 @@
 
 static e9ui_component_t *ui_source_panes[2];
 static e9ui_component_t *ui_compRegisters = NULL;
+static e9ui_component_t *ui_dock = NULL;
+
+int
+ui_layoutRun(int argc, char **argv, char *err, size_t errLen)
+{
+    if (err && errLen) {
+        err[0] = '\0';
+    }
+    if (!ui_dock) {
+        snprintf(err, errLen, "no dock");
+        return 0;
+    }
+    if (argc < 2) {
+        return 1;
+    }
+    if (strcmp(argv[1], "reset") == 0) {
+        e9ui_dock_resetLayout(ui_dock);
+    } else if (argc >= 3 && (strcmp(argv[1], "show") == 0 || strcmp(argv[1], "hide") == 0)) {
+        if (!e9ui_dock_showPanel(ui_dock, argv[2], strcmp(argv[1], "show") == 0)) {
+            snprintf(err, errLen, "cannot %s '%s' (unknown id, or the fixed emulator view)", argv[1], argv[2]);
+            return 0;
+        }
+    } else if (argc >= 3 && (strcmp(argv[1], "float") == 0 || strcmp(argv[1], "dock") == 0)) {
+        if (!e9ui_dock_floatPanel(ui_dock, argv[2], strcmp(argv[1], "float") == 0)) {
+            snprintf(err, errLen, "cannot %s '%s' (unknown id, the fixed emulator view, or a closed tool window)",
+                     argv[1], argv[2]);
+            return 0;
+        }
+    } else if (argc >= 3 && strcmp(argv[1], "set") == 0) {
+        if (!e9ui_dock_setLayout(ui_dock, argv[2])) {
+            snprintf(err, errLen, "does not parse, or leaves out the emulator: %s", argv[2]);
+            return 0;
+        }
+        if (e9ui->ctx.onSplitChanged) {
+            e9ui->ctx.onSplitChanged(&e9ui->ctx, ui_dock, 0.0f);
+        }
+    } else {
+        snprintf(err, errLen, "usage: layout [reset|show|hide|float|dock <id>|set <text>]");
+        return 0;
+    }
+    return 1;
+}
+
+int
+ui_layoutText(char *out, size_t cap)
+{
+    return ui_dock && out && cap ? e9ui_dock_getLayout(ui_dock, out, cap) : 0;
+}
+
+int
+ui_layoutPanelCount(void)
+{
+    return ui_dock ? e9ui_dock_panelCount(ui_dock) : 0;
+}
+
+int
+ui_layoutPanel(int index, ui_layout_panel_t *out)
+{
+    if (!ui_dock || !out) {
+        return 0;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!e9ui_dock_panelInfo(ui_dock, index, &out->id, &out->title, &out->hidden, &out->fixed)) {
+        return 0;
+    }
+    e9ui_dock_panelState(ui_dock, index, &out->floating, &out->tool, &out->open, &out->docked);
+    return 1;
+}
+
+/* Console: layout | layout reset | layout show|hide|float|dock <id> | layout set <text> */
+int
+ui_layoutCommand(int argc, char **argv)
+{
+    char err[2200];
+    if (!ui_layoutRun(argc, argv, err, sizeof(err))) {
+        debug_error("layout: %s", err);
+        return 0;
+    }
+    char text[2048];
+    if (ui_layoutText(text, sizeof(text))) {
+        debug_printf("layout: %s", text);
+    }
+    char line[1024];
+    size_t len = 0;
+    line[0] = '\0';
+    for (int i = 0; i < ui_layoutPanelCount(); i++) {
+        ui_layout_panel_t p;
+        if (!ui_layoutPanel(i, &p)) {
+            continue;
+        }
+        const char *note = p.fixed ? " (fixed)" : p.hidden ? " (hidden)" : p.floating ? " (floating)" :
+                           (p.tool && !p.open) ? " (closed)" : (p.tool && !p.docked) ? " (window)" : "";
+        int n = snprintf(line + len, sizeof(line) - len, "%s%s=%s%s", len ? ", " : "", p.id, p.title ? p.title : "", note);
+        if (n < 0 || (size_t)n >= sizeof(line) - len) {
+            break;
+        }
+        len += (size_t)n;
+    }
+    debug_printf("layout panels: %s", line);
+    return 1;
+}
+
+/* Today's layout: registers over source over console | emulator on the left, stack, memory, breakpoints and the
+ * profiler/trainer tabs on the right. Shares are thousandths (e9ui_dock.h). */
+#define UI_DOCK_DEFAULT_LAYOUT     "H(700:V(200:reg,800:V(660:src,340:H(600:con,400:emu))),300:V(500:stk,300:mem,100:brk,100:T0(hot,chk,trn)))"
 static e9ui_component_t *ui_btnDebugProcessor = NULL;
 static e9ui_component_t *ui_btnContinue = NULL;
 static e9ui_component_t *ui_btnPause = NULL;
@@ -1523,11 +1629,6 @@ ui_build(void)
     comp_libretro_box->persist_id = "libretro_box";
     e9ui_box_setTitlebar(comp_libretro_box, target->name, "assets/icons/game.png");
 
-    e9ui_component_t *comp_gdb_geo = e9ui_split_makeComponent(comp_console_box, comp_libretro_box, e9ui_orient_horizontal, 0.60f, 6);
-    e9ui_split_setId(comp_gdb_geo, "gdb_geo");
-    e9ui_component_t *comp_split = e9ui_split_makeComponent(comp_sources_box, comp_gdb_geo, e9ui_orient_vertical, 0.66f, 6);
-
-    e9ui_split_setId(comp_split, "src_console");
     e9ui_component_t *comp_prompt = prompt_makeComponent();
     e9ui_setDisableVariable(comp_prompt, machine_getRunningState(debugger.machine), 1);
     e9ui->prompt = comp_prompt;
@@ -1768,8 +1869,6 @@ ui_build(void)
     e9ui_component_t *comp_registers_box = e9ui_box_make(comp_registers);
     comp_registers_box->persist_id = "registers_box";
     e9ui_box_setTitlebar(comp_registers_box, "Registers", "assets/icons/registers.png");
-    e9ui_component_t *comp_upper_split = e9ui_split_makeComponent(comp_registers_box, comp_split, e9ui_orient_vertical, 0.20f, 6);
-    e9ui_split_setId(comp_upper_split, "upper");
 
     // Build right-hand column: stack (top), memory (middle), breakpoints (bottom), vertically resizable
     e9ui_component_t *comp_stack_panel = stack_makeComponent();
@@ -1836,27 +1935,32 @@ ui_build(void)
     comp_profile_box->persist_id = "profile_box";
     e9ui_box_setTitlebar(comp_profile_box, "Profiler Hotspots", "assets/icons/hotspots.png");
 
-    e9ui_component_t *comp_right_stack = e9ui_split_stack_make();
-    e9ui_split_stack_setId(comp_right_stack, "right");
-    e9ui_split_stack_addPanel(comp_right_stack, comp_stack_box, "stack_box", 0.50f);
-    e9ui_split_stack_addPanel(comp_right_stack, comp_memory_box, "memory_box", 0.30f);
-    e9ui_split_stack_addPanel(comp_right_stack, comp_breakpoints_box, "breakpoints_box", 0.10f);
-    e9ui_split_stack_addPanel(comp_right_stack, comp_profile_checkpoints_box, "profile_checkpoints_box", 0.05f);
-    e9ui_split_stack_addPanel(comp_right_stack, comp_profile_box, "profile_box", 0.05f);
-    e9ui_split_stack_addPanel(comp_right_stack, comp_trainer_box, "trainer_box", 0.05f);
-
-    // Left column: source/console with prompt below
-    e9ui_component_t *comp_left_col = e9ui_stack_makeVertical();
-    e9ui_stack_addFlex(comp_left_col, comp_upper_split);
-    // Add top border above the prompt area
+    // The console panel: the console with the prompt under it
+    e9ui_component_t *comp_console_panel = e9ui_stack_makeVertical();
+    e9ui_stack_addFlex(comp_console_panel, comp_console_box);
     e9ui_component_t *prompt_box = e9ui_box_make(comp_prompt);
     e9ui_box_setBorder(prompt_box, E9UI_BORDER_TOP, (SDL_Color){70,70,70,255}, 1);
-    e9ui_stack_addFixed(comp_left_col, prompt_box);
-    // Left-right split between left column and new right column
-    e9ui_component_t *comp_lr = e9ui_split_makeComponent(comp_left_col, comp_right_stack, e9ui_orient_horizontal, 0.70f, 6);
-    e9ui_split_setId(comp_lr, "left_right");
+    e9ui_stack_addFixed(comp_console_panel, prompt_box);
 
-    e9ui_stack_addFlex(comp_stack, comp_lr);
+    // Everything between the toolbar and the status bar is a dock (e9ui_dock.h): panels in splits and tab groups,
+    // arranged by a saved layout per system. The emulator view must stay in it.
+    e9ui_component_t *comp_dock = e9ui_dock_make();
+    comp_dock->persist_id = "dock";
+    ui_dock = comp_dock;
+    e9ui_dock_addPanel(comp_dock, "reg", "Registers", comp_registers_box, 0);
+    e9ui_dock_addPanel(comp_dock, "src", "Source", comp_sources_box, 0);
+    e9ui_dock_addPanel(comp_dock, "con", "Console", comp_console_panel, 0);
+    e9ui_dock_addPanel(comp_dock, "emu", target->name, comp_libretro_box, 1);
+    e9ui_dock_addPanel(comp_dock, "stk", "Stack", comp_stack_box, 0);
+    e9ui_dock_addPanel(comp_dock, "mem", "Memory", comp_memory_box, 0);
+    e9ui_dock_addPanel(comp_dock, "brk", "Breakpoints", comp_breakpoints_box, 0);
+    e9ui_dock_addPanel(comp_dock, "hot", "Hotspots", comp_profile_box, 0);
+    e9ui_dock_addPanel(comp_dock, "chk", "Checkpoints", comp_profile_checkpoints_box, 0);
+    e9ui_dock_addPanel(comp_dock, "trn", "Trainer", comp_trainer_box, 0);
+    e9ui_dock_setLayoutKey(comp_dock, target->name);
+    e9ui_dock_setDefaultLayout(comp_dock, UI_DOCK_DEFAULT_LAYOUT);
+
+    e9ui_stack_addFlex(comp_stack, comp_dock);
     e9ui_component_t *comp_status_bar = status_bar_make();
     e9ui_stack_addFixed(comp_stack, comp_status_bar);
     e9ui->root = comp_stack;

@@ -818,3 +818,26 @@ e9ui_box_setChild(e9ui_component_t *box, e9ui_component_t *child, e9ui_context_t
         e9ui_child_add(box, child, 0);
     }
 }
+
+int
+e9ui_box_getTitlebarRects(e9ui_component_t *box, e9ui_context_t *ctx, SDL_Rect *titleRect, SDL_Rect *fullscreenRect)
+{
+    if (!box || !box->name || strcmp(box->name, "e9ui_box") != 0 || !box->state) {
+        return 0;
+    }
+    e9ui_box_state_t *st = (e9ui_box_state_t*)box->state;
+    int titleH = e9ui_box_titlebarHeight(st, ctx);
+    if (titleH <= 0) {
+        return 0;
+    }
+    SDL_Rect t = { box->bounds.x, box->bounds.y, box->bounds.w, titleH };
+    if (titleRect) {
+        *titleRect = t;
+    }
+    if (fullscreenRect) {
+        if (!e9ui_box_getFullscreenButtonRect(st, ctx, t, fullscreenRect)) {
+            *fullscreenRect = (SDL_Rect){ 0, 0, 0, 0 };
+        }
+    }
+    return 1;
+}

@@ -19,6 +19,7 @@
 #include "e9ui_context.h"
 #include "e9ui_stack.h"
 #include "e9ui_split.h"
+#include "e9ui_dock.h"
 #include "e9ui_split_stack.h"
 #include "e9ui_image.h"
 #include "e9ui_box.h"

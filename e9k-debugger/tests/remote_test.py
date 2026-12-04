@@ -589,6 +589,18 @@ def test_amiga_stats(c, work, kickstarts, kickstart_file):
         c.check("stats: console record", any("recording (statistics" in l for l in out), str(out))
         out = c.ok("console stats keep", "console stats keep 60").get("output", [])
         c.check("stats: console keep reports memory", any("keeping 3000 frames" in l and "MB" in l for l in out), str(out))
+
+        # the chart window as a dock panel (tool windows are w_<title>)
+        def stats_panel():
+            return next((p for p in c.cmd("layout").get("panels", []) if p.get("id") == "w_frame_statistics"), {})
+        c.ok("stats window", "console stats window")
+        p = stats_panel()
+        c.check("layout: the stats window is a tool panel", p.get("tool") is True and p.get("where") == "window", str(p))
+        r = c.ok("layout dock w_frame_statistics", "layout dock w_frame_statistics")
+        c.check("layout: the stats window docked", stats_panel().get("where") == "docked" and
+                "w_frame_statistics" in r.get("layout", ""), r.get("layout"))
+        c.ok("layout float w_frame_statistics", "layout float w_frame_statistics")
+        c.check("layout: the stats window undocked", stats_panel().get("where") == "window", str(stats_panel()))
     finally:
         e9k_remote.stop(c.port)
 
@@ -894,6 +906,59 @@ def test_amiga_source(c, work, kickstarts, kickstart_file):
         e9k_remote.stop(c.port)
 
 
+def test_layout(c, work):
+    """The window layout (dock) through the remote layout command."""
+    rom = os.path.join(work, "counter.bin")
+    write_rom(rom)
+    e9k_remote.launch(["--megadrive", "--rom", rom], port=c.port, headless=True)
+    try:
+        def where(r, pid):
+            return next((p.get("where") for p in r.get("panels", []) if p.get("id") == pid), None)
+
+        r = c.ok("layout", "layout")
+        default = r.get("layout", "")
+        ids = [p.get("id") for p in r.get("panels", [])]
+        c.check("layout: the default panels", all(i in ids for i in
+                ("reg", "src", "con", "emu", "stk", "mem", "brk", "hot", "chk", "trn")), str(ids))
+        c.check("layout: emulator fixed and docked", any(p.get("id") == "emu" and p.get("fixed") and
+                p.get("where") == "docked" for p in r.get("panels", [])), str(r.get("panels")))
+        c.check("layout: text names every docked panel", all(i in default for i in ("reg", "emu", "T0(hot,chk,trn)")),
+                default)
+
+        r = c.ok("layout hide mem", "layout hide mem")
+        c.check("hide: mem hidden, saved after /", where(r, "mem") == "hidden" and "/mem" in r.get("layout", ""),
+                r.get("layout"))
+        r = c.ok("layout show mem", "layout show mem")
+        c.check("show: mem docked again", where(r, "mem") == "docked" and "/" not in r.get("layout", ""),
+                r.get("layout"))
+
+        r = c.ok("layout float stk", "layout float stk")
+        c.check("float: stk in its own window", where(r, "stk") == "floating" and "|stk:" in r.get("layout", ""),
+                r.get("layout"))
+        r = c.ok("layout dock stk", "layout dock stk")
+        c.check("dock: stk docked again", where(r, "stk") == "docked" and "|" not in r.get("layout", ""),
+                r.get("layout"))
+
+        text = "H(500:V(500:emu,500:con),500:T1(reg,src,stk,mem,brk,hot,chk,trn))"
+        r = c.ok("layout set", f"layout set {text}")
+        c.check("set: the layout as given", r.get("layout") == text, r.get("layout"))
+
+        c.check("set: bad text refused", c.cmd("layout set H(500:reg").get("ok") is False)
+        c.check("set: leaving out the emulator refused", c.cmd("layout set V(500:reg,500:src)").get("ok") is False)
+        c.check("hide: the emulator refused", c.cmd("layout hide emu").get("ok") is False)
+        c.check("show: unknown id refused", c.cmd("layout show nosuchpanel").get("ok") is False)
+        c.check("layout: unknown action refused", c.cmd("layout sideways").get("ok") is False)
+        c.check("layout: unchanged by refusals", c.ok("layout again", "layout").get("layout") == text)
+
+        r = c.ok("console layout", "console layout")
+        c.check("console layout prints it", any(text in line for line in r.get("output", [])), str(r.get("output")))
+
+        r = c.ok("layout reset", "layout reset")
+        c.check("reset: the default layout", r.get("layout") == default, r.get("layout"))
+    finally:
+        e9k_remote.stop(c.port)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=9123)
@@ -910,7 +975,8 @@ def main():
               ("time travel", lambda: test_time_travel(c, work)),
               ("exact replay", lambda: test_replay_megadrive(c, work)),
               ("input journal", lambda: test_input_journal(c, work)),
-              ("smoke baseline", lambda: test_smoke(c, work))]
+              ("smoke baseline", lambda: test_smoke(c, work)),
+              ("window layout", lambda: test_layout(c, work))]
     if opts.kickstarts:
         groups.append(("Amiga source level", lambda: test_amiga_source(c, work, opts.kickstarts, opts.kickstart_file)))
         groups.append(("Amiga exact frames and replay", lambda: test_amiga_exact(c, work, opts.kickstarts, opts.kickstart_file)))

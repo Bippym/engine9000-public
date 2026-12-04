@@ -101,3 +101,32 @@ ui_finalizeMainWindow(e9ui_context_t *ctx,
                       SDL_Renderer *renderer,
                       int wantW,
                       int wantH);
+
+/* Console "layout": the dock arrangement, show/hide panels, reset, set. */
+int
+ui_layoutCommand(int argc, char **argv);
+
+/* The same for the remote "layout" command. ui_layoutRun does one action (argv as the console's: "layout",
+ * "reset" | "show|hide|float|dock <id>" | "set <text>"; none: nothing) and returns 1, or 0 with a reason in err. */
+typedef struct ui_layout_panel {
+    const char *id;
+    const char *title;
+    int hidden;
+    int fixed;
+    int floating;
+    int tool;
+    int open;
+    int docked;
+} ui_layout_panel_t;
+
+int
+ui_layoutRun(int argc, char **argv, char *err, size_t errLen);
+
+int
+ui_layoutText(char *out, size_t cap);
+
+int
+ui_layoutPanelCount(void);
+
+int
+ui_layoutPanel(int index, ui_layout_panel_t *out);

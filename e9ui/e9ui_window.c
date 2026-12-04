@@ -59,6 +59,10 @@ struct e9ui_window
     int closeOnEscape;
 };
 
+/* told when an overlay window opens or closes (the dock uses it to take tool windows in) */
+static e9ui_window_observer_t e9ui_window_observer = NULL;
+static void *e9ui_window_observerUser = NULL;
+
 static SDL_Cursor *e9ui_window_overlayCursorArrow = NULL;
 static SDL_Cursor *e9ui_window_overlayCursorHand = NULL;
 static SDL_Cursor *e9ui_window_overlayCursorMove = NULL;
@@ -1082,6 +1086,9 @@ e9ui_windowOpen(e9ui_window_t *window,
     if (ctx->blockingWindowOpened) {
         ctx->blockingWindowOpened(ctx);
     }
+    if (e9ui_window_observer) {
+        e9ui_window_observer(window, 1, e9ui_window_observerUser);
+    }
     return 1;
 }
 
@@ -1090,6 +1097,9 @@ e9ui_windowClose(e9ui_window_t *window)
 {
     if (!window) {
         return;
+    }
+    if (window->windowComp && e9ui_window_observer) {
+        e9ui_window_observer(window, 0, e9ui_window_observerUser);
     }
     if (window->windowComp && e9ui && e9ui->ctx.window) {
         e9ui_component_t *hostRoot = e9ui_getOverlayHost();
@@ -1187,8 +1197,8 @@ e9ui_windowCloseTopOverlay(void)
         if (!it->child || !it->child->name) {
             continue;
         }
-        if (strcmp(it->child->name, "e9ui_window_overlay") != 0) {
-            continue;
+        if (strcmp(it->child->name, "e9ui_window_overlay") != 0 || e9ui_getHidden(it->child)) {
+            continue;   /* hidden: shown elsewhere (docked) */
         }
         e9ui_window_overlay_state_t *st = (e9ui_window_overlay_state_t *)it->child->state;
         if (st && !st->closeOnEscape) {
@@ -1521,4 +1531,53 @@ e9ui_windowDispatchKeydown(e9ui_component_t *root, e9ui_context_t *ctx, const e9
         return 0;
     }
     return e9ui_window_dispatchEmbeddedKeydownRecursive(root, ctx, ev);
+}
+
+/* --- for hosts that show a window's body elsewhere (e9ui_dock) --- */
+
+void
+e9ui_windowSetObserver(e9ui_window_observer_t observer, void *user)
+{
+    e9ui_window_observer = observer;
+    e9ui_window_observerUser = user;
+}
+
+const char *
+e9ui_windowGetTitle(const e9ui_window_t *window)
+{
+    if (!window || !window->windowComp || !window->windowComp->state) {
+        return NULL;
+    }
+    return ((const e9ui_window_overlay_state_t *)window->windowComp->state)->title;
+}
+
+e9ui_component_t *
+e9ui_windowGetBody(const e9ui_window_t *window)
+{
+    if (!window || !window->windowComp || !window->windowComp->state) {
+        return NULL;
+    }
+    return ((const e9ui_window_overlay_state_t *)window->windowComp->state)->body;
+}
+
+void
+e9ui_windowSetHidden(e9ui_window_t *window, int hidden)
+{
+    if (window && window->windowComp) {
+        e9ui_setHidden(window->windowComp, hidden ? 1 : 0);
+    }
+}
+
+void
+e9ui_windowRequestClose(e9ui_window_t *window)
+{
+    if (!window || !window->windowComp || !window->windowComp->state || !e9ui) {
+        return;
+    }
+    e9ui_window_overlay_state_t *st = (e9ui_window_overlay_state_t *)window->windowComp->state;
+    if (st->onClose) {
+        e9ui_window_overlayNotifyCloseDeferred(&e9ui->ctx, st);
+    } else {
+        e9ui_windowClose(window);
+    }
 }

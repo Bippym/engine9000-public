@@ -314,6 +314,15 @@ TOOLS = [
           {"action": {"type": "string", "enum": ["save", "load"]},
            "path": {"type": "string"}},
           ["action", "path"]),
+    _tool("e9k_layout",
+          "The debugger window's layout (its dock of panels). action=get (default) returns the layout text and every "
+          "panel: id, title, where (docked, floating, hidden, window, closed), fixed, tool. show/hide/float/dock take a "
+          "panel id (reg, src, con, emu, stk, mem, brk, hot, chk, trn, or w_<title> for a tool window such as "
+          "w_frame_statistics; dock puts a window in the last tab group, float undocks it); set takes a layout text "
+          "(grammar in e9ui/e9ui_dock.h); reset restores the default. Saved per system in the run's settings file.",
+          {"action": {"type": "string", "enum": ["get", "show", "hide", "float", "dock", "set", "reset"]},
+           "id": {"type": "string", "description": "Panel id for show/hide/float/dock."},
+           "text": {"type": "string", "description": "Layout text for set (no spaces)."}}),
     _tool("e9k_console",
           "Run a debugger console command and return its output. Commands: break, step, next, "
           "finish, stepi, continue, print <expr>, watch, protect, write, symbols, base, train, "
@@ -1039,14 +1048,28 @@ def t_chipset(a, port):
             flags = (" muted" if c.get("muted") else "") + (" modulates next" if c.get("modulates_next") else "")
             out.append(f"{c['channel']:>2} {c['side']:<5} {c['peak']:>5} {c['volume']:>4} {c['period']:>6} {c['hz']:>8.1f} "
                        f"{c['note']:<4} {feed:<4} {c['loops']:>5} {c['sample']}{sym} {c['length_words']}{flags}")
-        return _text("
-".join(out))
+        return _text("\n".join(out))
     raise ToolError(f"unknown action {action}")
 
 
 def t_state(a, port):
     verb = "savestate" if a["action"] == "save" else "loadstate"
     return _text(_cmd(f"{verb} {_q(os.path.abspath(a['path']))}", port))
+
+
+def t_layout(a, port):
+    action = a.get("action") or "get"
+    if action == "get":
+        return _text(_cmd("layout", port))
+    if action == "reset":
+        return _text(_cmd("layout reset", port))
+    if action == "set":
+        if not a.get("text"):
+            raise ToolError("set needs text")
+        return _text(_cmd(f"layout set {a['text']}", port))
+    if not a.get("id"):
+        raise ToolError(f"{action} needs id")
+    return _text(_cmd(f"layout {action} {a['id']}", port))
 
 
 def t_console(a, port):
@@ -1066,7 +1089,7 @@ HANDLERS = {
     "e9k_screenshot": t_screenshot, "e9k_run": t_run, "e9k_input": t_input,
     "e9k_read": t_read, "e9k_write": t_write, "e9k_regs": t_regs, "e9k_disasm": t_disasm,
     "e9k_breakpoint": t_breakpoint, "e9k_module": t_module, "e9k_profile": t_profile,
-    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_trace": t_trace,"e9k_run_until": t_run_until, "e9k_time_travel": t_time_travel, "e9k_stats": t_stats, "e9k_regression": t_regression, "e9k_state": t_state, "e9k_console": t_console,
+    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_trace": t_trace,"e9k_run_until": t_run_until, "e9k_time_travel": t_time_travel, "e9k_stats": t_stats, "e9k_regression": t_regression, "e9k_state": t_state, "e9k_console": t_console, "e9k_layout": t_layout,
     "e9k_log": t_log, "e9k_command": t_command,
 }
 
