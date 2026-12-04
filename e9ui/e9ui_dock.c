@@ -2198,8 +2198,19 @@ typedef enum e9ui_dock_action {
     e9ui_dock_action_float,
     e9ui_dock_action_dock,
     e9ui_dock_action_close,
-    e9ui_dock_action_reset
+    e9ui_dock_action_reset,
+    e9ui_dock_action_extra
 } e9ui_dock_action_t;
+
+static e9ui_dock_menu_extra_label_fn e9ui_dock_menuExtraLabel = NULL;
+static e9ui_dock_menu_extra_action_fn e9ui_dock_menuExtraAction = NULL;
+
+void
+e9ui_dock_setMenuExtra(e9ui_dock_menu_extra_label_fn label, e9ui_dock_menu_extra_action_fn action)
+{
+    e9ui_dock_menuExtraLabel = label;
+    e9ui_dock_menuExtraAction = action;
+}
 
 typedef struct e9ui_dock_menu_item {
     char label[96];
@@ -2389,6 +2400,8 @@ e9ui_dock_menuHandleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9u
                 e9ui_dock_floatPanel(dock, st->panel[it.panel].id, 0);
             } else if (it.action == e9ui_dock_action_close) {
                 e9ui_dock_showPanel(dock, st->panel[it.panel].id, 0);
+            } else if (it.action == e9ui_dock_action_extra && e9ui_dock_menuExtraAction) {
+                e9ui_dock_menuExtraAction(st->panel[it.panel].id);
             }
         }
         if (it.action == e9ui_dock_action_reset) {
@@ -2490,6 +2503,10 @@ e9ui_dock_menuOpen(e9ui_component_t *dock, e9ui_context_t *ctx, int panel, int x
         }
         if (!pp->tool) {
             e9ui_dock_menuAdd(ms, e9ui_dock_action_hide, panel, !pp->fixed, "Hide %s", pp->title);
+        }
+        const char *extra = e9ui_dock_menuExtraLabel ? e9ui_dock_menuExtraLabel(pp->id) : NULL;
+        if (extra && extra[0]) {
+            e9ui_dock_menuAdd(ms, e9ui_dock_action_extra, panel, 1, "%s", extra);
         }
     }
     int anyHidden = 0;

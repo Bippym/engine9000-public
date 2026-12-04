@@ -110,7 +110,10 @@ TOOLS = [
           ["addr", "hex"]),
     _tool("e9k_regs", "CPU registers for every processor (68000, and Z80 where present)."),
     _tool("e9k_disasm",
-          "Disassemble instructions (from the current PC if addr is omitted).",
+          "Disassemble instructions (from the current PC if addr is omitted). On the Amiga, lines that use a "
+          "custom chip or CIA register end with '; NAME' and what a write does (COLOR00 = red ($F00), "
+          "DMACON: set SPREN), and library calls with the library and function (exec AllocMem(byteSize/d0, "
+          "requirements/d1); 'exec?' when the base register's library is not known).",
           {"addr": {"type": "string", "description": ADDR_DESC},
            "count": {"type": "integer", "description": "Instructions, default 16."}}),
     _tool("e9k_breakpoint",
@@ -503,7 +506,12 @@ def t_disasm(a, port):
     for l in reply.get("lines", []):
         if l.get("label"):
             out.append(f"{l['label']}:")
-        out.append(f"{l['addr']}  {l['text']}")
+        line = f"{l['addr']}  {l['text']}"
+        if l.get("hw"):
+            line += f"    ; {l['hw']}"
+        elif l.get("lib"):
+            line += f"    ; {l['lib']}"
+        out.append(line)
     return _text("\n".join(out))
 
 

@@ -25,6 +25,7 @@
 #include "source.h"
 #include "source_pane.h"
 #include "source_pane_internal.h"
+#include "amiga_hw_names_ui.h"
 #include "source_cpr.h"
 #include "source_z80.h"
 #include "dasm.h"
@@ -2555,6 +2556,10 @@ source_pane_handleEventComp(e9ui_component_t *self, e9ui_context_t *ctx, const e
             if (dx * dx + dy * dy >= slop * slop) {
                 st->gutterPending = 0;
             }
+        }
+        if (st && source_pane_asm_view_isCpuAsmLikeMode(st->viewMode) &&
+            amiga_hw_names_ui_hover(self, ev->motion.x, ev->motion.y)) {
+            return 0;
         }
         source_pane_source_view_updateHoverTooltip(self, ctx, st, ev);
         return 0;

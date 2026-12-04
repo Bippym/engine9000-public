@@ -106,6 +106,16 @@ ui_finalizeMainWindow(e9ui_context_t *ctx,
 int
 ui_layoutCommand(int argc, char **argv);
 
+/* The SOURCE panel: 2 panes side by side (default) or 1 (the left one, full width). Saved by config.c. */
+void
+ui_setSourcePanes(int count);
+
+int
+ui_getSourcePanes(void);
+
+int
+ui_sourcePanesCommand(int argc, char **argv);
+
 /* The same for the remote "layout" command. ui_layoutRun does one action (argv as the console's: "layout",
  * "reset" | "show|hide|float|dock <id>" | "set <text>"; none: nothing) and returns 1, or 0 with a reason in err. */
 typedef struct ui_layout_panel {

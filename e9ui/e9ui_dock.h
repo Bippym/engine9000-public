@@ -78,3 +78,10 @@ e9ui_dock_panelInfo(e9ui_component_t *dock, int index, const char **id, const ch
  * not a placeholder; always 1 for other panels); docked (in the tree). Any pointer may be NULL. */
 int
 e9ui_dock_panelState(e9ui_component_t *dock, int index, int *floating, int *tool, int *open, int *docked);
+
+/* Extra item on a panel's right-click menu: label(id) returns its text, or NULL for none; action(id) runs it. */
+typedef const char *(*e9ui_dock_menu_extra_label_fn)(const char *panelId);
+typedef void (*e9ui_dock_menu_extra_action_fn)(const char *panelId);
+
+void
+e9ui_dock_setMenuExtra(e9ui_dock_menu_extra_label_fn label, e9ui_dock_menu_extra_action_fn action);

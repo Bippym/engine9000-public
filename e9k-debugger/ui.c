@@ -67,6 +67,59 @@
 static e9ui_component_t *ui_source_panes[2];
 static e9ui_component_t *ui_compRegisters = NULL;
 static e9ui_component_t *ui_dock = NULL;
+static e9ui_component_t *ui_sourceSplit = NULL;
+static int ui_sourceSingle = 0;
+
+/* The SOURCE panel's two panes side by side (default), or only the left one with all the width. */
+void
+ui_setSourcePanes(int count)
+{
+    ui_sourceSingle = (count == 1) ? 1 : 0;
+    if (ui_sourceSplit) {
+        e9ui_split_setSingle(ui_sourceSplit, ui_sourceSingle);
+    }
+}
+
+int
+ui_getSourcePanes(void)
+{
+    return ui_sourceSingle ? 1 : 2;
+}
+
+static const char *
+ui_dockMenuExtraLabel(const char *panelId)
+{
+    if (panelId && strcmp(panelId, "src") == 0) {
+        return ui_sourceSingle ? "Two source panes" : "One source pane";
+    }
+    return NULL;
+}
+
+static void
+ui_dockMenuExtraAction(const char *panelId)
+{
+    if (panelId && strcmp(panelId, "src") == 0) {
+        ui_setSourcePanes(ui_sourceSingle ? 2 : 1);
+        config_saveConfig();
+    }
+}
+
+/* Console: srcpanes | srcpanes 1|2 */
+int
+ui_sourcePanesCommand(int argc, char **argv)
+{
+    if (argc >= 2) {
+        if (strcmp(argv[1], "1") != 0 && strcmp(argv[1], "2") != 0) {
+            debug_error("srcpanes: 1 or 2");
+            return 0;
+        }
+        ui_setSourcePanes(atoi(argv[1]));
+        config_saveConfig();
+    }
+    debug_printf("srcpanes: %d (the SOURCE panel shows %s)", ui_getSourcePanes(),
+                 ui_sourceSingle ? "one pane, the left one, with all the width" : "two panes side by side");
+    return 1;
+}
 
 int
 ui_layoutRun(int argc, char **argv, char *err, size_t errLen)
@@ -1617,6 +1670,8 @@ ui_build(void)
     ui_source_panes[0] = comp_source_left;
     ui_source_panes[1] = comp_source_right;
     e9ui_component_t *comp_sources_hs = e9ui_split_makeComponent(comp_source_left, comp_source_right, e9ui_orient_horizontal, 0.50f, 6);
+    ui_sourceSplit = comp_sources_hs;
+    e9ui_split_setSingle(comp_sources_hs, ui_sourceSingle);
     e9ui_component_t *comp_sources_box = e9ui_box_make(comp_sources_hs);
     comp_sources_box->persist_id = "source_box";
     e9ui_box_setTitlebar(comp_sources_box, "SOURCE", "assets/icons/source.png");
@@ -1947,6 +2002,7 @@ ui_build(void)
     e9ui_component_t *comp_dock = e9ui_dock_make();
     comp_dock->persist_id = "dock";
     ui_dock = comp_dock;
+    e9ui_dock_setMenuExtra(ui_dockMenuExtraLabel, ui_dockMenuExtraAction);
     e9ui_dock_addPanel(comp_dock, "reg", "Registers", comp_registers_box, 0);
     e9ui_dock_addPanel(comp_dock, "src", "Source", comp_sources_box, 0);
     e9ui_dock_addPanel(comp_dock, "con", "Console", comp_console_panel, 0);

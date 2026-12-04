@@ -33,6 +33,13 @@ e9ui_split_setRatio(e9ui_component_t *split, float ratio);
 void
 e9ui_split_setId(e9ui_component_t *split, const char *id);
 
+/* Single: only the first child shows, with all the space; the second is hidden (keeps its state) and the grip goes. */
+void
+e9ui_split_setSingle(e9ui_component_t *split, int single);
+
+int
+e9ui_split_isSingle(e9ui_component_t *split);
+
 void
 e9ui_split_resetCursors(void);
 

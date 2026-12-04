@@ -30,6 +30,8 @@
 #include "config.h"
 #include "source_pane.h"
 #include "hex_byte_color.h"
+#include "amiga_hw_names.h"
+#include "amiga_lvo.h"
 #include "hex_convert.h"
 #include "strutil.h"
 
@@ -258,6 +260,39 @@ hotkeys_debuggerOptionHexByteColorsChanged(e9ui_component_t *self, e9ui_context_
     (void)user;
 
     hex_byte_color_setEnabled(selected ? 1 : 0);
+    config_saveConfig();
+}
+
+static void
+hotkeys_debuggerOptionHwNamesChanged(e9ui_component_t *self, e9ui_context_t *ctx, int selected, void *user)
+{
+    (void)self;
+    (void)ctx;
+    (void)user;
+
+    amiga_hw_names_setEnabled(selected ? 1 : 0);
+    config_saveConfig();
+}
+
+static void
+hotkeys_debuggerOptionLibNamesChanged(e9ui_component_t *self, e9ui_context_t *ctx, int selected, void *user)
+{
+    (void)self;
+    (void)ctx;
+    (void)user;
+
+    amiga_lvo_setEnabled(selected ? 1 : 0);
+    config_saveConfig();
+}
+
+static void
+hotkeys_debuggerOptionLibInlineChanged(e9ui_component_t *self, e9ui_context_t *ctx, int selected, void *user)
+{
+    (void)self;
+    (void)ctx;
+    (void)user;
+
+    amiga_lvo_setInline(selected ? 1 : 0);
     config_saveConfig();
 }
 
@@ -1703,6 +1738,18 @@ hotkeys_makeConfigBody(hotkeys_config_modal_state_t *st, e9ui_context_t *ctx)
                                                            hex_byte_color_isEnabled() ? 1 : 0,
                                                            hotkeys_debuggerOptionHexByteColorsChanged,
                                                            NULL);
+        e9ui_component_t *cbHwNames = e9ui_checkbox_make("HW NAMES",
+                                                         amiga_hw_names_isEnabled() ? 1 : 0,
+                                                         hotkeys_debuggerOptionHwNamesChanged,
+                                                         NULL);
+        e9ui_component_t *cbLibNames = e9ui_checkbox_make("LIB NAMES",
+                                                          amiga_lvo_isEnabled() ? 1 : 0,
+                                                          hotkeys_debuggerOptionLibNamesChanged,
+                                                          NULL);
+        e9ui_component_t *cbLibInline = e9ui_checkbox_make("LIB INLINE",
+                                                           amiga_lvo_isInline() ? 1 : 0,
+                                                           hotkeys_debuggerOptionLibInlineChanged,
+                                                           NULL);
         e9ui_component_t *row = e9ui_hstack_make();
         int rowGapPx = e9ui_scale_px(ctx, 8);
         int addedAny = 0;
@@ -1760,6 +1807,30 @@ hotkeys_makeConfigBody(hotkeys_config_modal_state_t *st, e9ui_context_t *ctx)
                 e9ui_hstack_addFixed(row, e9ui_spacer_make(rowGapPx), rowGapPx);
             }
             e9ui_hstack_addFixed(row, cbHexColors, width);
+            addedAny = 1;
+        }
+        if (row && cbHwNames) {
+            int width = hotkeys_checkboxMeasureWidth(cbHwNames, ctx);
+            if (addedAny) {
+                e9ui_hstack_addFixed(row, e9ui_spacer_make(rowGapPx), rowGapPx);
+            }
+            e9ui_hstack_addFixed(row, cbHwNames, width);
+            addedAny = 1;
+        }
+        if (row && cbLibNames) {
+            int width = hotkeys_checkboxMeasureWidth(cbLibNames, ctx);
+            if (addedAny) {
+                e9ui_hstack_addFixed(row, e9ui_spacer_make(rowGapPx), rowGapPx);
+            }
+            e9ui_hstack_addFixed(row, cbLibNames, width);
+            addedAny = 1;
+        }
+        if (row && cbLibInline) {
+            int width = hotkeys_checkboxMeasureWidth(cbLibInline, ctx);
+            if (addedAny) {
+                e9ui_hstack_addFixed(row, e9ui_spacer_make(rowGapPx), rowGapPx);
+            }
+            e9ui_hstack_addFixed(row, cbLibInline, width);
             addedAny = 1;
         }
         if (row && addedAny) {

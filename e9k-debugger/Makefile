@@ -172,7 +172,7 @@ SRCS += input_journal.c time_travel.c console_cmd_history.c step_player.c
 SRCS += module.c console_cmd_module.c
 SRCS += frame_stats.c frame_stats_episodes.c frame_stats_profile.c frame_stats_blits.c frame_stats_phases.c frame_stats_calls.c frame_stats_calls_ui.c frame_stats_profile_ui.c frame_stats_report.c profile_heat.c frame_stats_ui.c console_cmd_stats.c amiga_logger.c amiga_timing.c
 SRCS += loop_timing.c
-SRCS += libretro_host_amiga_audio.c amiga_audio_vis.c
+SRCS += libretro_host_amiga_audio.c amiga_audio_vis.c amiga_hw_names.c amiga_hw_names_ui.c amiga_lvo.c amiga_lvo_table.c
 ifeq ($(E9K_ENABLE_REMOTE),1)
 SRCS += remote.c remote_ui.c
 endif

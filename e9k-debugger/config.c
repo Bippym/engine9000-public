@@ -21,6 +21,9 @@
 #include "debugger.h"
 #include "e9ui.h"
 #include "hex_byte_color.h"
+#include "amiga_hw_names.h"
+#include "amiga_lvo.h"
+#include "ui.h"
 #include "hex_convert.h"
 #include "hotkeys.h"
 #include "neogeo_audio_vis.h"
@@ -186,6 +189,21 @@ config_persistConfig(FILE *f)
     if (!hex_byte_color_isEnabled()) {
         fprintf(f, "comp.config.hex_byte_colors=0\n");
     }
+    if (amiga_hw_names_isEnabled()) {
+        fprintf(f, "comp.config.hw_names=1\n");
+    }
+    if (amiga_lvo_isEnabled()) {
+        fprintf(f, "comp.config.lib_names=1\n");
+    }
+    if (amiga_lvo_isInline()) {
+        fprintf(f, "comp.config.lib_inline=1\n");
+    }
+    if (amiga_lvo_fdDir()[0]) {
+        fprintf(f, "comp.config.lib_fd_dir=%s\n", amiga_lvo_fdDir());
+    }
+    if (ui_getSourcePanes() == 1) {
+        fprintf(f, "comp.config.source_panes=1\n");
+    }
     fprintf(f, "comp.config.transition=%s\n", transition_modeName(e9ui->transition.mode));
     fprintf(f, "comp.config.core_system=%d\n", target->coreIndex);
     hotkeys_persistConfig(f);
@@ -349,6 +367,16 @@ config_loadConfigFile(const char *path)
                 debugger.coreOptionsShowHelp = atoi(value) ? 1 : 0;
             } else if (strcmp(prop, "hex_byte_colors") == 0) {
                 hex_byte_color_setEnabled(atoi(value) ? 1 : 0);
+            } else if (strcmp(prop, "hw_names") == 0) {
+                amiga_hw_names_setEnabled(atoi(value) ? 1 : 0);
+            } else if (strcmp(prop, "lib_names") == 0) {
+                amiga_lvo_setEnabled(atoi(value) ? 1 : 0);
+            } else if (strcmp(prop, "lib_inline") == 0) {
+                amiga_lvo_setInline(atoi(value) ? 1 : 0);
+            } else if (strcmp(prop, "lib_fd_dir") == 0) {
+                amiga_lvo_loadFdDir(value);
+            } else if (strcmp(prop, "source_panes") == 0) {
+                ui_setSourcePanes(atoi(value) == 1 ? 1 : 2);
             } else if (strcmp(prop, "core_system") == 0) {
                 int coreSystem = atoi(value);
                 if (!target_getByIndex(coreSystem)) {

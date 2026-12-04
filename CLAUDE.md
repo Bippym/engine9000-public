@@ -147,6 +147,25 @@ fetches a frame each vblank while the window or remote wants it. Remote `audio o
 call), `audio mute <0-3> [on|off]` (MCP `e9k_chipset action=audio|audio_mute`); `make-amiga-test-adf.py --audio` plays
 a square wave on channel 0 (period 428 = C-2, 8287 Hz PAL).
 
+Amiga hardware register names (`amiga_hw_names.c`: parsing and decoding, no UI; `amiga_hw_names_ui.c`: drawing, hover
+tooltip, console): off by default (settings HW NAMES checkbox, console `hwnames on|off`, saved as `comp.config.hw_names`).
+The disassembly views (asm, sym, hex; not Z80 or copper) draw `; NAME decode` after an instruction that uses $DFF000-$DFF1FE
+or a CIA register ($BFExx1, $BFDxx0; absolute, `(An,$d)` after a `lea $dff000,An` seen earlier in the view, tracked
+until An changes or rts/rte/bra/jmp, `amiga_hw_names_annotateCtx`; else the `== $addr` effective address), the name in the custom chip
+window's colour, a swatch for colours; hover for the description and `amiga_custom_regs_valueTooltipForOffset`'s
+decode. Writes with a known value are decoded (COLORxx, DMACON/INTENA/INTREQ/ADKCON set/clear, BPLCON0/1, BLTCON0/1,
+BLTSIZE, DIW, mods, AUDxPER/VOL/LEN, DSKLEN, copper strobes, `move.l` pointer pairs, CIA ICR/CRA/CRB and PRA bits).
+Remote `disasm` lines carry `hw` on the Amiga whether or not the view shows it. remote_test checks it in the audio group.
+Library calls (`amiga_lvo.c`, table `amiga_lvo_table.c` from `tools/fd2c.py` over the NDK 3.9 .fd files): off by default
+(LIB NAMES checkbox, console `libnames on|off`, `libnames fd <dir>` for more .fd files; `comp.config.lib_names`,
+`lib_fd_dir`, `lib_inline`). `jsr -198(a6)` is drawn `; exec AllocMem(byteSize=#$400, requirements=#MEMF_CHIP)`, each
+argument as the lines before set it (`amiga_lvo_ctx_t.reg`: immediates with MEMF_/MODE_/OFFSET_/lock/SIGBREAKF names,
+lea'd strings, the source register or memory; `byteSize/d0` when unknown); `libnames inline on` (LIB INLINE) also draws
+`jsr (a6,AllocMem)` (`amiga_lvo_rewrite`, via `amiga_hw_names_ui_prepareLine` before each line). The library in each register is
+followed through the view (`move.l 4.w,a6`, `lea name,a1` + OpenLibrary + `move.l d0,An`, a library pointer loaded from
+memory, register copies; the register itself at the PC); unknown a6 calls show `exec? ...`. Remote `disasm` lines carry
+`lib` and `call`; checked in remote_test's audio group.
+
 Docking: the main window's panes sit in an `e9ui_dock` (`e9ui/e9ui_dock.c`, built in `ui_build`): splits and tab groups
 over panels with short ids (reg, src, con, emu, stk, mem, brk, hot, chk, trn), saved per system as
 `comp.dock.layout.<system>.<n>`; the layout text is described in `e9ui_dock.h`. `emu` is fixed. Panels move by dragging
@@ -155,7 +174,9 @@ whose body is a proxy (the panel stays the dock's child). Console `layout [reset
 Tool windows (any `e9ui_window`: AUDIO, Stats, ...) dock as panels `w_<title>` (`layout dock w_frame_statistics`): the dock
 observes windows opening and closing (`e9ui_windowSetObserver`), hides a docked window and shows its body in a box; a
 closed one leaves a placeholder, so reopening it docks it again. Remote `layout` (same arguments; replies the text and every panel's `where`: docked,
-floating, hidden, window, closed; MCP `e9k_layout`), checked by remote_test's "window layout" group.
+floating, hidden, window, closed; MCP `e9k_layout`), checked by remote_test's "window layout" group. The SOURCE panel's two code panes can be one (the left, full width): console
+`srcpanes 1|2`, the SOURCE titlebar's right-click menu (`e9ui_dock_setMenuExtra`), saved as `comp.config.source_panes`;
+`e9ui_split_setSingle` hides the second child and the grip. Two is the default.
 
 Protocol and command reference: `e9k-debugger/docs/remote-control.md`.
 `tools/make-md-test-rom.py out.bin` writes a BIOS-free Mega Drive test ROM for checking the interface.

@@ -2433,7 +2433,10 @@ e9ui_showTransientMessage(const char *message)
     if (!message || !*message) {
         return;
     }
-    e9ui_transientMessage = message;
+    /* a copy: callers often pass a buffer on their stack, which is gone by the time the message is drawn */
+    static char copy[256];
+    snprintf(copy, sizeof(copy), "%s", message);
+    e9ui_transientMessage = copy;
     e9ui_fullscreenHintStart = e9ui_getTicks(&e9ui->ctx);
 }
 

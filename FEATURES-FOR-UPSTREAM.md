@@ -27,6 +27,8 @@ control and frame statistics do nothing until switched on.
 | 6. Real-time pacing | No slowdown or audio dropouts while the UI is busy; `looptime` console command | nothing (`remote.h` hook when part 3 is present) | `runtime.c`, `libretro_host.c`, `e9ui.c/.h`, console table |
 | 7. Amiga AUDIO window | The Neo Geo AUDIO window for Paula: channel meters with volume, period, Hz, note, DMA and sample address; output levels and spectrum; channel mutes; remote `audio` | nothing (remote command when part 3 is present) | `emu_ami.c`, `target_amiga.c`, `target_amiga_stub.c`, `amiga_custom_ui_audio.c/.h`, `config.c`, `debugger.c`, `Makefile`, `e9k-lib.h`; `ami9000`: `audio.c`, `libretro-core.c`, `Makefile.common` |
 | 8. Docking | The panes between the toolbar and the status bar become a dock: splits with grips and tab groups; drag panels by titlebar or tab, float them in overlay windows, hide, show, reset; tool windows dock as panels too; saved per system; `layout` console and remote command | nothing (the remote command when part 3 is present) | `ui.c`, `console_cmd.c`, `e9ui.c/.h`, `e9ui_box.c/.h`, `e9ui_window.c/.h`, `Makefile` |
+| 9. Amiga hardware register names | Custom chip and CIA registers named in colour in the disassembly, with what a write does (`COLOR00 = red`, `DMACON: set SPREN`); off by default | nothing (`hw` in remote `disasm` when part 3 is present) | `source_pane.c`, `source_pane_asm_view.c`, `config.c`, `hotkeys.c`, `console_cmd.c`, `Makefile` (a few lines each) |
+| 10. Amiga library calls | `jsr -198(a6)` named `exec AllocMem(byteSize/d0, requirements/d1)` in the disassembly, following which library each register holds; a built-in table from the 3.9 NDK and a folder of `.fd` files at run time; off by default | part 9 (shares its drawing and hover) | `config.c`, `hotkeys.c`, `console_cmd.c`, `Makefile` (a few lines each) |
 
 Parts 1, 2, and 1 with 5 were each built on a clean upstream `77a20a1` (build only; they are tested together).
 
@@ -371,7 +373,65 @@ hotspots, checkpoints and trainer, which share one tab group instead of three th
 - `e9ui_window.c` gets the observer, `e9ui_windowGetTitle`, `e9ui_windowGetBody`, `e9ui_windowSetHidden` and
   `e9ui_windowRequestClose`; `e9ui_windowCloseTopOverlay` (Escape) skips hidden windows.
 - `e9ui_box_getTitlebarRects` (new, in `e9ui_box.c`) tells the dock where a box's titlebar and fullscreen button are.
+- One or two source panes: the SOURCE panel's right-click menu ("One source pane" / "Two source panes") or console `srcpanes 1|2` shows only the left code pane with all the width, for long lines with their notes; the right pane keeps its mode and place for when it comes back. Two is the default; saved as `comp.config.source_panes`. `e9ui_split_setSingle` (hides the second child and the grip) and `e9ui_dock_setMenuExtra` (an app item on a panel's menu) are the e9ui additions.
 - Remote `layout` (same arguments as the console command) replies the layout text and every panel (id, title, where: docked, floating, hidden, window, closed), through `ui_layoutRun` / `ui_layoutPanel` in `ui.c`; MCP `e9k_layout`; remote_test's "window layout" group and a stats-window check in the Amiga statistics group.
+
+## 9. Amiga hardware register names
+
+Off by default: the settings dialog's **HW NAMES** box or console `hwnames on|off` (saved as `comp.config.hw_names`).
+
+- The disassembly views (asm, symbols, hex) add `; NAME decode` after an instruction that uses a custom chip register
+  ($DFF000-$DFF1FE) or a CIA register ($BFExx1 CIA-A, $BFDxx0 CIA-B), as an absolute address or the effective address the
+  disassembler works out from the registers (`(a5,$0010) == $00dff010`). Since that uses the registers as they are
+  now, the views and remote `disasm` also follow base registers line by line: after `lea $dff000,a4` (or `move.l
+  #$bfd100,a3`), `move.w #$7fff,(a4,$009a)` is `INTENA: clear all`, until a4 is loaded with something else or the
+  code ends (rts, rte, bra, jmp). Code scrolled in below its `lea` is not followed. The name has the custom chip window's colour
+  for its register group; hovering the note shows the register's description and, for a known value, the custom chip
+  window's full decode (`amiga_custom_regs_valueTooltipForOffset`).
+- When the value written is known (`move #imm`, `clr`), it says what the write does: `COLOR00 = red ($F00)` with a
+  swatch, `DMACON: set SPREN`, `INTENA: clear all`, `BPLCON0 = 5 planes lores`, `BLTCON0 = minterm $CA, use ABCD, A shift
+  0`, `BLTSIZE = 20 words x 200 lines (starts the blit)`, `DIWSTRT = y $2C x $81`, `BPL1MOD = -40`, `AUD0PER = 428 (8287
+  Hz PAL)`, `move.l` to a pointer pair as `BPL1PT = $012345` and to other pairs as both registers. CIA: `ICR: disable
+  all`, `CRA = LOAD START`, and bit operations by line name (`CIAA PRA: set /LED (LED dim, filter off)`, `btst #6` as
+  the port 0 fire button). `lea $dff000,a6` is `CUSTOM chip base`.
+- `amiga_hw_names.c` has the parsing and decoding and no UI (it builds alone with `amiga_custom_regs*.c`);
+  `amiga_hw_names_ui.c` draws the note, keeps the note positions for the hover tooltip and has the console command.
+  The hooks are one call after each line in `source_pane_asm_view.c`, one in the source pane's mouse motion, and the
+  checkbox and setting.
+- Remote `disasm` lines carry `hw` on the Amiga (MCP `e9k_disasm` shows it after the line); console `hwnames
+  <instruction>` names the register in any instruction text. remote_test writes two instructions to chip RAM and
+  checks both.
+
+## 10. Amiga library calls
+
+Off by default: the settings dialog's **LIB NAMES** box or console `libnames on|off` (saved as `comp.config.lib_names`).
+
+- The disassembly views add `; exec AllocMem(byteSize=#$400, requirements=#MEMF_CHIP|MEMF_CLEAR)` after `jsr
+  -198(a6)` (or any `jsr`/`jmp -d(An)`), the library name in its own colour. Each argument is what the lines before
+  put in its register: an immediate (`move.l #$10002,d1`, `moveq`, `clr`) with constant names for the well-known ones
+  (`MEMF_*`, `MODE_OLDFILE`/`NEWFILE`/`READWRITE`, `SHARED_LOCK`/`EXCLUSIVE_LOCK`, `OFFSET_*`, `SIGBREAKF_CTRL_*`), a
+  string for name arguments loaded with `lea` (`libName="dos.library"`), else the register or memory it was copied
+  from (`file=d0`, `name=(a5,$0010)`); at the PC the registers themselves. Calls forget d0/d1/a0/a1; flow ends forget
+  everything; an argument with nothing known shows its register (`byteSize/d0`). Hovering shows the library, offset,
+  base register and each argument with its register and value.
+- **LIB INLINE** (console `libnames inline on|off`, `comp.config.lib_inline`, off by default) also writes the name
+  into the instruction: `jsr (a6,AllocMem)`, without the `== $addr`, and the comment drops the repeated name (`; exec:
+  byteSize=#$400, ...`). Views call `amiga_hw_names_ui_prepareLine` before drawing a line (it runs the followers and
+  returns the line to draw).
+- Which library a register holds is followed line by line from the top of the view: `move.l 4.w,An` is exec; `lea
+  name,a1` (the string read from memory) then exec OpenLibrary/OldOpenLibrary leaves that library in d0, and `move.l
+  d0,An` takes it; `move.l _GfxBase,An` reads the pointer and checks for a library node there (`ln_Type` 9, 3 or 8,
+  `ln_Name`); `move.l Am,An` copies. At the PC the register itself is read. Loading anything else, rts/rte/bra/jmp
+  forget it. With nothing known, a6 calls show exec's name with a `?`.
+- Offsets: `amiga_lvo_table.c`, generated by `tools/fd2c.py` from the NDK 3.9 `.fd` files (77 libraries, devices,
+  resources and classes; 1,321 functions). `libnames fd <dir>` reads a folder of `.fd` files at run time (newer or
+  other libraries replace or add to the table; saved as `comp.config.lib_fd_dir`).
+- `amiga_lvo.c` has the table lookups, tracking and text and no UI; `amiga_hw_names_ui.c` draws its notes beside the
+  hardware notes (a line with a hardware note keeps that).
+- Remote `disasm` lines carry `lib` and `call` (the line with the name) on the Amiga (MCP `e9k_disasm` shows `lib`);
+  console `libnames <instruction>`. remote_test writes an exec/OpenLibrary/dos sequence and an AllocMem/OpenLibrary
+  one with arguments to chip RAM and checks each call.
+- Next: library offsets in the source-file view, `jsr _LVOAllocMem(a6)` names.
 
 ## Small fixes found along the way
 

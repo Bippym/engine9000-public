@@ -13,6 +13,10 @@
 #if !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
 #endif
+#if defined(__APPLE__)
+/* macOS hides INADDR_LOOPBACK and other BSD names under plain _POSIX_C_SOURCE. */
+#define _DARWIN_C_SOURCE
+#endif
 
 #include <stdint.h>
 #include <stdio.h>
@@ -59,6 +63,9 @@ typedef int remote_socket_t;
 #include "libretro_host.h"
 #include "machine.h"
 #include "module.h"
+#include "amiga_hw_names.h"
+#include "amiga_hw_names_ui.h"
+#include "amiga_lvo.h"
 #include "runtime.h"
 #include "state_buffer.h"
 #include "step_player.h"
@@ -727,7 +734,7 @@ remote_cmdHelp(void)
         "regs                         - all CPU registers for every processor",
         "read <addr> <len>            - read memory, returns hex (len <= 65536)",
         "write <addr> <hexbytes>      - write bytes to memory",
-        "disasm <addr> [count]        - disassemble instructions",
+        "disasm <addr> [count]        - disassemble instructions (Amiga: hw = register names, lib = library calls, call = the line with the function's name)",
         "screenshot <path.png>        - save the current frame as PNG",
         "input <button> <0|1> [port]  - hold or release a RetroPad button",
         "press <button> [frames] [port] - press a button for n frames (default 6), then release",
@@ -943,6 +950,10 @@ remote_cmdDisasm(int argc, char **argv)
     }
     remote_str_t s = {0};
     remote_strAppend(&s, "{\"ok\":true,\"lines\":[");
+    amiga_hw_names_ctx_t hwCtx;
+    amiga_hw_names_ctxReset(&hwCtx);
+    amiga_lvo_ctx_t libCtx;
+    amiga_lvo_ctxReset(&libCtx);
     for (uint32_t i = 0; i < count; ++i) {
         char text[256];
         size_t len = 0;
@@ -962,6 +973,26 @@ remote_cmdDisasm(int argc, char **argv)
         if (module_describeAddr(addr, label, (int)sizeof(label)) && !strchr(label, '+')) {
             remote_strAppend(&s, ",\"label\":");
             remote_strAppendJsonString(&s, label);
+        }
+        amiga_hw_note_t hw;
+        if (target == target_amiga() && amiga_hw_names_annotateCtx(text, &hwCtx, &hw)) {
+            char hwText[160];
+            amiga_hw_names_format(&hw, hwText, sizeof(hwText));
+            remote_strAppend(&s, ",\"hw\":");
+            remote_strAppendJsonString(&s, hwText);
+        }
+        amiga_lvo_note_t lib;
+        if (target == target_amiga() &&
+            amiga_lvo_annotate(text, addr, &libCtx, (const amiga_lvo_mem_t *)amiga_hw_names_ui_machine(), &lib)) {
+            char libText[384];
+            amiga_lvo_format(&lib, libText, sizeof(libText));
+            remote_strAppend(&s, ",\"lib\":");
+            remote_strAppendJsonString(&s, libText);
+            char callText[512];
+            if (amiga_lvo_rewrite(text, &lib, callText, sizeof(callText))) {
+                remote_strAppend(&s, ",\"call\":");
+                remote_strAppendJsonString(&s, callText);
+            }
         }
         remote_strAppend(&s, "}");
         addr += (uint32_t)len;

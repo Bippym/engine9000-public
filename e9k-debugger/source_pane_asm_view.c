@@ -16,6 +16,7 @@
 
 
 #include "e9ui.h"
+#include "amiga_hw_names_ui.h"
 #include "base_map.h"
 #include "breakpoints.h"
 #include "dasm.h"
@@ -692,6 +693,7 @@ source_pane_asm_view_beginGutterPress(e9ui_component_t *self, e9ui_context_t *ct
 void
 source_pane_asm_view_renderAsm(e9ui_component_t *self, e9ui_context_t *ctx)
 {
+    amiga_hw_names_ui_beginFrame(self);
     TTF_Font *useFont = source_pane_resolveFont(ctx);
     SDL_Rect area = { self->bounds.x, self->bounds.y, self->bounds.w, self->bounds.h };
     const int padPx = 10;
@@ -806,8 +808,16 @@ source_pane_asm_view_renderAsm(e9ui_component_t *self, e9ui_context_t *ctx)
         void *sourceBucket = st ? (void *)&st->bucketSource : (void *)self;
         e9ui_text_select_drawText(ctx, self, useFont, abuf, useCol, lnx, y,
                                   metrics.lineHeight, 0, addrBucket, 1, 1);
-        source_pane_renderAsmLineHighlighted(ctx, self, useFont, ins, 0, txt, textX, y,
+        char shownBuf[512];
+        const char *shown = ins;
+        if (!st || st->viewMode != source_pane_mode_z80) {
+            shown = amiga_hw_names_ui_prepareLine(ins, (uint32_t)a, shownBuf, sizeof(shownBuf));
+        }
+        source_pane_renderAsmLineHighlighted(ctx, self, useFont, shown, 0, txt, textX, y,
                                              metrics.lineHeight, hitW, sourceBucket);
+        if (!st || st->viewMode != source_pane_mode_z80) {
+            amiga_hw_names_ui_drawNote(ctx, self, useFont, shown, shown, (uint32_t)a, textX, y, metrics.lineHeight);
+        }
         y += metrics.lineHeight;
         if (y > clipBottom) {
             break;
@@ -936,6 +946,7 @@ source_pane_asm_view_beginInlineHexEditAtPoint(e9ui_component_t *self, e9ui_cont
 void
 source_pane_asm_view_renderHex(e9ui_component_t *self, e9ui_context_t *ctx)
 {
+    amiga_hw_names_ui_beginFrame(self);
     TTF_Font *useFont = source_pane_resolveFont(ctx);
     SDL_Rect area = { self->bounds.x, self->bounds.y, self->bounds.w, self->bounds.h };
     SDL_Rect contentArea = source_pane_getContentArea(self, ctx, 10);
@@ -1058,8 +1069,13 @@ source_pane_asm_view_renderHex(e9ui_component_t *self, e9ui_context_t *ctx)
         }
         hexbuf[sizeof(hexbuf) - 1] = '\0';
 
+        char shownBuf[512];
+        const char *shown = ins;
+        if (!st || st->viewMode != source_pane_mode_z80) {
+            shown = amiga_hw_names_ui_prepareLine(ins, (uint32_t)a, shownBuf, sizeof(shownBuf));
+        }
         char linebuf[512];
-        snprintf(linebuf, sizeof(linebuf), "%s%s", hexbuf, ins);
+        snprintf(linebuf, sizeof(linebuf), "%s%s", hexbuf, shown);
         linebuf[sizeof(linebuf) - 1] = '\0';
 
         void *addrBucket = st ? (void *)&st->bucketAddr : (void *)self;
@@ -1068,6 +1084,9 @@ source_pane_asm_view_renderHex(e9ui_component_t *self, e9ui_context_t *ctx)
                                   metrics.lineHeight, 0, addrBucket, 1, 1);
         source_pane_renderAsmLineHighlighted(ctx, self, useFont, linebuf, (int)strlen(hexbuf), txt,
                                              textX, y, metrics.lineHeight, hitW, sourceBucket);
+        if (!st || st->viewMode != source_pane_mode_z80) {
+            amiga_hw_names_ui_drawNote(ctx, self, useFont, shown, linebuf, (uint32_t)a, textX, y, metrics.lineHeight);
+        }
         if (gotBytes) {
             size_t colorBytes = wantBytes < (size_t)padBytes ? wantBytes : (size_t)padBytes;
             source_pane_asm_view_drawHexByteColors(ctx,

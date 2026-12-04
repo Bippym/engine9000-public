@@ -615,6 +615,50 @@ def test_amiga_audio(c, work, kickstarts, kickstart_file):
         c.check("audio: off until asked for", r.get("ok") is False and "audio on" in r.get("error", ""), str(r))
         c.ok("audio: on", "audio on")
         c.ok("audio: boot", "frames 320", timeout=120)
+
+        # hardware register names in disassembly (remote `hw` field, console hwnames)
+        # move.w #$0f00,$dff180; bset #1,$bfe001; lea $dff000,a4; move.w #$7fff,$9a(a4); rts; move.w #$7fff,$9a(a4)
+        c.ok("hwnames: write test code", "write 0x7F000 33FC0F0000DFF18008F9000100BFE00149F900DFF000397C7FFF009A4E75397C7FFF009A")
+        lines = c.ok("hwnames: disasm", "disasm 0x7F000 6").get("lines", [])
+        hw = [l.get("hw", "") for l in lines] + [""] * 6
+        c.check("hwnames: colour write named and decoded", hw[0] == "COLOR00 = red ($F00)", str(lines[:1]))
+        c.check("hwnames: CIA bit set named", hw[1].startswith("CIAA PRA: set /LED"), str(lines[1:2]))
+        c.check("hwnames: base register from lea", hw[2] == "CUSTOM chip base" and hw[3] == "INTENA: clear all",
+                str(hw[2:4]))
+        c.check("hwnames: base register forgotten after rts", not hw[5].startswith("INTENA"), str(lines[5:6]))
+        out = c.ok("hwnames: console", "console hwnames move.w #$8020,$dff096").get("output", [])
+        c.check("hwnames: console decodes DMACON", any("DMACON: set SPREN" in l for l in out), str(out))
+        out = c.ok("hwnames: off by default", "console hwnames").get("output", [])
+        c.check("hwnames: off by default", any("hwnames: off" in l for l in out), str(out))
+
+        # library calls in disassembly (remote `lib` field, console libnames)
+        # movea.l 4.w,a6; jsr -198(a6); lea dosname,a1; moveq #0,d0; jsr -552(a6); movea.l d0,a6; jsr -30(a6);
+        # movea.l a6,a5; jsr -36(a5); rts; jsr -30(a6)
+        c.ok("libnames: write test code", "write 0x7F100 2C7800044EAEFF3A43F90007F18070004EAEFDD82C404EAEFFE2"
+                                          "2A4E4EADFFDC4E754EAEFFE2")
+        c.ok("libnames: write library name", "write 0x7F180 " + b"dos.library\0".hex())
+        lines = c.ok("libnames: disasm", "disasm 0x7F100 11").get("lines", [])
+        lib = [l.get("lib", "") for l in lines] + [""] * 11
+        c.check("libnames: exec from move.l 4.w", lib[1] == "exec AllocMem(byteSize/d0, requirements/d1)", str(lib[1]))
+        c.check("libnames: OpenLibrary", lib[4].startswith("exec OpenLibrary("), str(lib[4]))
+        c.check("libnames: dos from OpenLibrary's d0", lib[6] == "dos Open(name/d1, accessMode/d2)", str(lib[6]))
+        c.check("libnames: base copied to a5", lib[8] == "dos Close(file/d1)", str(lib[8]))
+        c.check("libnames: forgotten after rts", lib[10].startswith("exec? "), str(lib[10]))
+        # arguments as the lines before set them: movea.l 4.w,a6; move.l #$400,d0; move.l #$10002,d1; jsr -198(a6);
+        # lea dosname,a1; moveq #33,d0; jsr -552(a6); rts
+        c.ok("libnames: write argument code", "write 0x7F200 2C780004203C00000400223C000100024EAEFF3A43F90007F180"
+                                              "70214EAEFDD84E75")
+        lines = c.ok("libnames: disasm arguments", "disasm 0x7F200 8").get("lines", [])
+        lib = [l.get("lib", "") for l in lines] + [""] * 8
+        call = [l.get("call", "") for l in lines] + [""] * 8
+        c.check("libnames: arguments decoded",
+                lib[3] == "exec AllocMem(byteSize=#$400, requirements=#MEMF_CHIP|MEMF_CLEAR)", str(lib[3]))
+        c.check("libnames: string argument", lib[6] == 'exec OpenLibrary(libName="dos.library", version=#33)',
+                str(lib[6]))
+        c.check("libnames: call line has the name", call[3].endswith("jsr (a6,AllocMem)"), str(call[3]))
+        out = c.ok("libnames: off by default", "console libnames").get("output", [])
+        c.check("libnames: off by default", any("libnames: off, inline off" in l for l in out), str(out))
+
         c.ok("audio: start afresh", "audio")
         c.ok("audio: run", "frames 50")
         r = c.ok("audio: read", "audio")
@@ -914,6 +958,14 @@ def test_layout(c, work):
     try:
         def where(r, pid):
             return next((p.get("where") for p in r.get("panels", []) if p.get("id") == pid), None)
+
+        # the SOURCE panel's two panes or one
+        out = c.ok("srcpanes: default", "console srcpanes").get("output", [])
+        c.check("srcpanes: two by default", any("srcpanes: 2" in l for l in out), str(out))
+        out = c.ok("srcpanes 1", "console srcpanes 1").get("output", [])
+        c.check("srcpanes: one", any("srcpanes: 1" in l for l in out), str(out))
+        out = c.ok("srcpanes 2", "console srcpanes 2").get("output", [])
+        c.check("srcpanes: two again", any("srcpanes: 2" in l for l in out), str(out))
 
         r = c.ok("layout", "layout")
         default = r.get("layout", "")

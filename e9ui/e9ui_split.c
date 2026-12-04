@@ -24,6 +24,7 @@ typedef struct e9ui_split_state {
   int                 prevCollapsedTop;
   int                 prevCollapsedBottom;
   float               savedRatio;
+  int                 single; // only the first child shows (the second is hidden)
 } e9ui_split_state_t;
 
 // Lazy-created system cursors for resize and arrow
@@ -136,6 +137,16 @@ e9ui_split_layout(e9ui_component_t *self, e9ui_context_t *ctx, e9ui_rect_t bound
   (void)ctx;
   self->bounds = bounds;
   e9ui_split_state_t *s = (e9ui_split_state_t*)self->state;
+  if (s->single) {
+    s->rectA = (SDL_Rect){ bounds.x, bounds.y, bounds.w, bounds.h };
+    s->rectB = (SDL_Rect){ bounds.x + bounds.w, bounds.y, 0, 0 };
+    s->rectGrip = s->rectB;
+    s->rectGrab = s->rectB;
+    if (s->a && s->a->layout) {
+      s->a->layout(s->a, ctx, bounds);
+    }
+    return;
+  }
   int grip = e9ui_scale_px(ctx, s->grip);
   int margin = e9ui_scale_px(ctx, s->hitMargin);
   if (grip < 0) {
@@ -259,6 +270,9 @@ e9ui_split_render(e9ui_component_t *self, e9ui_context_t *ctx)
   if (s->a && s->a->render) {
     s->a->render(s->a, ctx);
   }
+  if (s->single) {
+    return;
+  }
   if (s->b && s->b->render) {
     s->b->render(s->b, ctx);
   }
@@ -291,6 +305,9 @@ static int
 e9ui_split_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_event_t *ev)
 {
   e9ui_split_state_t *s = (e9ui_split_state_t*)self->state;
+  if (s->single) {
+    return 0;
+  }
     if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
     int mx = ev->button.x, my = ev->button.y;
     if (mx >= s->rectGrab.x && mx < s->rectGrab.x + s->rectGrab.w &&
@@ -424,6 +441,30 @@ e9ui_split_getRatio(e9ui_component_t *split)
     }
     e9ui_split_state_t *s = (e9ui_split_state_t*)split->state;
     return s->ratio;
+}
+
+void
+e9ui_split_setSingle(e9ui_component_t *split, int single)
+{
+    if (!split || !split->state) {
+        return;
+    }
+    e9ui_split_state_t *s = (e9ui_split_state_t*)split->state;
+    s->single = single ? 1 : 0;
+    if (s->b) {
+        e9ui_setHidden(s->b, s->single);
+    }
+    s->dragging = 0;
+    s->hover = 0;
+}
+
+int
+e9ui_split_isSingle(e9ui_component_t *split)
+{
+    if (!split || !split->state) {
+        return 0;
+    }
+    return ((e9ui_split_state_t*)split->state)->single;
 }
 
 void
