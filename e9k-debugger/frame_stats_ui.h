@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <stdio.h>
+
 /* A floating, resizable window with a line chart of the per-frame statistics: bus use by owner
  * (CPU, copper, blitter, bitplanes, sprites, audio, disk, ...) and the game frame rate, on the
  * same frame scale as the rolling history. The chart shows a fixed span (10 s by default) that
@@ -24,6 +26,20 @@ frame_stats_ui_close(void);
 
 int
 frame_stats_ui_isOpen(void);
+
+/* Glass: see-through backgrounds while the window sits over the game picture and the mouse is not over it.
+ * percent: how much of the picture shows through, 10-90 (0 keeps it). Off by default. */
+void
+frame_stats_ui_setGlass(int on, int percent);
+
+int
+frame_stats_ui_getGlass(int *percent);
+
+void
+frame_stats_ui_persistConfig(FILE *file);
+
+int
+frame_stats_ui_loadConfigProperty(const char *prop, const char *value);
 
 /* The chart's span in seconds; 0 or less shows everything recorded. Both follow the newest frame. */
 void

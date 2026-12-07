@@ -4,7 +4,7 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   Replay, playback speed, Autostep and Remote toolbar buttons.
+ *   Replay, playback speed, Autostep, Stats (Amiga) and Remote toolbar buttons.
  *
  * See COPYING for license details
  */
@@ -19,6 +19,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "version.h"
 #include "ui.h"
 #include "e9ui_dock.h"
 #include "aux_window.h"
@@ -50,6 +51,8 @@
 #include "system_badge.h"
 #include "state_buffer.h"
 #include "input_journal.h"
+#include "frame_stats_ui.h"
+#include "target.h"
 #include "remote_ui.h"
 #include "runtime.h"
 #include "step_player.h"
@@ -874,9 +877,9 @@ ui_updateWindowTitle(void)
     char title[PATH_MAX + 64];
 
     if (base && *base) {
-        snprintf(title, sizeof(title), "ENGINE9000 DEBUGGER/PROFILER 68K - %s", base);
+        snprintf(title, sizeof(title), "ENGINE9000 DEBUGGER/PROFILER 68K %s - %s", version_short(), base);
     } else {
-        snprintf(title, sizeof(title), "ENGINE9000 DEBUGGER/PROFILER 68K");
+        snprintf(title, sizeof(title), "ENGINE9000 DEBUGGER/PROFILER 68K %s", version_short());
     }
     title[sizeof(title) - 1] = '\0';
     SDL_SetWindowTitle(e9ui->ctx.window, title);
@@ -1883,6 +1886,13 @@ ui_build(void)
     ui_btnStepPlayer = btn_step_player;
     e9ui_header_flow_add(toolbar, btn_step_player);
     ui_refreshStepPlayerButton();
+
+    if (target == target_amiga()) {
+        e9ui_component_t *btn_stats = frame_stats_ui_makeButton(NULL);   /* frame statistics are Amiga only */
+        if (btn_stats) {
+            e9ui_header_flow_add(toolbar, btn_stats);
+        }
+    }
 
     e9ui_component_t *btn_remote = remote_ui_makeButton();   /* NULL when built without remote control */
     if (btn_remote) {

@@ -47,6 +47,12 @@ int
 console_cmd_cls_command(int argc, char **argv);
 
 int
+console_cmd_coreopt_command(int argc, char **argv);
+
+int
+console_cmd_pad_command(int argc, char **argv);
+
+int
 console_cmd_continue_command(int argc, char **argv);
 
 int

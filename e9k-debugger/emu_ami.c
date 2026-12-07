@@ -4,7 +4,7 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   custom-register write log passed to remote control and frame statistics; Stats button.
+ *   custom-register write log passed to remote control and frame statistics (Stats button: main toolbar).
  *
  * See COPYING for license details
  */
@@ -34,6 +34,9 @@
 #include "libretro_host.h"
 #include "libretro_host_amiga_audio.h"
 #include "amiga_audio_vis.h"
+#include "amiga_sprites_ui.h"
+#include "amiga_planes_ui.h"
+#include "amiga_system_ui.h"
 #include "ui.h"
 
 
@@ -1112,6 +1115,10 @@ emu_ami_renderSpriteVisOverlay(e9ui_context_t *ctx, SDL_Rect *dst)
             continue;
         }
         uint32_t spriteIndex = emu_ami_spriteVisCache.points[i].spriteIndex;
+        int onlyChannel = amiga_sprites_ui_selectedChannel();
+        if (onlyChannel >= 0 && (int)(spriteIndex & 7u) != onlyChannel) {
+            continue;
+        }
         int attachedPair =
             (emu_ami_spriteVisCache.points[i].flags & E9K_DEBUG_AMI_SPRITE_VIS_FLAG_ATTACHED) != 0u ? 1 : 0;
         size_t pixelIndex = (size_t)y * (size_t)srcWidth + (size_t)x;
@@ -2532,6 +2539,30 @@ emu_ami_toggleAudioVis(e9ui_context_t *ctx, void *user)
 }
 
 static void
+emu_ami_toggleSprites(e9ui_context_t *ctx, void *user)
+{
+    (void)ctx;
+    (void)user;
+    amiga_sprites_ui_toggle();
+}
+
+static void
+emu_ami_togglePlanes(e9ui_context_t *ctx, void *user)
+{
+    (void)ctx;
+    (void)user;
+    amiga_planes_ui_toggle();
+}
+
+static void
+emu_ami_toggleSystem(e9ui_context_t *ctx, void *user)
+{
+    (void)ctx;
+    (void)user;
+    amiga_system_ui_toggle();
+}
+
+static void
 emu_ami_toggleCustomLog(e9ui_context_t *ctx, void *user)
 {
     (void)ctx;
@@ -2640,9 +2671,25 @@ emu_ami_createOverlays(e9ui_component_t* comp, e9ui_component_t* button_stack)
         e9ui_child_add(button_stack, btnAudio, alloc_strdup("amiga_audio_vis"));
     }
 
-    e9ui_component_t *btnStats = frame_stats_ui_makeButton(comp);
-    if (btnStats) {
-        e9ui_child_add(button_stack, btnStats, alloc_strdup("frame_stats"));
+    e9ui_component_t *btnSprites = e9ui_button_make("Sprites", emu_ami_toggleSprites, comp);
+    if (btnSprites) {
+        e9ui_button_setMini(btnSprites, 1);
+        e9ui_setFocusTarget(btnSprites, comp);
+        e9ui_child_add(button_stack, btnSprites, alloc_strdup("amiga_sprites_ui"));
+    }
+
+    e9ui_component_t *btnPlanes = e9ui_button_make("Planes", emu_ami_togglePlanes, comp);
+    if (btnPlanes) {
+        e9ui_button_setMini(btnPlanes, 1);
+        e9ui_setFocusTarget(btnPlanes, comp);
+        e9ui_child_add(button_stack, btnPlanes, alloc_strdup("amiga_planes_ui"));
+    }
+
+    e9ui_component_t *btnSystem = e9ui_button_make("System", emu_ami_toggleSystem, comp);
+    if (btnSystem) {
+        e9ui_button_setMini(btnSystem, 1);
+        e9ui_setFocusTarget(btnSystem, comp);
+        e9ui_child_add(button_stack, btnSystem, alloc_strdup("amiga_system_ui"));
     }
 }
 
@@ -2652,6 +2699,9 @@ emu_ami_render(e9ui_context_t *ctx, SDL_Rect* dst, const SDL_Rect *clipRect)
     int rasterLineCount = 0;
     emu_ami_tryBindCustomLogFrameCallback();
     frame_stats_ui_refreshButton();
+    amiga_sprites_ui_update();
+    amiga_planes_ui_update();
+    amiga_system_ui_update();
     if (amiga_audio_vis_isOpen()) {
         const e9k_debug_ami_audio_frame_t *audioFrame = libretro_host_amiga_audioLast();
         if (audioFrame) {
@@ -2670,6 +2720,7 @@ emu_ami_render(e9ui_context_t *ctx, SDL_Rect* dst, const SDL_Rect *clipRect)
     emu_ami_renderCopperDebugOverlay(ctx, dst);
     amiga_blittervis_renderOverlay(ctx, dst);
     emu_ami_renderSpriteVisOverlay(ctx, dst);
+    amiga_planes_ui_renderOverlay(ctx, dst);
     emu_ami_renderCopperLegend(ctx, dst);
     emu_ami_renderSpriteLegend(ctx, dst);
 }

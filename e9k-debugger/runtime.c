@@ -7,7 +7,8 @@
  *   remote_poll(), debug-console text to the remote log, time-travel hooks,
  *   main loop timing, catch-up frames and audio-queue pacing (runtime_runRealTimeFrames);
  *   playback speed (runtime_setPlaybackSpeed); step player hooks; debug text to frame-stats markers;
- *   module_poll() (watched symbol modules found automatically).
+ *   module_poll() (watched symbol modules found automatically), libretro_host_amiga_systemPoll() (the Amiga OS followed
+ *   while the SYSTEM window, remote "system" or tracking wants it).
  *
  * See COPYING for license details
  */
@@ -37,6 +38,7 @@
 #include "debugger_signal.h"
 #include "settings.h"
 #include "debugger.h"
+#include "libretro_host_amiga_system.h"
 #include "module.h"
 #include "remote.h"
 #include "time_travel.h"
@@ -582,6 +584,7 @@ runtime_runLoop(void)
         }
         profile_drainStream();
         module_poll();
+        libretro_host_amiga_systemPoll();
         remote_poll();
         loop_timing_phaseEnd(LOOP_TIMING_REMOTE);
         if (!(debugger.cliPerf && debugger.cliHeadless) && !(debugger.cliHeadless && debugger.smokeTestNoInput &&

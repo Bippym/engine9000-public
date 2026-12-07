@@ -33,7 +33,26 @@ With --audio Paula channel 0 (left) plays a square wave by DMA all the time, for
 `audio` command: a 16-byte sample at AUDIO_SAMPLE (8 bytes $7F, 8 bytes $81), AUD0LEN 8 words, period AUDIO_PERIOD
 (428: ProTracker C-2, 3546895 / 428 = 8287 Hz on PAL, a 518 Hz tone), volume 64. Channels 1-3 stay off.
 
-Usage: make-amiga-test-adf.py [--60hz] [--audio] out.adf
+With --sprites hardware sprites show, for e9k's SPRITES window and the remote `sprites` command:
+  - channel 0 by DMA from a list at SPRITE_LIST: 8 lines at y $40 (pixels $FF00/$0FF0), then the channel reused for
+    8 lines at y $90 ($F0F0/$FFFF), then the end of the list. The CPU moves the first one right a pixel pair each
+    game frame (it adds 1 to the list's POS low byte).
+  - the copper sets COLOR17-19 to green, blue, yellow at the top and COLOR17 to red at line $80, so the two uses of
+    channel 0 show different colours.
+  - channel 1 written by the copper at line $A0 (SPR1POS $A0C0, SPR1CTL $B000, DATB 0, DATA $F0F0): 16 lines.
+  - channels 2 and 3 as an attached pair by DMA at y $50 (lists at SPRITE_LIST + $200 and + $280; SPR3CTL has the
+    attach bit): alone, channel 2's first line is colour indexes 3333222211110000 and channel 3's 3333111122220000;
+    together 15 15 15 15 6 6 6 6 9 9 9 9 0 0 0 0, with COLOR31 white, COLOR22 magenta, COLOR25 cyan.
+  Channels 1 and 4-7 point at an empty list at SPRITE_LIST + $100.
+
+With --planes a second bitplane shows, for e9k's PLANES window and the remote `planes` and `blits` commands:
+  - BPLCON0 $2200 (2 planes lores); plane 2 at PLANE2 ($48000, filled with $FF00FF00) with BPL2MOD 40, so its
+    pointer steps 80 bytes a line (40 fetched); COLOR02 orange, COLOR03 yellow.
+  - the copper reloads BPL2PT to PLANE2 at raster line $AC, so plane 2's pointer jumps there (a split screen).
+  - each game frame the routine planeblit fills 32 lines x 2 words of plane 2 (D only, minterm $FF) at
+    PLANE2 + 80 * 40 + 10, a blit that shows in the picture.
+
+Usage: make-amiga-test-adf.py [--60hz] [--audio] [--sprites] [--planes] out.adf
 """
 
 import struct
@@ -45,6 +64,9 @@ BLTSIZE = 0xE000     # each clear: 896 lines x 64 words (112 KB)
 CPU_LOOP = 15000     # subq/bne iterations in phase 3
 AUDIO_SAMPLE = 0x20000   # --audio: the square wave's sample in chip RAM
 AUDIO_PERIOD = 428       # --audio: AUD0PER
+SPRITE_LIST = 0x21000    # --sprites: channel 0's sprite list (channels 2-7: an empty one at +$100)
+PLANE2 = 0x48000         # --planes: the second bitplane (80 bytes a line: 40 shown, BPL2MOD 40)
+PLANE_BLIT = PLANE2 + 80 * 40 + 10   # --planes: where planeblit fills
 
 
 class Asm:
@@ -112,7 +134,7 @@ class Asm:
         return bytes(out)
 
 
-def program(beam60=False, calls=True, audio=False):
+def program(beam60=False, calls=True, audio=False, sprites=False, planes=False):
     a = Asm()
     # --- copy ourselves to CODE_COPY, enter supervisor mode there through TRAP #0
     a.label("start")
@@ -147,6 +169,41 @@ def program(beam60=False, calls=True, audio=False):
     a.label("fill1")
     a.w(0x20FC, 0x0F0F, 0x0F0F)                # move.l  #$0f0f0f0f,(a0)+
     a.b16(0x51C8, "fill1")                     # dbf     d0,fill1
+    if planes:
+        a.w(0x41F9, PLANE2 >> 16, PLANE2 & 0xFFFF)     # lea     PLANE2,a0
+        a.w(0x303C, 5119)                      # move.w  #5119,d0
+        a.label("fill2")
+        a.w(0x20FC, 0xFF00, 0xFF00)            # move.l  #$ff00ff00,(a0)+
+        a.b16(0x51C8, "fill2")                 # dbf     d0,fill2
+    if sprites:
+        hi, lo = SPRITE_LIST >> 16, SPRITE_LIST & 0xFFFF
+        a.w(0x43F9, hi, lo)                    # lea     SPRITE_LIST,a1
+        a.w(0x22FC, 0x4060, 0x4800)            # move.l  #$40604800,(a1)+   POS/CTL: y $40-$47, HSTART $C0
+        a.w(0x7407)                            # moveq   #7,d2
+        a.label("spr1")
+        a.w(0x22FC, 0xFF00, 0x0FF0)            # move.l  #$ff000ff0,(a1)+   DATA/DATB
+        a.b16(0x51CA, "spr1")                  # dbf     d2,spr1
+        a.w(0x22FC, 0x9060, 0x9800)            # move.l  #$90609800,(a1)+   reused: y $90-$97
+        a.w(0x7407)                            # moveq   #7,d2
+        a.label("spr2")
+        a.w(0x22FC, 0xF0F0, 0xFFFF)            # move.l  #$f0f0ffff,(a1)+
+        a.b16(0x51CA, "spr2")                  # dbf     d2,spr2
+        a.w(0x4299)                            # clr.l   (a1)+               end of the list
+        a.w(0x42B9, hi, lo + 0x100)            # clr.l   SPRITE_LIST+$100    the empty list
+        a.w(0x43F9, hi, lo + 0x200)            # lea     SPRITE_LIST+$200,a1  channel 2 (the pair's even half)
+        a.w(0x22FC, 0x5070, 0x5800)            # move.l  #$50705800,(a1)+   y $50-$57, HSTART $E0
+        a.w(0x7407)                            # moveq   #7,d2
+        a.label("spr3")
+        a.w(0x22FC, 0xF0F0, 0xFF00)            # move.l  #$f0f0ff00,(a1)+
+        a.b16(0x51CA, "spr3")                  # dbf     d2,spr3
+        a.w(0x4299)                            # clr.l   (a1)+
+        a.w(0x43F9, hi, lo + 0x280)            # lea     SPRITE_LIST+$280,a1  channel 3 (odd half, attached)
+        a.w(0x22FC, 0x5070, 0x5880)            # move.l  #$50705880,(a1)+   CTL bit 7: attach
+        a.w(0x7407)                            # moveq   #7,d2
+        a.label("spr4")
+        a.w(0x22FC, 0xFF00, 0xF0F0)            # move.l  #$ff00f0f0,(a1)+
+        a.b16(0x51CA, "spr4")                  # dbf     d2,spr4
+        a.w(0x4299)                            # clr.l   (a1)+
     # --- copper lists: light at $30000, heavy at $32000
     a.w(0x41F9, 0x0003, 0x0000)                # lea     $30000,a0
     a.w(0x7000)                                # moveq   #0,d0
@@ -169,12 +226,15 @@ def program(beam60=False, calls=True, audio=False):
         a.w(0x3B7C, 0x0008, 0x00A4)            # move.w  #8,AUD0LEN(a5)
         a.w(0x3B7C, AUDIO_PERIOD, 0x00A6)      # move.w  #AUDIO_PERIOD,AUD0PER(a5)
         a.w(0x3B7C, 0x0040, 0x00A8)            # move.w  #64,AUD0VOL(a5)
-    a.w(0x3B7C, 0x83C1 if audio else 0x83C0, 0x0096)   # move.w  #$83c0,DMACON(a5)  DMAEN BPLEN COPEN BLTEN (+AUD0EN)
+    a.w(0x3B7C, 0x83C0 | (0x0001 if audio else 0) | (0x0020 if sprites else 0), 0x0096)
+    #                                            move.w  #$83c0,DMACON(a5)  DMAEN BPLEN COPEN BLTEN (+AUD0EN, +SPREN)
     a.w(0x3B7C, 0xC020, 0x009A)                # move.w  #$c020,INTENA(a5)  INTEN VERTB
     a.w(0x7C00)                                # moveq   #0,d6          (which buffer)
     # --- the game loop
     a.label("loop")
     a.w(0x3B7C, 0x0001, 0x01FE)                # move.w  #1,$1fe(a5)    (phase marker: loop)
+    if sprites:
+        a.w(0x5239, SPRITE_LIST >> 16, (SPRITE_LIST & 0xFFFF) + 1)   # addq.b  #1,SPRITE_LIST+1  (move sprite 0 right)
     a.w(0x2A14)                                # move.l  (a4),d5        (frame at start of game frame)
     a.w(0x2005)                                # move.l  d5,d0
     a.w(0x80FC, 250)                           # divu    #250,d0
@@ -194,6 +254,8 @@ def program(beam60=False, calls=True, audio=False):
     a.w(0x3B7C, 0x0002, 0x01FE)                # move.w  #2,$1fe(a5)    (phase marker: work)
     if calls:
         a.b16(0x6100, "tick")                  # bsr     tick           (a known call chain)
+    if planes:
+        a.b16(0x6100, "planeblit")             # bsr     planeblit      (a blit that shows)
     a.w(0x0C40, 0x0002)                        # cmpi.w  #2,d0          (phase 1: blitter)
     a.b8(0x66, "notblit")                      # bne.s   notblit
     a.w(0x7400 | (BLITS - 1))                  # moveq   #BLITS-1,d2
@@ -254,18 +316,58 @@ def program(beam60=False, calls=True, audio=False):
     a.label("tickinloop")
     a.b16(0x51CA, "tickinloop")                # dbf     d2,tickinloop
     a.w(0x4E75)                                # rts
+    if planes:
+        a.label("planeblit")
+        a.w(0x082D, 0x0006, 0x0002)            # btst    #6,DMACONR(a5)
+        a.b8(0x66, "planeblit")                # bne.s   planeblit
+        a.w(0x2B7C, 0x01FF, 0x0000, 0x0040)    # move.l  #$01ff0000,BLTCON0(a5)  (D only, minterm $FF: ones)
+        a.w(0x2B7C, PLANE_BLIT >> 16, PLANE_BLIT & 0xFFFF, 0x0054)   # move.l  #PLANE_BLIT,BLTDPT(a5)
+        a.w(0x3B7C, 76, 0x0066)                # move.w  #76,BLTDMOD(a5)
+        a.label("planeblit_size")
+        a.w(0x3B7C, (32 << 6) | 2, 0x0058)     # move.w  #$0802,BLTSIZE(a5)   32 lines x 2 words
+        a.w(0x4E75)                            # rts
     # --- build a copper list at a0; d0 != 0 adds 20 COLOR00 moves on each line $2c-$ef
     a.label("build")
     a.w(0x20FC, 0x00E0, 0x0004)                # BPL1PTH $0004   (offset 0, value at +2)
     a.w(0x20FC, 0x00E2, 0x0000)                # BPL1PTL $0000   (value at +6)
     a.w(0x20FC, 0x0180, 0x0006)                # COLOR00         (value at +10)
-    a.w(0x20FC, 0x0100, 0x1200)                # BPLCON0 one plane, colour
+    a.w(0x20FC, 0x0100, 0x2200 if planes else 0x1200)   # BPLCON0 one plane (two with --planes), colour
     a.w(0x20FC, 0x008E, 0x2C81)                # DIWSTRT
     a.w(0x20FC, 0x0090, 0x2CC1)                # DIWSTOP
     a.w(0x20FC, 0x0092, 0x0038)                # DDFSTRT
     a.w(0x20FC, 0x0094, 0x00D0)                # DDFSTOP
     a.w(0x20FC, 0x0108, 0x0000)                # BPL1MOD
     a.w(0x20FC, 0x0182, 0x0FFF)                # COLOR01
+    if planes:
+        a.w(0x20FC, 0x00E4, PLANE2 >> 16)      # BPL2PTH
+        a.w(0x20FC, 0x00E6, PLANE2 & 0xFFFF)   # BPL2PTL
+        a.w(0x20FC, 0x010A, 40)                # BPL2MOD 40
+        a.w(0x20FC, 0x0184, 0x0F80)            # COLOR02 orange
+        a.w(0x20FC, 0x0186, 0x0FF0)            # COLOR03 yellow
+    if sprites:
+        hi, lo = SPRITE_LIST >> 16, SPRITE_LIST & 0xFFFF
+        a.w(0x20FC, 0x0120, hi)                # SPR0PTH
+        a.w(0x20FC, 0x0122, lo)                # SPR0PTL
+        a.w(0x363C, 0x0124)                    # move.w  #$0124,d3       (SPR1PTH)
+        a.w(0x7806)                            # moveq   #6,d4
+        a.label("sprptr")
+        a.w(0x30C3)                            # move.w  d3,(a0)+        SPRnPTH
+        a.w(0x30FC, hi)                        # move.w  #hi,(a0)+
+        a.w(0x5443)                            # addq.w  #2,d3
+        a.w(0x30C3)                            # move.w  d3,(a0)+        SPRnPTL
+        a.w(0x30FC, lo + 0x100)                # move.w  #lo+$100,(a0)+  (the empty list)
+        a.w(0x5443)                            # addq.w  #2,d3
+        a.b16(0x51CC, "sprptr")                # dbf     d4,sprptr
+        a.w(0x20FC, 0x01A2, 0x00F0)            # COLOR17 green
+        a.w(0x20FC, 0x01A4, 0x000F)            # COLOR18 blue
+        a.w(0x20FC, 0x01A6, 0x0FF0)            # COLOR19 yellow
+        a.w(0x20FC, 0x0128, hi)                # SPR2PTH  (after the loop, so these win)
+        a.w(0x20FC, 0x012A, lo + 0x200)        # SPR2PTL
+        a.w(0x20FC, 0x012C, hi)                # SPR3PTH
+        a.w(0x20FC, 0x012E, lo + 0x280)        # SPR3PTL
+        a.w(0x20FC, 0x01BE, 0x0FFF)            # COLOR31 white   (pair colour 15)
+        a.w(0x20FC, 0x01AC, 0x0F0F)            # COLOR22 magenta (pair colour 6)
+        a.w(0x20FC, 0x01B2, 0x00FF)            # COLOR25 cyan    (pair colour 9)
     a.w(0x4A40)                                # tst.w   d0
     a.b8(0x67, "buildend")                     # beq.s   buildend
     a.w(0x323C, 0x2C01)                        # move.w  #$2c01,d1      (WAIT line $2c)
@@ -281,6 +383,18 @@ def program(beam60=False, calls=True, audio=False):
     a.w(0x0C41, 0xF001)                        # cmpi.w  #$f001,d1
     a.b8(0x66, "line")                         # bne.s   line
     a.label("buildend")
+    if planes:
+        a.w(0x20FC, 0xAC01, 0xFFFE)            # WAIT line $ac
+        a.w(0x20FC, 0x00E4, PLANE2 >> 16)      # BPL2PTH  (back to the top: the pointer jumps)
+        a.w(0x20FC, 0x00E6, PLANE2 & 0xFFFF)   # BPL2PTL
+    if sprites:
+        a.w(0x20FC, 0x8001, 0xFFFE)            # WAIT line $80
+        a.w(0x20FC, 0x01A2, 0x0F00)            # COLOR17 red
+        a.w(0x20FC, 0xA001, 0xFFFE)            # WAIT line $a0
+        a.w(0x20FC, 0x0148, 0xA0C0)            # SPR1POS  y $a0, HSTART $180
+        a.w(0x20FC, 0x014A, 0xB000)            # SPR1CTL  VSTOP $b0
+        a.w(0x20FC, 0x014E, 0x0000)            # SPR1DATB
+        a.w(0x20FC, 0x014C, 0xF0F0)            # SPR1DATA (arms it)
     a.w(0x20FC, 0xFFFF, 0xFFFE)                # end of copper list
     a.w(0x4E75)                                # rts
     a.label("colours")
@@ -290,14 +404,14 @@ def program(beam60=False, calls=True, audio=False):
     return code
 
 
-def label_address(name):
+def label_address(name, **opts):
     """Where a label of the program runs (after it copies itself to CODE_COPY)."""
-    program()
+    program(**opts)
     return CODE_COPY + program.labels[name]
 
 
-def bootblock(beam60=False, calls=True, audio=False):
-    code = program(beam60, calls, audio)
+def bootblock(beam60=False, calls=True, audio=False, sprites=False, planes=False):
+    code = program(beam60, calls, audio, sprites, planes)
     assert len(code) <= 1024 - 12, f"boot code is {len(code)} bytes"
     block = bytearray(1024)
     block[0:4] = b"DOS\0"
@@ -312,9 +426,9 @@ def bootblock(beam60=False, calls=True, audio=False):
     return bytes(block)
 
 
-def build_adf(beam60=False, calls=True, audio=False):
+def build_adf(beam60=False, calls=True, audio=False, sprites=False, planes=False):
     adf = bytearray(901120)
-    adf[0:1024] = bootblock(beam60, calls, audio)
+    adf[0:1024] = bootblock(beam60, calls, audio, sprites, planes)
     return bytes(adf)
 
 
@@ -322,10 +436,12 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     beam60 = "--60hz" in args
     audio = "--audio" in args
-    paths = [x for x in args if x not in ("--60hz", "--audio")]
+    sprites = "--sprites" in args
+    planes = "--planes" in args
+    paths = [x for x in args if x not in ("--60hz", "--audio", "--sprites", "--planes")]
     if len(paths) != 1 or paths[0].startswith("-"):
         print(__doc__)
         sys.exit(2)
     with open(paths[0], "wb") as f:
-        f.write(build_adf(beam60, audio=audio))
+        f.write(build_adf(beam60, audio=audio, sprites=sprites, planes=planes))
     print(paths[0])

@@ -162,6 +162,124 @@ typedef struct e9k_debug_ami_audio_frame {
     int16_t mixedSamples[E9K_DEBUG_AMI_AUDIO_SAMPLES]; /* the newest output, left and right averaged */
 } e9k_debug_ami_audio_frame_t;
 
+/* Hardware sprites, one frame's worth (Amiga core, e9k_sprites.c), for the debugger's SPRITES window and remote
+ * "sprites". Each time a channel is given control words (by sprite DMA, the copper or the CPU) a sprite starts; the
+ * data words it shows on each line follow in lines[]. A channel reused down the screen gives several sprites. */
+#define E9K_DEBUG_AMI_SPRITE_MAX 128
+#define E9K_DEBUG_AMI_SPRITE_LINES 4096
+
+enum {
+    E9K_DEBUG_AMI_SPRITE_SRC_DMA = 0,  /* fetched by sprite DMA; the address is where from */
+    E9K_DEBUG_AMI_SPRITE_SRC_COPPER = 1,/* written by the copper; the address is the copper instruction */
+    E9K_DEBUG_AMI_SPRITE_SRC_CPU = 2   /* written by the CPU; the address is the instruction's PC */
+};
+
+typedef struct e9k_debug_ami_sprite_line {
+    uint16_t vpos;                     /* the line */
+    uint16_t a[4];                     /* SPRxDATA: 16 pixels a word, as wide as the sprite (16, 32 or 64) */
+    uint16_t b[4];                     /* SPRxDATB */
+    uint8_t source;                    /* E9K_DEBUG_AMI_SPRITE_SRC_*: who wrote this line's words last */
+    uint8_t written;                   /* bit 0: DATA written on this line, bit 1: DATB (else DATB is the latched one) */
+} e9k_debug_ami_sprite_line_t;
+
+typedef struct e9k_debug_ami_sprite {
+    uint32_t ctlAddr;                  /* where POS/CTL came from (see source) */
+    uint32_t dataAddr;                 /* where the first data line came from (see dataSource) */
+    uint32_t colors[16];               /* 0xRRGGBB, its colour bank when it started showing: OCS/ECS COLOR16-31,
+                                          AGA the 16 colours BPLCON4 picks for an even or odd channel */
+    uint16_t pos;                      /* SPRxPOS */
+    uint16_t ctl;                      /* SPRxCTL */
+    uint16_t vstart;                   /* first line */
+    uint16_t vstop;                    /* line after the last */
+    uint16_t hstart;                   /* lores pixels (the 9-bit HSTART) */
+    uint16_t ctlLine;                  /* the line its control words came on */
+    uint16_t lineFirst;                /* its data in lines[] */
+    uint16_t lineCount;
+    uint8_t channel;                   /* 0-7 */
+    uint8_t source;                    /* E9K_DEBUG_AMI_SPRITE_SRC_* of POS/CTL */
+    uint8_t dataSource;                /* E9K_DEBUG_AMI_SPRITE_SRC_* of the data */
+    uint8_t width;                     /* 16, 32 or 64 pixels */
+    uint8_t attached;                  /* an odd channel with ATT: joins the channel before for 15 colours */
+    uint8_t hfine;                     /* AGA: the quarter-pixel bits of HSTART (SH0, SH1) */
+    uint8_t res;                       /* sprite resolution (BPLCON3 SPRES: 0 ECS default, 1 lores, 2 hires, 3 shres) */
+    uint8_t reserved;
+} e9k_debug_ami_sprite_t;
+
+typedef struct e9k_debug_ami_sprite_frame {
+    uint64_t frameNo;
+    uint32_t count;                    /* sprites[] used */
+    uint32_t lineCount;                /* lines[] used */
+    uint32_t dropped;                  /* sprites or lines that did not fit */
+    uint16_t bplcon3;
+    uint16_t bplcon4;
+    uint16_t fmode;
+    uint16_t dmacon;
+    uint8_t aga;
+    uint8_t reserved[7];
+    e9k_debug_ami_sprite_t sprites[E9K_DEBUG_AMI_SPRITE_MAX];
+    e9k_debug_ami_sprite_line_t lines[E9K_DEBUG_AMI_SPRITE_LINES];
+} e9k_debug_ami_sprite_frame_t;
+
+/* The machine the Amiga core is running (e9k_system.c), for the debugger's SYSTEM window and remote "system":
+ * the configuration in use (not the one asked for) and the CPU registers the main set leaves out. */
+#define E9K_DEBUG_AMI_SYSTEM_RAMBOARDS 4
+
+typedef struct e9k_debug_ami_system {
+    uint32_t structSize;               /* sizeof(e9k_debug_ami_system_t), checked by the host */
+    int32_t model;                     /* PUAE's CP_* (cs_compatible): 1 generic, 5 A500, 7 A600, 9 A1200, ... */
+    int32_t cpuModel;                  /* 68000, 68010, 68020, 68030, 68040, 68060 */
+    int32_t fpuModel;                  /* 0, 68881, 68882, 68040, 68060 */
+    int32_t mmuModel;
+    int32_t cpuCycleExact;
+    int32_t cpuCompatible;
+    int32_t cpuSpeed;                  /* m68k_speed: -1 fastest, 0 real */
+    int32_t cpuFrequency;              /* Hz when set */
+    int32_t addressSpace24;
+    uint32_t chipsetMask;              /* 1 ECS Agnus, 2 ECS Denise, 4 AGA */
+    int32_t ntsc;                      /* the running beam (BEAMCON0 may have switched it) */
+    int32_t agnusRev;                  /* -1 automatic */
+    int32_t deniseRev;
+    uint32_t chipSize;
+    uint32_t slowSize;                 /* "bogo" memory at $C00000 */
+    uint32_t mbLowSize;                /* motherboard fast RAM (A3000/A4000) */
+    uint32_t mbHighSize;
+    uint32_t fastSize[E9K_DEBUG_AMI_SYSTEM_RAMBOARDS];   /* Zorro II boards */
+    uint32_t fastStart[E9K_DEBUG_AMI_SYSTEM_RAMBOARDS];
+    uint32_t z3Size[E9K_DEBUG_AMI_SYSTEM_RAMBOARDS];     /* Zorro III boards */
+    uint32_t z3Start[E9K_DEBUG_AMI_SYSTEM_RAMBOARDS];
+    uint32_t vbr;
+    uint32_t usp;                      /* user stack pointer (A7 when in user mode) */
+    uint32_t isp;                      /* interrupt (supervisor) stack pointer */
+    uint32_t msp;
+    int32_t supervisor;
+    int32_t intmask;
+    uint16_t intena;                   /* INTENAR, INTREQR, DMACONR now */
+    uint16_t intreq;
+    uint16_t dmacon;
+    uint16_t reserved;
+    char romFile[260];
+} e9k_debug_ami_system_t;
+
+/* One run of the core's memory map: 64 KB banks with the same handler joined. */
+enum {
+    E9K_DEBUG_AMI_BANK_RAM = 1,        /* PUAE's ABFLAG_* */
+    E9K_DEBUG_AMI_BANK_ROM = 2,
+    E9K_DEBUG_AMI_BANK_IO = 8,
+    E9K_DEBUG_AMI_BANK_NONE = 16,
+    E9K_DEBUG_AMI_BANK_CHIPRAM = 4096,
+    E9K_DEBUG_AMI_BANK_CIA = 8192
+};
+
+typedef struct e9k_debug_ami_bank {
+    uint32_t start;
+    uint32_t size;                     /* bytes this run covers */
+    uint32_t bankSize;                 /* the memory behind it (allocated or reserved); smaller than size: mirrored */
+    uint32_t flags;                    /* E9K_DEBUG_AMI_BANK_* */
+    uint32_t mirrorOf;                 /* start of the first run with the same bank, else 0xffffffff */
+    char name[48];
+    char label[16];
+} e9k_debug_ami_bank_t;
+
 typedef struct e9k_debug_call_event {
     uint64_t cycles;                   /* colour clocks (the core's cycle counter) */
     uint32_t pc;

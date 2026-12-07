@@ -156,6 +156,8 @@ amiga_blittervis_getBlitMeta(const emu_ami_blitter_vis_cache_t *cache,
                               uint32_t *outFrame);
 
 static emu_ami_blitter_vis_cache_t amiga_blittervis_cache = {0};
+static int amiga_blittervis_byCaller;            /* colour areas by the code (or copper move) that started the blit */
+static uint32_t amiga_blittervis_highlight;      /* a packed caller to show alone (others dimmed); 0: none */
 
 static uint32_t
 amiga_blittervis_colorFromId(uint32_t blitId)
@@ -181,6 +183,27 @@ amiga_blittervis_retainedPackSource(uint32_t sourceAddr, int sourceIsCopper)
         packed |= 0x80000000u;
     }
     return packed;
+}
+
+/* A blit's colour: by its id, or with "by caller" by who started it, so all blits from one routine share a colour. */
+static uint32_t
+amiga_blittervis_colorForPoint(const e9k_debug_ami_blitter_vis_point_t *pt)
+{
+    if (amiga_blittervis_byCaller && pt) {
+        uint32_t packed = amiga_blittervis_retainedPackSource(pt->sourceAddr, pt->sourceIsCopper ? 1 : 0);
+        return amiga_blittervis_colorFromId(packed * 2654435761u + 1u);
+    }
+    return amiga_blittervis_colorFromId(pt ? pt->blitId : 0u);
+}
+
+/* The alpha a pixel from this caller gets while one caller is highlighted. */
+static uint8_t
+amiga_blittervis_highlightAlpha(uint32_t sourceInfo, uint8_t alpha)
+{
+    if (!amiga_blittervis_highlight) {
+        return alpha;
+    }
+    return sourceInfo == amiga_blittervis_highlight ? 0xf0u : (uint8_t)(alpha / 6u);
 }
 
 static __attribute__((unused)) uint32_t
@@ -1175,7 +1198,7 @@ amiga_blittervis_renderOverlay(e9ui_context_t *ctx, SDL_Rect *dst)
             (void)amiga_blittervis_setBlitRecord(&amiga_blittervis_cache, &amiga_blittervis_cache.points[i], frameCounter);
             uint32_t rgb = lastScatterRgb;
             if (blitId != lastScatterBlitId) {
-                rgb = amiga_blittervis_colorFromId(blitId) & 0x00ffffffu;
+                rgb = amiga_blittervis_colorForPoint(&amiga_blittervis_cache.points[i]) & 0x00ffffffu;
                 lastScatterBlitId = blitId;
                 lastScatterRgb = rgb;
             }
@@ -1223,6 +1246,7 @@ amiga_blittervis_renderOverlay(e9ui_context_t *ctx, SDL_Rect *dst)
             if (decayFrames > 0u && age < decayFrames) {
                 uint32_t rgb = retainedPixel->rgb;
                 uint8_t alpha = amiga_blittervis_alphaForAge(age, decayFrames);
+                alpha = amiga_blittervis_highlightAlpha(retainedPixel->sourceInfo, alpha);
                 amiga_blittervis_cache.pixels[pixelIndex] = ((uint32_t)alpha << 24) | rgb;
                 hasVisiblePixels = 1;
                 activeIndex++;
@@ -1252,7 +1276,13 @@ amiga_blittervis_renderOverlay(e9ui_context_t *ctx, SDL_Rect *dst)
             uint32_t blitId = amiga_blittervis_cache.points[i].blitId;
             uint32_t color = lastScatterColor;
             if (blitId != lastScatterBlitId) {
-                color = amiga_blittervis_colorFromId(blitId);
+                color = amiga_blittervis_colorForPoint(&amiga_blittervis_cache.points[i]);
+                if (amiga_blittervis_highlight) {
+                    uint32_t info = amiga_blittervis_retainedPackSource(amiga_blittervis_cache.points[i].sourceAddr,
+                                                                        amiga_blittervis_cache.points[i].sourceIsCopper);
+                    color = (color & 0x00ffffffu) |
+                            ((uint32_t)amiga_blittervis_highlightAlpha(info, (uint8_t)(color >> 24)) << 24);
+                }
                 lastScatterBlitId = blitId;
                 lastScatterColor = color;
             }
@@ -1297,6 +1327,13 @@ amiga_blittervis_getHoveredBlitId(void)
 uint32_t
 amiga_blittervis_getColor(uint32_t blitId)
 {
+    if (amiga_blittervis_byCaller) {
+        e9k_debug_ami_blitter_vis_point_t meta;
+        uint32_t frame = 0;
+        if (amiga_blittervis_getBlitMeta(&amiga_blittervis_cache, blitId, &meta, &frame)) {
+            return amiga_blittervis_colorForPoint(&meta);
+        }
+    }
     return amiga_blittervis_colorFromId(blitId);
 }
 
@@ -1385,4 +1422,40 @@ amiga_blittervis_handleOverlayEvent(e9ui_context_t *ctx, const SDL_Rect *dst, co
         amiga_blit_info_showHits(blitInfos, blitHitCount, 0u);
     }
     return 1;
+}
+
+
+void
+amiga_blittervis_setColorByCaller(int on)
+{
+    amiga_blittervis_byCaller = on ? 1 : 0;
+}
+
+int
+amiga_blittervis_getColorByCaller(void)
+{
+    return amiga_blittervis_byCaller;
+}
+
+uint32_t
+amiga_blittervis_callerColor(uint32_t sourceAddr, int sourceIsCopper)
+{
+    e9k_debug_ami_blitter_vis_point_t pt;
+    memset(&pt, 0, sizeof(pt));
+    pt.sourceAddr = sourceAddr;
+    pt.sourceIsCopper = sourceIsCopper ? 1u : 0u;
+    int was = amiga_blittervis_byCaller;
+    amiga_blittervis_byCaller = 1;
+    uint32_t c = amiga_blittervis_colorForPoint(&pt);
+    amiga_blittervis_byCaller = was;
+    return c;
+}
+
+void
+amiga_blittervis_setHighlightCaller(uint32_t sourceAddr, int sourceIsCopper, int on)
+{
+    amiga_blittervis_highlight = on ? amiga_blittervis_retainedPackSource(sourceAddr, sourceIsCopper) : 0u;
+    if (on && !amiga_blittervis_highlight) {
+        amiga_blittervis_highlight = 0x00ffffffu;   /* caller 0 (unknown): still a highlight */
+    }
 }

@@ -165,3 +165,31 @@ amiga_custom_ui_sprite_changed(e9ui_component_t *self, e9ui_context_t *ctx, int 
     amiga_custom_ui_sprite_applyOption(cb->spriteIndex);
     amiga_custom_ui_sprite_syncMasterCheckbox(cb->ui);
 }
+
+
+int
+amiga_custom_ui_getSpriteChannelEnabled(int spriteIndex)
+{
+    if (spriteIndex < 0 || spriteIndex >= AMIGA_CUSTOM_UI_AMIGA_SPRITE_COUNT) {
+        return 0;
+    }
+    return amiga_custom_ui_state.spriteEnabled[spriteIndex] ? 1 : 0;
+}
+
+
+void
+amiga_custom_ui_setSpriteChannelEnabled(int spriteIndex, int enabled)
+{
+    amiga_custom_ui_state_t *ui = &amiga_custom_ui_state;
+    if (spriteIndex < 0 || spriteIndex >= AMIGA_CUSTOM_UI_AMIGA_SPRITE_COUNT) {
+        return;
+    }
+    ui->spriteEnabled[spriteIndex] = enabled ? 1 : 0;
+    amiga_custom_ui_sprite_applyOption(spriteIndex);
+    if (ui->spriteCheckboxes[spriteIndex]) {
+        ui->suppressSpriteCallbacks = 1;
+        e9ui_checkbox_setSelected(ui->spriteCheckboxes[spriteIndex], ui->spriteEnabled[spriteIndex], &ui->ctx);
+        ui->suppressSpriteCallbacks = 0;
+    }
+    amiga_custom_ui_sprite_syncMasterCheckbox(ui);
+}

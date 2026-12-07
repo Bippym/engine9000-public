@@ -858,6 +858,7 @@ core_options_cloneWithDebuggerInput(int targetIndex,
     }
 
     size_t syntheticDefCount = 0;
+    size_t targetSyntheticDefCount = 0;
     for (size_t i = 0; i < debugger_input_bindings_specCount(); ++i) {
         const debugger_input_bindings_spec_t *spec = debugger_input_bindings_specAt(i);
         if (!spec || !spec->optionKey) {
@@ -879,6 +880,7 @@ core_options_cloneWithDebuggerInput(int targetIndex,
                 continue;
             }
             syntheticDefCount++;
+            targetSyntheticDefCount++;
         }
     }
 
@@ -907,7 +909,10 @@ core_options_cloneWithDebuggerInput(int targetIndex,
         resolvedInputCategoryKey = debugger_input_bindings_categoryKey();
     }
 
-    size_t nextBaseDef = 0;
+    /* The target's own options (Amiga: what each port is) come first, so they head the Input
+     * category instead of following the core's mappers and the key bindings. */
+    size_t nextTargetDef = 0;
+    size_t nextBaseDef = targetSyntheticDefCount;
     for (size_t i = 0; i < baseDefCount; ++i) {
         const struct retro_core_option_v2_definition *def = &baseDefs[i];
         if (!def->key || !*def->key) {
@@ -919,7 +924,7 @@ core_options_cloneWithDebuggerInput(int targetIndex,
         core_options_cloneDefinition(&defs[nextBaseDef++], def);
     }
 
-    size_t nextDef = visibleBaseDefCount;
+    size_t nextDef = targetSyntheticDefCount + visibleBaseDefCount;
     for (size_t i = 0; i < debugger_input_bindings_specCount(); ++i) {
         size_t specIndex = i;
         if (targetIface && targetIface->coreOptionsMapDebuggerInputSpecIndex) {
@@ -964,12 +969,8 @@ core_options_cloneWithDebuggerInput(int targetIndex,
             if (core_options_hasDefKey(baseDefs, baseDefCount, src->key)) {
                 continue;
             }
-            dst = &defs[nextDef++];
+            dst = &defs[nextTargetDef++];
             core_options_cloneDefinition(dst, src);
-            if (dst->info) {
-                alloc_free((void *)dst->info);
-                dst->info = NULL;
-            }
             if (dst->category_key) {
                 alloc_free((void *)dst->category_key);
             }

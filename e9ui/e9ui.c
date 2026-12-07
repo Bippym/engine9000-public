@@ -72,6 +72,11 @@ static int e9ui_controllerHatRight = 0;
 static int e9ui_controllerHatUp = 0;
 static int e9ui_controllerHatDown = 0;
 static const int e9ui_controllerDeadzone = 8000;
+/* Triggers are axes in SDL; past this they count as a press (half way). */
+static const int e9ui_controllerTriggerThreshold = 16384;
+static int e9ui_controllerTriggerLeft = 0;
+static int e9ui_controllerTriggerRight = 0;
+static e9ui_gamepad_button_observer_t e9ui_controllerButtonObserver = NULL;
 static char e9ui_controllerPreferredGuid[E9UI_GAMEPAD_GUID_CAP];
 #endif
 static uint32_t e9ui_fullscreenHintStart = 0;
@@ -1067,6 +1072,8 @@ e9ui_controllerClose(void)
   e9ui_controllerAxisRight = 0;
   e9ui_controllerAxisUp = 0;
   e9ui_controllerAxisDown = 0;
+  e9ui_controllerTriggerLeft = 0;
+  e9ui_controllerTriggerRight = 0;
   e9ui_controllerHatLeft = 0;
   e9ui_controllerHatRight = 0;
   e9ui_controllerHatUp = 0;
@@ -1177,6 +1184,19 @@ e9ui_controllerMapButton(SDL_GameControllerButton button, unsigned *outId)
 }
 
 static void
+e9ui_controllerSendButton(SDL_GameControllerButton button, int pressed)
+{
+  unsigned id = 0;
+  int mapped = e9ui_controllerMapButton(button, &id);
+  if (mapped) {
+    libretro_host_setJoypadState(0u, id, pressed);
+  }
+  if (e9ui_controllerButtonObserver) {
+    e9ui_controllerButtonObserver((int)button, pressed, mapped, id);
+  }
+}
+
+static void
 e9ui_controllerSetDir(unsigned port, unsigned id, int *state, int pressed)
 {
   if (!state) {
@@ -1220,6 +1240,16 @@ e9ui_controllerHandleAxis(SDL_GameControllerAxis axis, int value)
   } else if (axis == SDL_CONTROLLER_AXIS_LEFTY) {
     e9ui_controllerAxisUp = (value < -e9ui_controllerDeadzone) ? 1 : 0;
     e9ui_controllerAxisDown = (value > e9ui_controllerDeadzone) ? 1 : 0;
+  } else if (axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
+    int left = (axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+    int *state = left ? &e9ui_controllerTriggerLeft : &e9ui_controllerTriggerRight;
+    int pressed = (value > e9ui_controllerTriggerThreshold) ? 1 : 0;
+    if (pressed != *state) {
+      *state = pressed;
+      e9ui_controllerSendButton((SDL_GameControllerButton)(left ? E9UI_CONTROLLER_BUTTON_TRIGGERLEFT
+                                                                : E9UI_CONTROLLER_BUTTON_TRIGGERRIGHT), pressed);
+    }
+    return;
   }
   e9ui_controllerSyncAxesAndHat();
 }
@@ -1268,15 +1298,10 @@ static void
 e9ui_controllerHandleJoystickButton(Uint8 button, int pressed)
 {
   SDL_GameControllerButton mappedButton = SDL_CONTROLLER_BUTTON_INVALID;
-  unsigned id = 0u;
-  unsigned port = 0u;
   if (!e9ui_controllerMapGenericButton(button, &mappedButton)) {
     return;
   }
-  if (!e9ui_controllerMapButton(mappedButton, &id)) {
-    return;
-  }
-  libretro_host_setJoypadState(port, id, pressed);
+  e9ui_controllerSendButton(mappedButton, pressed);
 }
 
 static void
@@ -1313,6 +1338,42 @@ e9ui_gamepadReadAvailable(e9ui_gamepad_info_t *out, size_t cap)
   (void)out;
   (void)cap;
   return 0;
+#endif
+}
+
+int
+e9ui_gamepadGetActive(e9ui_gamepad_info_t *out, int *outIsGameController)
+{
+#ifdef E9UI_ENABLE_GAMEPAD
+  SDL_Joystick *joy = e9ui_controller ? SDL_GameControllerGetJoystick(e9ui_controller) : e9ui_joystick;
+  if (!joy) {
+    return 0;
+  }
+  if (out) {
+    memset(out, 0, sizeof(*out));
+    SDL_JoystickGUID guid = SDL_JoystickGetGUID(joy);
+    SDL_JoystickGetGUIDString(guid, out->guid, (int)sizeof(out->guid));
+    const char *name = e9ui_controller ? SDL_GameControllerName(e9ui_controller) : SDL_JoystickName(joy);
+    strutil_strlcpy(out->name, sizeof(out->name), name ? name : out->guid);
+  }
+  if (outIsGameController) {
+    *outIsGameController = e9ui_controller ? 1 : 0;
+  }
+  return 1;
+#else
+  (void)out;
+  (void)outIsGameController;
+  return 0;
+#endif
+}
+
+void
+e9ui_gamepadSetButtonObserver(e9ui_gamepad_button_observer_t observer)
+{
+#ifdef E9UI_ENABLE_GAMEPAD
+  e9ui_controllerButtonObserver = observer;
+#else
+  (void)observer;
 #endif
 }
 
@@ -2997,12 +3058,8 @@ e9ui_processEvents(void)
             if (e9ui_controllerDeviceType == e9ui_controllerDeviceGameController &&
                 e9ui_controller &&
                 ev.cbutton.which == e9ui_controllerId) {
-                unsigned id = 0;
-                if (e9ui_controllerMapButton((SDL_GameControllerButton)ev.cbutton.button, &id)) {
-                    int pressed = (ev.type == SDL_CONTROLLERBUTTONDOWN) ? 1 : 0;
-                    unsigned port = 0u;
-                    libretro_host_setJoypadState(port, id, pressed);
-                }
+                e9ui_controllerSendButton((SDL_GameControllerButton)ev.cbutton.button,
+                                          (ev.type == SDL_CONTROLLERBUTTONDOWN) ? 1 : 0);
             }
             continue;
         }

@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <string.h>
 
+#include "version.h"
 #include "e9ui.h"
 #include "libretro_host.h"
 #include "debugger.h"
@@ -60,6 +61,9 @@
 #include "hotkeys.h"
 #include "amiga_custom_ui.h"
 #include "amiga_audio_vis.h"
+#include "amiga_sprites_ui.h"
+#include "amiga_planes_ui.h"
+#include "amiga_system_ui.h"
 #include "memory.h"
 #include "memory_track_ui.h"
 #include "crt.h"
@@ -743,6 +747,15 @@ debugger_cleanup(void)
   if (amiga_audio_vis_isOpen()) {
     amiga_audio_vis_toggle();
   }
+  if (amiga_sprites_ui_isOpen()) {
+    amiga_sprites_ui_toggle();
+  }
+  if (amiga_system_ui_isOpen()) {
+    amiga_system_ui_toggle();
+  }
+  if (amiga_planes_ui_isOpen()) {
+    amiga_planes_ui_toggle();
+  }
   if (neogeo_palette_debug_isOpen()) {
     neogeo_palette_debug_toggle();
   }
@@ -814,6 +827,7 @@ debugger_ctor(void)
       snprintf(helpMsg, sizeof(helpMsg), "--== HELP HOTKEY UNBOUND ==--");
     }
     linebuf_push(&debugger.console, helpMsg);
+    linebuf_push(&debugger.console, version_full());
   }
   if (!analyse_init()) {
     debugger_analyseInitFailed = 1;
@@ -891,6 +905,12 @@ debugger_main(int argc, char **argv)
   target_ctor();
   debugger_ctor();
   signal_installHandlers();
+  for (int i = 1; i < argc; ++i) {
+    if (argv[i] && strcmp(argv[i], "--version") == 0) {
+      printf("e9k-debugger %s\n", version_full());
+      return 0;
+    }
+  }
   cli_parseArgs(argc, argv);
   if (cli_helpRequested()) {
     cli_printUsage(argv && argv[0] ? argv[0] : NULL);

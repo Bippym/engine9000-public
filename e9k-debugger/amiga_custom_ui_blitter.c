@@ -644,3 +644,34 @@ amiga_custom_ui_blitter_tickVisDecayTextbox(amiga_custom_ui_state_t *ui)
     }
     ui->blitterVisDecayTextboxHadFocus = hasFocus;
 }
+
+
+int
+amiga_custom_ui_getBlitterVisEnabled(void)
+{
+    int enabled = 0;
+    return libretro_host_amiga_getBlitterDebug(&enabled) && enabled ? 1 : 0;
+}
+
+
+void
+amiga_custom_ui_setBlitterVisEnabled(int enabled)
+{
+    amiga_custom_ui_state_t *ui = &amiga_custom_ui_state;
+    ui->blitterDebugEnabled = enabled ? 1 : 0;
+    if (enabled && !(ui->blitterVisMode & AMIGA_CUSTOM_UI_BLITTER_VIS_MODE_COLLECT)) {
+        /* the overlay (collect) mode: the visualiser draws over the picture and leaves chip RAM alone */
+        ui->blitterVisMode |= AMIGA_CUSTOM_UI_BLITTER_VIS_MODE_COLLECT;
+        if (ui->blitterVisCollectCheckbox) {
+            e9ui_checkbox_setSelected(ui->blitterVisCollectCheckbox, 1, &ui->ctx);
+        }
+    }
+    amiga_custom_ui_blitter_applyVisModeOption();
+    amiga_custom_ui_blitter_applyDebugOption();
+    if (ui->blitterDebugCheckbox) {
+        ui->suppressBlitterDebugCallbacks = 1;
+        e9ui_checkbox_setSelected(ui->blitterDebugCheckbox, ui->blitterDebugEnabled, &ui->ctx);
+        ui->suppressBlitterDebugCallbacks = 0;
+    }
+    amiga_custom_ui_blitter_syncDebugSuboptions(ui);
+}

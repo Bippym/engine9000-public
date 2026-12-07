@@ -19,6 +19,7 @@
 #include "e9ui_scrollbar.h"
 #include "e9ui_text_cache.h"
 #include "e9ui_window.h"
+#include "emu.h"
 #include "console_cmd.h"
 #include "frame_stats.h"
 #include "frame_stats_episodes.h"
@@ -66,12 +67,13 @@ enum {
     FRAME_STATS_UI_BTN_PAUSE,
     FRAME_STATS_UI_BTN_LIVE,
     FRAME_STATS_UI_BTN_MODE,
+    FRAME_STATS_UI_BTN_GLASS,
     FRAME_STATS_UI_BTN_EPISODES,
     FRAME_STATS_UI_BTN_EXPORT,
     FRAME_STATS_UI_BUTTONS
 };
 static const char *frame_stats_ui_buttonText[FRAME_STATS_UI_BUTTONS] = { "-", "+", "All", "Pause", "Live", "Stacked",
-                                                                         "More detail", "Export" };
+                                                                         "Glass", "More detail", "Export" };
 
 enum {
     FRAME_STATS_UI_DRAG_NONE,
@@ -118,7 +120,13 @@ static struct {
     uint32_t episodesTicks;
     int episodesValid;
     int selected;               /* episode number (1 = oldest), 0: none */
-} frame_stats_ui = { .spanSeconds = FRAME_STATS_UI_DEFAULT_SPAN, .follow = 1, .hoverButton = -1 };
+    /* glass: see-through backgrounds while the window sits over the game picture (opaque under the mouse) */
+    int glass;                  /* on/off (saved; off by default) */
+    int glassPercent;           /* how much of the picture shows through, 10-90 (saved) */
+    int alpha;                  /* background alpha of this render: 255 unless see-through */
+    SDL_Rect glassArea;         /* where: the part of the window over the game picture */
+} frame_stats_ui = { .spanSeconds = FRAME_STATS_UI_DEFAULT_SPAN, .follow = 1, .hoverButton = -1, .glassPercent = 60,
+                     .alpha = 255 };
 
 /* ------------------------------------------------------------------------ */
 
@@ -625,6 +633,7 @@ frame_stats_ui_drawToolbar(e9ui_context_t *ctx, SDL_Rect area, int y)
         int active = (i == FRAME_STATS_UI_BTN_LIVE && frame_stats_ui.follow && !frame_stats_ui.spanAll) ||
                      (i == FRAME_STATS_UI_BTN_ALL && frame_stats_ui.spanAll) ||
                      (i == FRAME_STATS_UI_BTN_MODE && !frame_stats_ui.lines) ||
+                     (i == FRAME_STATS_UI_BTN_GLASS && frame_stats_ui.glass) ||
                      (i == FRAME_STATS_UI_BTN_EPISODES && frame_stats_profile_ui_isOpen());
         int record = i == FRAME_STATS_UI_BTN_PAUSE && frame_stats_ui_isPaused();
         int hot = frame_stats_ui.hoverButton == i;
@@ -672,8 +681,8 @@ frame_stats_ui_drawOverview(e9ui_context_t *ctx, SDL_Rect ov, double videoFps)
 {
     SDL_Renderer *r = ctx->renderer;
     static frame_stats_ui_samples_t samples;
-    SDL_SetRenderDrawColor(r, 14, 14, 18, 255);
-    SDL_RenderFillRect(r, &ov);
+    e9ui_windowFillSeeThrough(r, ov, (SDL_Color){ 14, 14, 18, 255 }, (Uint8)frame_stats_ui.alpha,
+                              &frame_stats_ui.glassArea);
     uint64_t lo = frame_stats_ui.dataLo;
     uint64_t span = frame_stats_ui.dataHi - frame_stats_ui.dataLo + 1;
     if (span < frame_stats_ui.span) {
@@ -908,6 +917,33 @@ frame_stats_ui_selectEpisode(int number, int seek)
     }
 }
 
+/* Glass: the background alpha for this render. See-through only while glass is on, the window (floating,
+ * not docked) overlaps the game picture and the mouse is not over it (title bar included). */
+static int
+frame_stats_ui_glassAlpha(e9ui_component_t *self, e9ui_context_t *ctx)
+{
+    if (!frame_stats_ui.glass || !frame_stats_ui.host) {
+        return 255;
+    }
+    SDL_Rect body = { self->bounds.x, self->bounds.y, self->bounds.w, self->bounds.h };
+    SDL_Rect pic;
+    e9ui_rect_t wr = e9ui_windowGetRect(frame_stats_ui.host);
+    SDL_Rect win = { wr.x, wr.y, wr.w, wr.h };
+    if (!emu_getVisibleVideoRect(&pic) || !SDL_IntersectRect(&win, &pic, &frame_stats_ui.glassArea)) {
+        return 255;
+    }
+    if (!SDL_HasIntersection(&win, &body)) {
+        return 255;   /* docked: the body is somewhere else */
+    }
+    SDL_Point m = { ctx->mouseX, ctx->mouseY };
+    if (frame_stats_ui.drag != FRAME_STATS_UI_DRAG_NONE ||
+        (SDL_GetMouseFocus() && SDL_PointInRect(&m, &win))) {
+        return 255;
+    }
+    int pct = frame_stats_ui.glassPercent;
+    return 255 * (100 - pct) / 100;
+}
+
 static void
 frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
 {
@@ -916,8 +952,13 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
     SDL_BlendMode prevBlend;
     SDL_GetRenderDrawBlendMode(r, &prevBlend);
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(r, 22, 22, 26, 255);
-    SDL_RenderFillRect(r, &area);
+    frame_stats_ui.alpha = frame_stats_ui_glassAlpha(self, ctx);
+    if (frame_stats_ui.host) {
+        /* the frame: from the next render */
+        e9ui_windowSetBackgroundAlpha(frame_stats_ui.host, frame_stats_ui.alpha, &frame_stats_ui.glassArea);
+    }
+    e9ui_windowFillSeeThrough(r, area, (SDL_Color){ 22, 22, 26, 255 }, (Uint8)frame_stats_ui.alpha,
+                              &frame_stats_ui.glassArea);
 
     int th = frame_stats_ui_textHeight(ctx);
     int pad = e9ui_scale_px(ctx, 8);
@@ -1050,7 +1091,7 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
                 int y1 = plot.y + plot.h - 1 - (int)(cum[c] * (double)(plot.h - 2));
                 batch[n++] = (SDL_Rect){ plot.x + c, y1, 1, y0 - y1 + 1 };
             }
-            SDL_SetRenderDrawColor(r, s->color.r, s->color.g, s->color.b, 200);
+            SDL_SetRenderDrawColor(r, s->color.r, s->color.g, s->color.b, frame_stats_ui.alpha < 255 ? 140 : 200);
             SDL_RenderFillRects(r, batch, n);
         }
     }
@@ -1260,6 +1301,9 @@ frame_stats_ui_pressButton(int i)
         break;
     case FRAME_STATS_UI_BTN_MODE:
         frame_stats_ui.lines = !frame_stats_ui.lines;
+        break;
+    case FRAME_STATS_UI_BTN_GLASS:
+        frame_stats_ui_setGlass(!frame_stats_ui.glass, 0);
         break;
     case FRAME_STATS_UI_BTN_LIVE:
         frame_stats_ui.spanAll = 0;
@@ -1511,6 +1555,54 @@ frame_stats_ui_isOpen(void)
     return frame_stats_ui.open;
 }
 
+void
+frame_stats_ui_setGlass(int on, int percent)
+{
+    frame_stats_ui.glass = on ? 1 : 0;
+    if (percent > 0) {
+        frame_stats_ui.glassPercent = percent < 10 ? 10 : (percent > 90 ? 90 : percent);
+    }
+    if (!frame_stats_ui.glass && frame_stats_ui.host) {
+        e9ui_windowSetBackgroundAlpha(frame_stats_ui.host, 255, NULL);
+    }
+}
+
+int
+frame_stats_ui_getGlass(int *percent)
+{
+    if (percent) {
+        *percent = frame_stats_ui.glassPercent;
+    }
+    return frame_stats_ui.glass;
+}
+
+void
+frame_stats_ui_persistConfig(FILE *file)
+{
+    if (file) {
+        fprintf(file, "comp.frame_stats_ui.glass=%d\n", frame_stats_ui.glass);
+        fprintf(file, "comp.frame_stats_ui.glass_percent=%d\n", frame_stats_ui.glassPercent);
+    }
+}
+
+int
+frame_stats_ui_loadConfigProperty(const char *prop, const char *value)
+{
+    if (!prop || !value) {
+        return 0;
+    }
+    if (strcmp(prop, "glass") == 0) {
+        frame_stats_ui.glass = atoi(value) ? 1 : 0;
+        return 1;
+    }
+    if (strcmp(prop, "glass_percent") == 0) {
+        int v = atoi(value);
+        frame_stats_ui.glassPercent = v < 10 ? 10 : (v > 90 ? 90 : v);
+        return 1;
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------------------ */
 /* The "Stats" button beside the Amiga picture                              */
 /* ------------------------------------------------------------------------ */
@@ -1536,7 +1628,7 @@ frame_stats_ui_makeButton(e9ui_component_t *focusTarget)
     frame_stats_ui_button = e9ui_button_make("Stats", frame_stats_ui_buttonClicked, NULL);
     frame_stats_ui_buttonState = -1;
     if (frame_stats_ui_button) {
-        e9ui_button_setMini(frame_stats_ui_button, 1);
+        e9ui_button_setLargestLabel(frame_stats_ui_button, "Stats REC");
         e9ui_setFocusTarget(frame_stats_ui_button, focusTarget);
         frame_stats_ui_refreshButton();
     }

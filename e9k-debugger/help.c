@@ -13,6 +13,7 @@
 #include <SDL_ttf.h>
 
 #include "help.h"
+#include "version.h"
 #include "debugger.h"
 #include "e9ui.h"
 #include "e9ui_link.h"
@@ -72,27 +73,7 @@ help_getReleaseVersionText(char *text, size_t textCap)
     if (!text || textCap == 0) {
         return;
     }
-
-    int currentMinor = 0;
-    char path[PATH_MAX];
-    if (file_getAssetPath("assets/release_minor.txt", path, sizeof(path))) {
-        FILE *fp = fopen(path, "r");
-        if (fp) {
-            char buf[64];
-            if (fgets(buf, sizeof(buf), fp)) {
-                char *end = NULL;
-                long value = strtol(buf, &end, 10);
-                if (end != buf && value >= 0 && value <= INT_MAX) {
-                    currentMinor = (int)value;
-                }
-            }
-            fclose(fp);
-            snprintf(text, textCap, "Version v0.%d", currentMinor + 1);
-            return;
-        }
-    }
-
-    snprintf(text, textCap, "Version v0.%d", currentMinor + 1);
+    snprintf(text, textCap, "%s", version_full());
 }
 
 static void
@@ -885,7 +866,7 @@ help_showModal(e9ui_context_t *ctx)
     e9ui_overlay_setAnchor(overlayClose, e9ui_anchor_bottom_right);
     e9ui_overlay_setMargin(overlayClose, 12);
 
-    char versionText[64];
+    char versionText[160];
     help_getReleaseVersionText(versionText, sizeof(versionText));
     e9ui_component_t *versionLabel = e9ui_text_make(versionText);
     e9ui_text_setColor(versionLabel, (SDL_Color){180, 180, 180, 255});

@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <stdint.h>
+
 #include "e9ui_component.h"
 
 e9ui_component_t *
@@ -15,3 +17,7 @@ memory_makeComponent(void);
 
 void
 memory_restorePersistentState(void);
+
+/* Scrolls the memory panel to show addr (its 16-byte row at the top). */
+void
+memory_showAddress(uint32_t addr);

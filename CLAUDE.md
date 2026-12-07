@@ -17,6 +17,11 @@ $env:MSYSTEM='MINGW64'; $env:CHERE_INVOKING='1'
 # switching, since a changed flag does not rebuild existing objects.
 ```
 
+Version (`version.c`): upstream's release (`assets/release_minor.txt` + 1) plus this fork's `VERSION_FORK` in `version.h`
+("Bippy v1.00"; raise it by hand with each set of features), the commit (-dirty: uncommitted changes; `version_git.h`, written by
+the Makefile only when it changes) and the link date. Shown in the window title, the F1 Help footer, the console at start-up,
+`--version`, console `version` (also the core's version) and remote `status`.
+
 Run long builds in the background. The exe is locked while the debugger runs, so quit it
 before relinking. `make -C e9k-debugger w64-dlls` copies the MinGW DLLs it needs beside it (`tools/w64-copy-dlls.sh`:
 from its imports, plus SDL3.dll for MSYS2's sdl2-compat), so it starts by double-click; the release package does the same. Outputs: `e9k-debugger/e9k-debugger(.exe)` and `e9k-debugger/system/` cores.
@@ -80,9 +85,9 @@ registers (MCP `e9k_trace`); use it instead of repeated `e9k_step`.
 
 Frame statistics: `stats on` (per-frame Amiga DMA load by owner and game frame rate from displayed bitplane-buffer swaps, copper hash for games that never swap;
 a third to half slower; an unchanged picture is not a new game frame), `stats slow` lists the longest game frames (MCP `e9k_stats`). In the GUI, the Amiga's
-**Stats** button (beside Chipset Log; pulses red while recording, also with the chart closed) or console
+**Stats** button (main toolbar, Amiga only; pulses red while recording, also with the chart closed) or console
 `stats on` opens a floating chart window (bus owners stacked to the whole bus with a bus-busy line, or lines; game frame rate; slow game frames in red; legend toggles; click to seek; 10 s span that
-scrolls, `stats span`, Pause/Record button / `stats pause|record` (record clears stats and history), wheel zoom, Shift+wheel pan, overview strip; `stats keep` sets how much is kept). Slowdown log: `stats episodes` lists stretches slower than usual, each against the
+scrolls, `stats span`, Pause/Record button / `stats pause|record` (record clears stats and history), wheel zoom, Shift+wheel pan, overview strip; `stats keep` sets how much is kept; **Glass** button / `stats glass on|off|<10-90>` (off by default, saved as `comp.frame_stats_ui.glass`) makes the part of the window over the game picture see-through, solid again under the mouse: `e9ui_windowSetBackgroundAlpha` / `e9ui_windowFillSeeThrough`, picture rect from `emu_getVisibleVideoRect`). Slowdown log: `stats episodes` lists stretches slower than usual, each against the
 frames around it (bus busier or not, owners and writes that changed, markers); the chart's **More detail** button,
 right-click on the chart or `stats slowdowns` opens the MORE DETAIL window (`frame_stats_profile_ui.c`): the episodes, a
 details pane for the selected one (fps, frames lost, bus and owners, blits, writes, interrupts, swap line, likely cause,
@@ -147,6 +152,67 @@ fetches a frame each vblank while the window or remote wants it. Remote `audio o
 call), `audio mute <0-3> [on|off]` (MCP `e9k_chipset action=audio|audio_mute`); `make-amiga-test-adf.py --audio` plays
 a square wave on channel 0 (period 428 = C-2, 8287 Hz PAL).
 
+Amiga SPRITES window (`amiga_sprites_ui.c`, overlay **Sprites** button beside Audio, console `sprites on|off`): every hardware
+sprite each frame shows, a row per channel and a card per use (a channel reused down the screen shows each use): enlarged
+picture, x/y/height, POS/CTL, source of the control words (DMA list, or the copper/CPU instruction, with symbol), palette
+(colours at its first line, so copper changes show; 16 when attached). An attached pair's card shows the even and odd halves
+alone (3 colours each), then `=` the pair (15). Zoom Fit/1x-8x (header, Ctrl+wheel, console `sprites zoom`, saved as
+`comp.amiga_sprites_ui.zoom`); scrollbars both ways (Shift+wheel sideways); hover a pixel for its colour and bits; double-click a
+card for the detail view (as large as fits, grid from 6x, every line's DATA/DATB, Esc/Back returns); header Dock/Float
+(`layout dock|float w_sprites`). Click outlines that channel in the sprite overlay and shows its list in memory; hovering a
+card outlines it too. Each row has an on box hiding the channel in the picture (Shift+click: solo), shared with the custom
+chip window's Sprite 0-7 boxes (`amiga_custom_ui_setSpriteChannelEnabled`); header Pause/Live freezes the window; right-click
+a card writes it as a PNG; row heights are held for a second so a channel that comes and goes does not shift the rows.
+Console `sprites pause|live`, `sprites hide|show|solo <0-7>`, `sprites all`. A copper/CPU DATB write only latches, as on the
+chip: the line is armed by the DATA write (each line records its source; the detail view shows it). Core: `ami9000/libretro/e9k_sprites.c` (hooks in `custom.c`: `do_sprite_fetch`, `SPRxPOS/CTL/DATA/
+DATB`, vsync; off until `e9k_debug_amiga_set_sprite_window`); host: `libretro_host_amiga_sprites.c`. Remote `sprites on|off`,
+`sprites [pixels]` (with `line_sources` and `channels_enabled`), `sprites hide|show|solo <0-7>|all` (MCP `e9k_chipset
+action=sprites|sprite_hide`); `make-amiga-test-adf.py --sprites` shows a DMA sprite reused at y $40
+and $90 (colour 17 green, then red from the copper at $80), a copper-written one on channel 1 at $A0 and an attached pair on
+channels 2/3 at $50.
+
+Amiga PLANES window (`amiga_planes_ui.c`, overlay **Planes** button beside Sprites, console `planes on|off`; panel `w_planes`):
+**Bitplanes** tab: the mode (planes, lores/hires/shres, lace, HAM, dual playfield, EHB), BPLCON0-4/FMODE, modulos, DDF, DIW and
+the lines fetched, then a card per plane: on box (Shift: solo; shared with the Blitter Visualiser window's Bitplane boxes,
+`amiga_custom_ui_setBitplaneEnabled`), BPLxPT at the first line with symbol, bytes a line, modulo, lines and pointer jumps
+(a pointer that is not the last one plus the usual step: a copper reload or split screen), and the plane as it was fetched
+(from `firstbpl[line][plane]`, `e9k_debug_amiga_get_video_line_states`); hover a pixel for its address and bit, click shows
+it in memory. Outline (on by default while the window is open) draws on the picture the DIW (yellow, dashed), the fetched
+area (cyan, DDFSTRT shown 17 lores pixels later, 9 hires) and the jumps (orange ticks); the core's
+`e9k_debug_amiga_hpos_to_video_x` maps DIW/DDF positions to picture x. **Blits** tab: the blits that showed in the picture
+grouped by the instruction that wrote BLTSIZE (blits, words, size, channels, minterm, area), from the Blitter Visualiser's
+spans (it needs the visualiser on in Overlay mode; the tab has a button for it, turned off again on close); hover a caller to
+light its areas, click opens BLIT INFO and the code, right-click sets a breakpoint; **Colour by caller** colours the
+visualiser's blits by caller (`amiga_blittervis_setColorByCaller`). Zoom Fit/1x/2x, Pause, Dock/Float. Console `planes
+zoom fit|1|2`, `pause|live`, `outline on|off`, `tab bitplanes|blits`, `bycaller on|off`, `hide|show|solo <1-8>`, `all`;
+saved as `comp.amiga_planes_ui.*`. Host: `libretro_host_amiga_planes.c` (capture, pixels, blit grouping). Remote `planes`
+(mode, registers, DIW, fetch lines, per plane ptr/step/bytes/modulo/jumps) and `planes hide|show|solo <1-8>|all`; `blits
+on|off`, `blits bycaller on|off`, `blits` (callers with their blits) (MCP `e9k_chipset action=planes|plane_hide|blits`).
+`make-amiga-test-adf.py --planes` adds a second plane with a copper BPL2PT reload at line $AC and a 32x32 blit into it from
+`planeblit` (BLTSIZE at `planeblit_size`).
+
+Amiga SYSTEM window (`amiga_system_ui.c`, overlay **System** button beside Planes, console `system [on|off]`; panel `w_system`),
+like a task manager. Tabs: **Machine** (model, CPU and mode/VBR/USP/SSP, chipset with Agnus/Denise, Kickstart version, base, ROM
+checksum and exec id string, RAM configured, ExecBase, the core's memory map with mirrors), **Memory** (exec's memory regions:
+range, MEMF, free, largest chunk, a bar each; the hardware's RAM banks; click one, or `system region <addr>`, for its map: every
+known user coloured on a bar and listed; click a user: memory or code), **Tasks** (name, CLI command, type, pri, state, stack
+range and use, signals waited for, program segments; the PC, USP/SSP and whose stack; located modules), **Libraries** (libraries,
+devices, resources with versions, bases, open counts), **Interrupts** (CPU autovectors at VBR in ROM or the program's own, INTENA/
+INTREQ/DMACON, exec's servers and handlers, a link to `stats calls`). The top line says what the OS is doing: running, Forbid,
+Disable, taken over (a level 1-6 vector no longer exec's) or gone (ExecBase at 4 fails its ChkBase complement), with the frame,
+PC and reason of the takeover. Once the OS stops running exec is shown as it last was (the snapshot, marked), and the memory map
+adds what the hardware uses with no OS: bitplanes (from the per-line pointers), copper lists (to their end), sprite lists, audio
+samples, disk DMA, the last blit's destination, interrupt handlers, stack pointers, the PC and located modules (`module.c`).
+Exec is read only through RAM/ROM banks of the core's map with bounded list walks (`libretro_host_amiga_system.c`), followed each
+main loop pass (`libretro_host_amiga_systemPoll`, hooked in `runtime_runLoop`) while the window or remote asked in the last second
+or tracking is on: **Track from boot** / `system track on` (catch a takeover; off by default), **Break on takeover** / `system break
+on` (pauses the moment the OS stops running), `system reset` forgets it, `system info` prints a summary. Core: `ami9000/libretro/
+e9k_system.c` (`e9k_debug_amiga_get_system`: the running configuration, VBR, USP/ISP/MSP, INTENA/INTREQ/DMACON;
+`e9k_debug_amiga_get_memory_map`: bank runs with names and mirrors). Remote `system [all|machine|memory|tasks|libs|interrupts]`,
+`system owners [<start> <end>]`, `system track|break on|off`, `system reset` (MCP `e9k_system`); remote_test's "Amiga system" group
+checks it on the vasm disk (OS running, the CLI program's segments) and the stress disk (its own level 3 vector at frame ~177;
+break on takeover). `remote_test.py --only <text>` runs the groups whose name contains text.
+
 Amiga hardware register names (`amiga_hw_names.c`: parsing and decoding, no UI; `amiga_hw_names_ui.c`: drawing, hover
 tooltip, console): off by default (settings HW NAMES checkbox, console `hwnames on|off`, saved as `comp.config.hw_names`).
 The disassembly views (asm, sym, hex; not Z80 or copper) draw `; NAME decode` after an instruction that uses $DFF000-$DFF1FE
@@ -177,6 +243,13 @@ closed one leaves a placeholder, so reopening it docks it again. Remote `layout`
 floating, hidden, window, closed; MCP `e9k_layout`), checked by remote_test's "window layout" group. The SOURCE panel's two code panes can be one (the left, full width): console
 `srcpanes 1|2`, the SOURCE titlebar's right-click menu (`e9ui_dock_setMenuExtra`), saved as `comp.config.source_panes`;
 `e9ui_split_setSingle` hides the second child and the grip. Two is the default.
+
+Core options live: Settings > Core Options applies most Amiga options to the running core (the core's `update_variables`
+re-reads them each time the host reports a change, as WinUAE does); only the machine, memory, CPU/FPU model, ROM, boot-media
+and start-up-only keys in `target_amiga_coreOptionNeedsRestart` ask for a restart. Console `coreopt [all [text]|<key>
+[<value>|default]]` (`console_cmd_coreopt.c`) lists changed options or sets one live, not saved.
+
+Game pad: e9k opens one pad (`e9ui.c`; Settings > Debugger Options > Controller picks it) and it drives libretro port 0, which on the Amiga is the joystick port (Amiga port 2). The Amiga Core Options list starts with "Joystick Port (Amiga port 2): game pad" / "Mouse Port (Amiga port 1)" (keys `e9k_debugger_amiga_port1/2_device`, saved per game, applied live through `target_amiga_configControllerPorts`). `target_amiga_controllerMapButton`: Xbox A/B/X/Y -> RetroPad B/A/Y/X (CD32 Red/Blue/Green/Yellow), LB/RB Rewind/FF, Menu Play, LT/RT -> L2/R2 (PUAE: left/right mouse button; triggers are axes, passed as `E9UI_CONTROLLER_BUTTON_TRIGGER*`), stick clicks L3/R3, Elite paddles copy A/B/X/Y. Console `pad` (`console_cmd_pad.c`) shows the open pad and each button's meaning, `pad test` echoes presses, `pad port cd32pad` sets the joystick port.
 
 Protocol and command reference: `e9k-debugger/docs/remote-control.md`.
 `tools/make-md-test-rom.py out.bin` writes a BIOS-free Mega Drive test ROM for checking the interface.

@@ -54,6 +54,7 @@ typedef int remote_socket_t;
 #include <SDL.h>
 #include <SDL_image.h>
 
+#include "version.h"
 #include "remote.h"
 #include "breakpoints.h"
 #include "console_cmd.h"
@@ -97,6 +98,10 @@ console_cmd_module_command(int argc, char **argv);
 #include "amiga_custom_regs.h"
 #include "amiga_custom_ui.h"
 #include "libretro_host_amiga_audio.h"
+#include "libretro_host_amiga_sprites.h"
+#include "libretro_host_amiga_planes.h"
+#include "libretro_host_amiga_system.h"
+#include "amiga_blittervis.h"
 #endif
 
 #define REMOTE_LOG_CAP        4096u
@@ -776,6 +781,19 @@ remote_cmdHelp(void)
         "customlog on|off / customlog [filter] [source=copper|cpu] [max=N] - every custom register write last frame",
         "audio on|off | audio | audio mute <0-3> [on|off] - Amiga Paula: per channel level, volume, period, Hz, note, DMA/CPU, "
         "sample address; output levels (the frames since the last audio call); channel mutes",
+        "sprites on|off | sprites [pixels] - Amiga hardware sprites the last frame showed: channel, position, POS/CTL, width, "
+        "attached, set by DMA/copper/CPU and from where, each line's source, colours (pixels: the picture as hex digits); "
+        "sprites hide|show|solo <0-7> | sprites all - which channels are drawn (channels_enabled)",
+        "planes | planes hide|show|solo <1-8> | planes all - Amiga bitplanes as the last frame fetched them: BPLCONx, "
+        "modulos, DDF, DIW decoded; per plane its pointer, bytes a line, lines and where the pointer jumped; which "
+        "planes are drawn (planes_enabled)",
+        "blits on|off | blits bycaller on|off | blits - the Blitter Visualiser on/off, its colours by caller; the blits "
+        "that showed in the last frame grouped by caller (blits, words, channels, minterm, area, each blit)",
+        "system [all|machine|memory|tasks|libs|interrupts] - the Amiga as a system: model, CPU, chipset, Kickstart, RAM, "
+        "memory map; whether the OS runs (os, taken_over); exec's memory regions, tasks, libraries, devices, resources, "
+        "interrupt servers (as exec last was once the OS is gone); CPU interrupt vectors; system owners [<start> <end>] - "
+        "what uses memory (free chunks, stacks, code, libraries, bitplanes, copper, sprites, audio, disk, handlers, modules); "
+        "system track|break on|off - follow the OS / pause when it stops running; system reset",
         "layout [reset|show|hide|float|dock <id>|set <text>] - the window layout (dock): its text and every panel (id, title, docked/floating/hidden/window/closed); tool windows are w_<title>",
         "log                          - console output since the last log call",
         "quit                         - exit the debugger",
@@ -803,6 +821,13 @@ remote_cmdStatus(void)
     remote_strAppendJsonString(&s, libretro_host_getRomPath());
     remote_strAppend(&s, ",\"core\":");
     remote_strAppendJsonString(&s, libretro_host_getCorePath());
+    remote_strAppend(&s, ",\"version\":");
+    remote_strAppendJsonString(&s, version_full());
+    char coreVersion[160];
+    if (libretro_host_getCoreVersion(coreVersion, sizeof(coreVersion))) {
+        remote_strAppend(&s, ",\"core_version\":");
+        remote_strAppendJsonString(&s, coreVersion);
+    }
     const uint8_t *data = NULL;
     int w = 0, h = 0;
     size_t pitch = 0;
@@ -2317,6 +2342,578 @@ remote_cmdAudio(int argc, char **argv)
             remote_strAppendJsonString(&s, sym);
         }
         remote_strAppend(&s, "}");
+    }
+    remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+static void
+remote_appendSpriteAddr(remote_str_t *s, const char *key, uint32_t addr)
+{
+    char sym[160];
+    remote_strAppendf(s, ",\"%s\":\"0x%06X\"", key, (unsigned)addr);
+    if (addr && module_describeAddr(addr, sym, (int)sizeof(sym))) {
+        remote_strAppendf(s, ",\"%s_sym\":", key);
+        remote_strAppendJsonString(s, sym);
+    }
+}
+
+static const char *
+remote_spriteSourceKey(int source)
+{
+    return source == E9K_DEBUG_AMI_SPRITE_SRC_COPPER ? "copper" : source == E9K_DEBUG_AMI_SPRITE_SRC_CPU ? "cpu" : "dma";
+}
+
+/* sprites on|off | sprites [pixels]: the hardware sprites the last frame showed (see e9k_sprites.c) */
+static void
+remote_cmdSprites(int argc, char **argv)
+{
+    if (!remote_requireAmiga()) {
+        return;
+    }
+    const char *sub = argc >= 2 ? argv[1] : "";
+    if (strcmp(sub, "on") == 0 || strcmp(sub, "off") == 0) {
+        int on = strcmp(sub, "on") == 0;
+        if (!libretro_host_amiga_spritesUse(LIBRETRO_HOST_AMIGA_SPRITES_USER_REMOTE, on)) {
+            remote_replyError("the core does not report sprites (rebuild ami9000)");
+            return;
+        }
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"sprites\":%s", on ? "true" : "false");
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "hide") == 0 || strcmp(sub, "show") == 0 || strcmp(sub, "solo") == 0 || strcmp(sub, "all") == 0) {
+        /* the drawn channels, shared with the custom chip window's Sprite boxes and the SPRITES window */
+        int all = strcmp(sub, "all") == 0;
+        char *end = NULL;
+        long ch = argc >= 3 ? strtol(argv[2], &end, 0) : -1;
+        if (!all && (argc < 3 || !end || *end || ch < 0 || ch > 7)) {
+            remote_replyError("usage: sprites hide|show|solo <0-7> | sprites all");
+            return;
+        }
+        for (int i = 0; i < 8; i++) {
+            if (all || strcmp(sub, "solo") == 0) {
+                amiga_custom_ui_setSpriteChannelEnabled(i, all || i == ch);
+            } else if (i == ch) {
+                amiga_custom_ui_setSpriteChannelEnabled(i, strcmp(sub, "show") == 0);
+            }
+        }
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true,\"channels_enabled\":[");
+        for (int i = 0; i < 8; i++) {
+            remote_strAppendf(&s, "%s%s", i ? "," : "", amiga_custom_ui_getSpriteChannelEnabled(i) ? "true" : "false");
+        }
+        remote_strAppend(&s, "]");
+        remote_sendReply(&s);
+        return;
+    }
+    int pixels = strcmp(sub, "pixels") == 0;
+    if (sub[0] && !pixels) {
+        remote_replyError("usage: sprites [on|off|pixels|hide|show|solo <0-7>|all]");
+        return;
+    }
+    if (!libretro_host_amiga_spritesInUse(0)) {
+        remote_replyError("sprites are off: send 'sprites on', run a frame, then 'sprites'");
+        return;
+    }
+    const e9k_debug_ami_sprite_frame_t *f = libretro_host_amiga_spritesLast();
+    if (!f) {
+        remote_replyError("no sprite frame yet: run a frame");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"frame_no\":%llu,\"aga\":%s,\"sprite_dma\":%s,\"fmode\":\"0x%04X\","
+                      "\"bplcon3\":\"0x%04X\",\"bplcon4\":\"0x%04X\",\"dropped\":%u,\"count\":%u,\"sprites\":[",
+                      (unsigned long long)f->frameNo, f->aga ? "true" : "false",
+                      ((f->dmacon & 0x0200) && (f->dmacon & 0x0020)) ? "true" : "false", (unsigned)f->fmode,
+                      (unsigned)f->bplcon3, (unsigned)f->bplcon4, (unsigned)f->dropped, (unsigned)f->count);
+    static uint8_t pix[64 * 1024];
+    for (uint32_t i = 0; i < f->count && i < E9K_DEBUG_AMI_SPRITE_MAX; i++) {
+        const e9k_debug_ami_sprite_t *e = &f->sprites[i];
+        int firstLine = e->lineCount ? f->lines[e->lineFirst].vpos : e->vstart;
+        remote_strAppendf(&s, "%s{\"channel\":%u,\"x\":%u,\"y\":%u,\"vstop\":%u,\"lines\":%u,\"first_line\":%d,"
+                          "\"pos\":\"0x%04X\",\"ctl\":\"0x%04X\",\"width\":%u,\"attached\":%s,\"source\":\"%s\"",
+                          i ? "," : "", (unsigned)e->channel, (unsigned)e->hstart, (unsigned)e->vstart,
+                          (unsigned)e->vstop, (unsigned)e->lineCount, firstLine, (unsigned)e->pos, (unsigned)e->ctl,
+                          (unsigned)e->width, e->attached ? "true" : "false",
+                          remote_spriteSourceKey(e->source));
+        remote_appendSpriteAddr(&s, "ctl_addr", e->ctlAddr);
+        if (e->lineCount) {
+            remote_strAppendf(&s, ",\"data_source\":\"%s\"", remote_spriteSourceKey(e->dataSource));
+            remote_appendSpriteAddr(&s, "data_addr", e->dataAddr);
+            /* who wrote each line's words, and whether DATB came from the latch (written on an earlier line) */
+            remote_strAppend(&s, ",\"line_sources\":[");
+            for (int y = 0; y < e->lineCount; y++) {
+                const e9k_debug_ami_sprite_line_t *ln = &f->lines[e->lineFirst + y];
+                remote_strAppendf(&s, "%s\"%s%s\"", y ? "," : "", remote_spriteSourceKey(ln->source),
+                                  (ln->written & 2) || ln->source == E9K_DEBUG_AMI_SPRITE_SRC_DMA ? "" : "+latch");
+            }
+            remote_strAppend(&s, "]");
+        }
+        int n = e->attached ? 16 : 4;
+        remote_strAppend(&s, ",\"colors\":[");
+        for (int c = 0; c < n; c++) {
+            uint32_t rgb = e->attached ? e->colors[c] : e->colors[((e->channel >> 1) * 4 + c) & 15];
+            remote_strAppendf(&s, "%s\"#%06X\"", c ? "," : "", (unsigned)(rgb & 0xFFFFFFu));
+        }
+        remote_strAppend(&s, "]");
+        if (pixels && e->lineCount) {
+            const e9k_debug_ami_sprite_t *partner = libretro_host_amiga_spritesPartner(f, e);
+            int w = libretro_host_amiga_spritesPixels(f, e, partner, pix, sizeof(pix));
+            if (w > 0) {
+                /* one string a line: a hex digit a pixel (0 transparent) */
+                remote_strAppend(&s, ",\"pixels\":[");
+                char row[72];
+                for (int y = 0; y < e->lineCount; y++) {
+                    for (int x = 0; x < w; x++) {
+                        row[x] = "0123456789ABCDEF"[pix[y * w + x] & 15];
+                    }
+                    row[w] = '\0';
+                    remote_strAppendf(&s, "%s\"%s\"", y ? "," : "", row);
+                }
+                remote_strAppend(&s, "]");
+            }
+        }
+        remote_strAppend(&s, "}");
+    }
+    remote_strAppend(&s, "],\"channels_enabled\":[");
+    for (int i = 0; i < 8; i++) {
+        remote_strAppendf(&s, "%s%s", i ? "," : "", amiga_custom_ui_getSpriteChannelEnabled(i) ? "true" : "false");
+    }
+    remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+static void
+remote_appendSymKey(remote_str_t *s, const char *key, uint32_t addr)
+{
+    char sym[160];
+    if (module_describeAddr(addr, sym, (int)sizeof(sym))) {
+        remote_strAppendf(s, ",\"%s\":", key);
+        remote_strAppendJsonString(s, sym);
+    }
+}
+
+static void
+remote_appendPlanesEnabled(remote_str_t *s)
+{
+    remote_strAppend(s, ",\"planes_enabled\":[");
+    for (int i = 0; i < LIBRETRO_HOST_AMIGA_PLANES_MAX; i++) {
+        remote_strAppendf(s, "%s%s", i ? "," : "", amiga_custom_ui_getBitplaneEnabled(i) ? "true" : "false");
+    }
+    remote_strAppend(s, "]");
+}
+
+/* planes | planes hide|show|solo <1-8> | planes all: the bitplanes as the last frame fetched them (the PLANES window) */
+static void
+remote_cmdPlanes(int argc, char **argv)
+{
+    if (!remote_requireAmiga()) {
+        return;
+    }
+    const char *sub = argc >= 2 ? argv[1] : "";
+    if (strcmp(sub, "hide") == 0 || strcmp(sub, "show") == 0 || strcmp(sub, "solo") == 0 || strcmp(sub, "all") == 0) {
+        int all = strcmp(sub, "all") == 0;
+        char *end = NULL;
+        long n = argc >= 3 ? strtol(argv[2], &end, 0) : 0;
+        if (!all && (argc < 3 || !end || *end || n < 1 || n > 8)) {
+            remote_replyError("usage: planes hide|show|solo <1-8> | planes all");
+            return;
+        }
+        for (int i = 0; i < LIBRETRO_HOST_AMIGA_PLANES_MAX; i++) {
+            if (all || strcmp(sub, "solo") == 0) {
+                amiga_custom_ui_setBitplaneEnabled(i, all || i == n - 1);
+            } else if (i == n - 1) {
+                amiga_custom_ui_setBitplaneEnabled(i, strcmp(sub, "show") == 0);
+            }
+        }
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true");
+        remote_appendPlanesEnabled(&s);
+        remote_sendReply(&s);
+        return;
+    }
+    if (sub[0]) {
+        remote_replyError("usage: planes | planes hide|show|solo <1-8> | planes all");
+        return;
+    }
+    static libretro_host_amiga_planes_t pl;
+    if (!libretro_host_amiga_planesCapture(&pl)) {
+        remote_replyError("the core does not report the bitplanes");
+        return;
+    }
+    char mode[96];
+    libretro_host_amiga_planesModeText(&pl, mode, sizeof(mode));
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"frame_no\":%llu,\"aga\":%s,\"mode\":", (unsigned long long)pl.frameNo,
+                      pl.aga ? "true" : "false");
+    remote_strAppendJsonString(&s, mode);
+    remote_strAppendf(&s, ",\"plane_count\":%d,\"hires\":%s,\"shres\":%s,\"lace\":%s,\"ham\":%s,\"ehb\":%s,"
+                      "\"dual_playfield\":%s,\"bplcon0\":\"0x%04X\",\"bplcon1\":\"0x%04X\",\"bplcon2\":\"0x%04X\","
+                      "\"bplcon3\":\"0x%04X\",\"bplcon4\":\"0x%04X\",\"fmode\":\"0x%04X\",\"pf1_scroll\":%d,"
+                      "\"pf2_scroll\":%d,\"bpl1mod\":%d,\"bpl2mod\":%d,\"ddfstrt\":\"0x%02X\",\"ddfstop\":\"0x%02X\","
+                      "\"diwstrt\":\"0x%04X\",\"diwstop\":\"0x%04X\",\"diw\":{\"x0\":%d,\"x1\":%d,\"y0\":%d,\"y1\":%d},"
+                      "\"video_lines\":%d,\"fetch_first\":%d,\"fetch_last\":%d",
+                      pl.planeCount, pl.hires ? "true" : "false", pl.shres ? "true" : "false",
+                      pl.lace ? "true" : "false", pl.ham ? "true" : "false", pl.ehb ? "true" : "false",
+                      pl.dpf ? "true" : "false", (unsigned)pl.bplcon0, (unsigned)pl.bplcon1, (unsigned)pl.bplcon2,
+                      (unsigned)pl.bplcon3, (unsigned)pl.bplcon4, (unsigned)pl.fmode, pl.pf1Scroll, pl.pf2Scroll,
+                      (int)(int16_t)pl.bpl1mod, (int)(int16_t)pl.bpl2mod, (unsigned)pl.ddfstrt, (unsigned)pl.ddfstop,
+                      (unsigned)pl.diwstrt, (unsigned)pl.diwstop, pl.diwHStart, pl.diwHStop, pl.diwVStart,
+                      pl.diwVStop, pl.videoLines, pl.fetchFirst, pl.fetchLast);
+    remote_appendPlanesEnabled(&s);
+    remote_strAppend(&s, ",\"planes\":[");
+    int first = 1;
+    for (int p = 0; p < LIBRETRO_HOST_AMIGA_PLANES_MAX; p++) {
+        const libretro_host_amiga_plane_t *pi = &pl.plane[p];
+        if (!pi->lines && p >= pl.planeCount) {
+            continue;
+        }
+        remote_strAppendf(&s, "%s{\"plane\":%d,\"lines\":%d,\"first_line\":%d,\"last_line\":%d,\"ptr\":\"0x%06X\"",
+                          first ? "" : ",", p + 1, pi->lines, pi->firstLine, pi->lastLine, (unsigned)pi->firstPtr);
+        first = 0;
+        if (pi->lines) {
+            remote_appendSymKey(&s, "ptr_sym", pi->firstPtr);
+        }
+        remote_strAppendf(&s, ",\"step\":%d,\"bytes_per_line\":%d,\"modulo\":%d,\"jumps\":[", pi->step,
+                          pi->bytesPerLine, pi->modulo);
+        int shown = pi->jumpCount < LIBRETRO_HOST_AMIGA_PLANES_MAX_JUMPS ? pi->jumpCount
+                                                                          : LIBRETRO_HOST_AMIGA_PLANES_MAX_JUMPS;
+        for (int k = 0; k < shown; k++) {
+            remote_strAppendf(&s, "%s{\"line\":%d,\"ptr\":\"0x%06X\"}", k ? "," : "", pi->jumpLine[k],
+                              (unsigned)pi->jumpPtr[k]);
+        }
+        remote_strAppendf(&s, "],\"jump_count\":%d}", pi->jumpCount);
+    }
+    remote_strAppend(&s, "]");
+    remote_sendReply(&s);
+}
+
+/* blits on|off | blits: the blits that showed in the last frame, grouped by caller (the Blitter Visualiser's record) */
+static void
+remote_sysStr(remote_str_t *s, const char *key, const char *value)
+{
+    remote_strAppendf(s, ",\"%s\":", key);
+    remote_strAppendJsonString(s, value ? value : "");
+}
+
+static void
+remote_sysLibs(remote_str_t *s, const char *key, const amiga_sys_lib_t *libs, int count)
+{
+    remote_strAppendf(s, ",\"%s\":[", key);
+    for (int i = 0; i < count; i++) {
+        const amiga_sys_lib_t *l = &libs[i];
+        remote_strAppendf(s, "%s{\"addr\":\"0x%08X\"", i ? "," : "", (unsigned)l->addr);
+        remote_sysStr(s, "name", l->name);
+        remote_strAppendf(s, ",\"version\":%u,\"revision\":%u,\"open\":%u,\"neg_size\":%u,\"pos_size\":%u", l->version,
+                          l->revision, l->openCnt, l->negSize, l->posSize);
+        remote_sysStr(s, "id", l->idString);
+        remote_strAppend(s, "}");
+    }
+    remote_strAppend(s, "]");
+}
+
+static void
+remote_sysOs(remote_str_t *s, const amiga_sys_os_t *os, int fromSnapshot, int all)
+{
+    remote_strAppendf(s, ",\"exec\":{\"from_snapshot\":%s,\"frame\":%llu,\"exec_base\":\"0x%08X\",\"version\":%u,"
+                      "\"revision\":%u,\"attn_flags\":\"0x%04X\",\"vblank_hz\":%u,\"power_hz\":%u,\"id_nest\":%d,"
+                      "\"td_nest\":%d,\"this_task\":\"0x%08X\",\"max_loc_mem\":%u,\"sys_stack\":[\"0x%08X\",\"0x%08X\"],"
+                      "\"truncated\":%s",
+                      fromSnapshot ? "true" : "false", (unsigned long long)os->frameNo, (unsigned)os->execBase, os->version,
+                      os->revision, os->attnFlags, os->vblankFreq, os->powerFreq, os->idNestCnt, os->tdNestCnt,
+                      (unsigned)os->thisTask, (unsigned)os->maxLocMem, (unsigned)os->sysStkLower,
+                      (unsigned)os->sysStkUpper, os->truncated ? "true" : "false");
+    remote_sysStr(s, "id", os->idString);
+    remote_strAppend(s, "}");
+    if (all & 1) {
+        remote_strAppend(s, ",\"regions\":[");
+        for (int i = 0; i < os->regionCount; i++) {
+            const amiga_sys_region_t *r = &os->regions[i];
+            char memf[64];
+            libretro_host_amiga_systemMemfText(r->attributes, memf, sizeof(memf));
+            remote_strAppendf(s, "%s{\"addr\":\"0x%08X\"", i ? "," : "", (unsigned)r->addr);
+            remote_sysStr(s, "name", r->name);
+            remote_strAppendf(s, ",\"attributes\":\"0x%04X\"", r->attributes);
+            remote_sysStr(s, "memf", memf);
+            remote_strAppendf(s, ",\"pri\":%d,\"lower\":\"0x%08X\",\"upper\":\"0x%08X\",\"size\":%u,\"free\":%u,"
+                              "\"largest\":%u,\"chunks\":%d}", r->pri, (unsigned)r->lower, (unsigned)r->upper,
+                              (unsigned)(r->upper - r->lower), (unsigned)r->free, (unsigned)r->largest, r->chunkCount);
+        }
+        remote_strAppend(s, "]");
+    }
+    if (all & 2) {
+        remote_strAppend(s, ",\"tasks\":[");
+        for (int i = 0; i < os->taskCount; i++) {
+            const amiga_sys_task_t *t = &os->tasks[i];
+            remote_strAppendf(s, "%s{\"addr\":\"0x%08X\"", i ? "," : "", (unsigned)t->addr);
+            remote_sysStr(s, "name", t->name);
+            if (t->command[0]) {
+                remote_sysStr(s, "command", t->command);
+            }
+            remote_strAppendf(s, ",\"type\":\"%s\",\"pri\":%d", t->type == 13 ? (t->cli ? "cli" : "process") : "task",
+                              t->pri);
+            remote_sysStr(s, "state", libretro_host_amiga_systemTaskStateName(t->state));
+            remote_strAppendf(s, ",\"sp\":\"0x%08X\",\"stack\":[\"0x%08X\",\"0x%08X\"],\"sig_alloc\":\"0x%08X\","
+                              "\"sig_wait\":\"0x%08X\",\"sig_recvd\":\"0x%08X\",\"segments\":[",
+                              (unsigned)t->spReg, (unsigned)t->spLower, (unsigned)t->spUpper, (unsigned)t->sigAlloc,
+                              (unsigned)t->sigWait, (unsigned)t->sigRecvd);
+            for (int k = 0; k < t->segCount; k++) {
+                remote_strAppendf(s, "%s{\"start\":\"0x%08X\",\"size\":%u}", k ? "," : "", (unsigned)t->segs[k].start,
+                                  (unsigned)t->segs[k].size);
+            }
+            remote_strAppend(s, "]}");
+        }
+        remote_strAppend(s, "]");
+    }
+    if (all & 4) {
+        remote_sysLibs(s, "libraries", os->libs, os->libCount);
+        remote_sysLibs(s, "devices", os->devs, os->devCount);
+        remote_sysLibs(s, "resources", os->res, os->resCount);
+    }
+    if (all & 8) {
+        remote_strAppend(s, ",\"servers\":[");
+        for (int i = 0; i < os->serverCount; i++) {
+            const amiga_sys_server_t *sv = &os->servers[i];
+            remote_strAppendf(s, "%s{\"int\":\"%s\",\"server\":%s,\"pri\":%d,\"code\":\"0x%08X\",\"data\":\"0x%08X\"",
+                              i ? "," : "", libretro_host_amiga_systemIntName(sv->intNum), sv->isServer ? "true" : "false",
+                              sv->pri, (unsigned)sv->code, (unsigned)sv->data);
+            remote_sysStr(s, "name", sv->name);
+            remote_appendSymKey(s, "code_sym", sv->code);
+            remote_strAppend(s, "}");
+        }
+        remote_strAppend(s, "]");
+    }
+}
+
+/* system [all|machine|memory|tasks|libs|interrupts] | system owners [<start> <end>] | system track|break on|off |
+   system reset */
+static void
+remote_cmdSystem(int argc, char **argv)
+{
+    if (!remote_requireAmiga()) {
+        return;
+    }
+    const char *sub = argc >= 2 ? argv[1] : "all";
+    if ((strcmp(sub, "track") == 0 || strcmp(sub, "break") == 0) && argc >= 3) {
+        int on = strcmp(argv[2], "on") == 0;
+        if (strcmp(sub, "track") == 0) {
+            libretro_host_amiga_systemSetTracking(on);
+        } else {
+            libretro_host_amiga_systemSetBreakOnTakeover(on);
+        }
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"tracking\":%s,\"break_on_takeover\":%s",
+                          libretro_host_amiga_systemGetTracking() ? "true" : "false",
+                          libretro_host_amiga_systemGetBreakOnTakeover() ? "true" : "false");
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "reset") == 0) {
+        libretro_host_amiga_systemReset();
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true");
+        remote_sendReply(&s);
+        return;
+    }
+    int parts = 0;           /* 1 regions, 2 tasks, 4 libs, 8 servers, 16 machine, 32 owners */
+    if (strcmp(sub, "all") == 0) {
+        parts = 1 | 2 | 4 | 8 | 16;
+    } else if (strcmp(sub, "machine") == 0) {
+        parts = 16;
+    } else if (strcmp(sub, "memory") == 0) {
+        parts = 1 | 16;
+    } else if (strcmp(sub, "tasks") == 0) {
+        parts = 2;
+    } else if (strcmp(sub, "libs") == 0) {
+        parts = 4;
+    } else if (strcmp(sub, "interrupts") == 0) {
+        parts = 8;
+    } else if (strcmp(sub, "owners") == 0) {
+        parts = 32;
+    } else {
+        remote_replyError("usage: system [all|machine|memory|tasks|libs|interrupts] | system owners [<start> <end>] | "
+                          "system track|break on|off | system reset");
+        return;
+    }
+    const amiga_sys_t *sys = libretro_host_amiga_systemRefresh();
+    if (!sys) {
+        remote_replyError("no Amiga core running");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"frame\":%llu", (unsigned long long)libretro_host_getFrameCount());
+    remote_sysStr(&s, "os_state", libretro_host_amiga_systemStateName(sys->state));
+    {
+        static const char *const keys[] = { "unknown", "running", "forbid", "disabled", "vectors", "gone" };
+        remote_strAppendf(&s, ",\"os\":\"%s\",\"os_since\":%llu,\"tracking\":%s,\"break_on_takeover\":%s",
+                          keys[sys->state], (unsigned long long)sys->stateSince,
+                          libretro_host_amiga_systemGetTracking() ? "true" : "false",
+                          libretro_host_amiga_systemGetBreakOnTakeover() ? "true" : "false");
+    }
+    if (sys->takenFrame) {
+        remote_strAppendf(&s, ",\"taken_over\":{\"frame\":%llu,\"pc\":\"0x%06X\"", (unsigned long long)sys->takenFrame,
+                          (unsigned)sys->takenPc);
+        remote_appendSymKey(&s, "pc_sym", sys->takenPc);
+        remote_sysStr(&s, "why", sys->takenWhy);
+        remote_strAppend(&s, "}");
+    }
+    if (parts & 16) {
+        const e9k_debug_ami_system_t *m = &sys->machine;
+        remote_strAppendf(&s, ",\"machine\":{\"reported\":%s", sys->hasMachine ? "true" : "false");
+        remote_sysStr(&s, "model", sys->modelName);
+        remote_sysStr(&s, "cpu", sys->cpuName);
+        remote_sysStr(&s, "chipset", sys->chipsetName);
+        if (sys->hasMachine) {
+            remote_strAppendf(&s, ",\"cpu_model\":%d,\"fpu_model\":%d,\"chipset_mask\":%u,\"aga\":%s,\"ntsc\":%s,"
+                              "\"address_space_24\":%s,\"chip_size\":%u,\"slow_size\":%u,\"fast_size\":[%u,%u,%u,%u],"
+                              "\"z3_size\":[%u,%u,%u,%u],\"vbr\":\"0x%08X\",\"usp\":\"0x%08X\",\"ssp\":\"0x%08X\","
+                              "\"supervisor\":%s,\"ipl\":%d,\"intena\":\"0x%04X\",\"intreq\":\"0x%04X\",\"dmacon\":\"0x%04X\"",
+                              m->cpuModel, m->fpuModel, (unsigned)m->chipsetMask, (m->chipsetMask & 4) ? "true" : "false",
+                              m->ntsc ? "true" : "false", m->addressSpace24 ? "true" : "false", (unsigned)m->chipSize,
+                              (unsigned)m->slowSize, (unsigned)m->fastSize[0], (unsigned)m->fastSize[1],
+                              (unsigned)m->fastSize[2], (unsigned)m->fastSize[3], (unsigned)m->z3Size[0],
+                              (unsigned)m->z3Size[1], (unsigned)m->z3Size[2], (unsigned)m->z3Size[3], (unsigned)m->vbr,
+                              (unsigned)m->usp, (unsigned)m->isp, m->supervisor ? "true" : "false", m->intmask,
+                              m->intena, m->intreq, m->dmacon);
+            remote_sysStr(&s, "rom_file", m->romFile);
+        }
+        remote_strAppend(&s, "}");
+        const amiga_sys_kick_t *k = &sys->kick;
+        remote_strAppendf(&s, ",\"kickstart\":{\"found\":%s", k->found ? "true" : "false");
+        if (k->found) {
+            remote_strAppendf(&s, ",\"base\":\"0x%06X\",\"size\":%u,\"version\":%u,\"revision\":%u,\"checksum\":\"0x%08X\","
+                              "\"checksum_ok\":%s", (unsigned)k->base, (unsigned)k->size, k->version, k->revision,
+                              (unsigned)k->checksum, k->checksumOk ? "true" : "false");
+            remote_sysStr(&s, "name", k->name);
+            remote_sysStr(&s, "id", k->idString);
+        }
+        remote_strAppend(&s, "},\"banks\":[");
+        for (int i = 0; i < sys->bankCount; i++) {
+            const e9k_debug_ami_bank_t *b = &sys->banks[i];
+            remote_strAppendf(&s, "%s{\"start\":\"0x%08X\",\"size\":%u,\"memory\":%u,\"ram\":%s,\"rom\":%s,\"chip\":%s,"
+                              "\"io\":%s", i ? "," : "", (unsigned)b->start, (unsigned)b->size, (unsigned)b->bankSize,
+                              (b->flags & E9K_DEBUG_AMI_BANK_RAM) ? "true" : "false",
+                              (b->flags & E9K_DEBUG_AMI_BANK_ROM) ? "true" : "false",
+                              (b->flags & E9K_DEBUG_AMI_BANK_CHIPRAM) ? "true" : "false",
+                              (b->flags & E9K_DEBUG_AMI_BANK_IO) ? "true" : "false");
+            if (b->mirrorOf != 0xffffffffu) {
+                remote_strAppendf(&s, ",\"mirror_of\":\"0x%08X\"", (unsigned)b->mirrorOf);
+            }
+            remote_sysStr(&s, "name", b->name);
+            remote_strAppend(&s, "}");
+        }
+        remote_strAppend(&s, "]");
+    }
+    if (parts & 8) {
+        remote_strAppend(&s, ",\"vectors\":[");
+        for (int l = 0; l < 7; l++) {
+            const amiga_sys_vector_t *v = &sys->vectors[l];
+            remote_strAppendf(&s, "%s{\"level\":%d,\"addr\":\"0x%08X\",\"handler\":\"0x%08X\",\"in_rom\":%s", l ? "," : "",
+                              v->level, (unsigned)v->addr, (unsigned)v->handler, v->inRom ? "true" : "false");
+            remote_appendSymKey(&s, "handler_sym", v->handler);
+            remote_strAppend(&s, "}");
+        }
+        remote_strAppend(&s, "]");
+    }
+    if (parts & 15) {
+        const amiga_sys_os_t *os = NULL;
+        int snap = 0;
+        if (sys->os.valid && sys->state < AMIGA_SYS_OS_GONE) {
+            os = &sys->os;
+        } else if (sys->hasSnapshot) {
+            os = &sys->snapshot;
+            snap = 1;
+        }
+        if (os) {
+            remote_sysOs(&s, os, snap, parts & 15);
+        }
+    }
+    if (parts & 32) {
+        uint32_t from = 0;
+        uint32_t to = 0xffffffffu;
+        if (argc >= 4) {
+            from = (uint32_t)strtoul(argv[2], NULL, 0);
+            to = (uint32_t)strtoul(argv[3], NULL, 0);
+        }
+        static amiga_sys_owner_t owners[AMIGA_SYS_OWNERS];
+        int n = libretro_host_amiga_systemOwnersIn(sys, from, to, owners, AMIGA_SYS_OWNERS);
+        remote_strAppendf(&s, ",\"owner_count\":%d,\"owners\":[", n);
+        for (int i = 0; i < n; i++) {
+            const amiga_sys_owner_t *o = &owners[i];
+            remote_strAppendf(&s, "%s{\"start\":\"0x%08X\",\"end\":\"0x%08X\",\"size\":%u,\"kind\":\"%s\",\"before_takeover\":%s",
+                              i ? "," : "", (unsigned)o->start, (unsigned)o->end, (unsigned)(o->end - o->start),
+                              libretro_host_amiga_systemOwnerKindName(o->kind), o->fromSnapshot ? "true" : "false");
+            remote_sysStr(&s, "name", o->name);
+            remote_strAppend(&s, "}");
+        }
+        remote_strAppend(&s, "]");
+    }
+    remote_sendReply(&s);
+}
+
+static void
+remote_cmdBlits(int argc, char **argv)
+{
+    if (!remote_requireAmiga()) {
+        return;
+    }
+    const char *sub = argc >= 2 ? argv[1] : "";
+    if (strcmp(sub, "on") == 0 || strcmp(sub, "off") == 0) {
+        amiga_custom_ui_setBlitterVisEnabled(strcmp(sub, "on") == 0);
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"blitter_visualiser\":%s",
+                          amiga_custom_ui_getBlitterVisEnabled() ? "true" : "false");
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "bycaller") == 0 && argc >= 3) {
+        amiga_blittervis_setColorByCaller(strcmp(argv[2], "on") == 0);
+        remote_str_t s = {0};
+        remote_strAppendf(&s, "{\"ok\":true,\"by_caller\":%s", amiga_blittervis_getColorByCaller() ? "true" : "false");
+        remote_sendReply(&s);
+        return;
+    }
+    if (sub[0]) {
+        remote_replyError("usage: blits [on|off] | blits bycaller on|off");
+        return;
+    }
+    static libretro_host_amiga_blits_t bl;
+    if (!libretro_host_amiga_blitsCapture(&bl)) {
+        remote_replyError("the Blitter Visualiser is off: send 'blits on', run a frame, then 'blits'");
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"frame_no\":%llu,\"frame_w\":%d,\"frame_h\":%d,\"blit_count\":%d,"
+                      "\"dropped\":%d,\"callers\":[", (unsigned long long)bl.frameNo, bl.frameW, bl.frameH,
+                      bl.blitCount, bl.dropped);
+    for (int i = 0; i < bl.callerCount; i++) {
+        const libretro_host_amiga_blit_caller_t *c = &bl.callers[i];
+        char ch[5] = { (c->channels & 8) ? 'A' : '-', (c->channels & 4) ? 'B' : '-', (c->channels & 2) ? 'C' : '-',
+                       (c->channels & 1) ? 'D' : '-', 0 };
+        remote_strAppendf(&s, "%s{\"addr\":\"0x%06X\",\"copper\":%s", i ? "," : "", (unsigned)c->addr,
+                          c->copper ? "true" : "false");
+        if (!c->copper) {
+            remote_appendSymKey(&s, "sym", c->addr);
+        }
+        remote_strAppendf(&s, ",\"blits\":%d,\"words\":%u,\"channels\":\"%s\",\"minterm\":\"0x%02X\",\"mixed\":%s,"
+                          "\"area\":{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d},\"list\":[",
+                          c->blits, (unsigned)c->words, ch, (unsigned)c->minterm, c->mixed ? "true" : "false", c->x0,
+                          c->y0, c->x1 - c->x0 + 1, c->y1 - c->y0 + 1);
+        int n = 0;
+        for (int k = 0; k < bl.blitCount && n < 32; k++) {
+            const libretro_host_amiga_blit_t *b = &bl.blits[k];
+            if (b->caller != i) {
+                continue;
+            }
+            remote_strAppendf(&s, "%s{\"width_words\":%u,\"height\":%u,\"line\":%s,\"d\":\"0x%06X\",\"x\":%d,\"y\":%d,"
+                              "\"w\":%d,\"h\":%d}", n ? "," : "", (unsigned)b->info.widthWords,
+                              (unsigned)b->info.heightLines, b->info.lineMode ? "true" : "false",
+                              (unsigned)b->info.channelDAddr, b->x0, b->y0, b->x1 - b->x0 + 1, b->y1 - b->y0 + 1);
+            n++;
+        }
+        remote_strAppend(&s, "]}");
     }
     remote_strAppend(&s, "]");
     remote_sendReply(&s);
@@ -4035,6 +4632,14 @@ remote_handleLine(char *line)
         remote_cmdCheckpoints(argc, argv);
     } else if (strcmp(cmd, "audio") == 0) {
         remote_cmdAudio(argc, argv);
+    } else if (strcmp(cmd, "sprites") == 0) {
+        remote_cmdSprites(argc, argv);
+    } else if (strcmp(cmd, "planes") == 0) {
+        remote_cmdPlanes(argc, argv);
+    } else if (strcmp(cmd, "blits") == 0) {
+        remote_cmdBlits(argc, argv);
+    } else if (strcmp(cmd, "system") == 0) {
+        remote_cmdSystem(argc, argv);
     } else if (strcmp(cmd, "layout") == 0) {
         remote_cmdLayout(argc, argv);
     } else if (strcmp(cmd, "custom") == 0) {

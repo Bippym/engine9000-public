@@ -3032,3 +3032,18 @@ memory_makeComponent(void)
 
     return stack;
 }
+
+void
+memory_showAddress(uint32_t addr)
+{
+    memory_view_state_t *st = memory_activeState;
+    if (!st) {
+        return;
+    }
+    if (st->inlineEditActive) {
+        memory_inlineEditCancel(st, NULL);
+    }
+    st->base = memory_clampBaseForView(st, addr & ~15u);
+    memory_syncTextboxFromBase(st);
+    memory_persistBase(st, 1);
+}

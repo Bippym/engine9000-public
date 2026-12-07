@@ -54,3 +54,7 @@ emu_mouseCaptureStart(e9ui_context_t *ctx);
 
 int
 emu_mouseCaptureRelease(e9ui_context_t *ctx);
+
+/* The on-screen part of the picture drawn in the last half second; 0 when none. */
+int
+emu_getVisibleVideoRect(SDL_Rect *out);

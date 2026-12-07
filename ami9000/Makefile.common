@@ -35,6 +35,8 @@ SOURCES_C += \
 	$(LIBRETRO)/e9k_debug.c \
 	$(LIBRETRO)/e9k_calllog.c \
 	$(LIBRETRO)/e9k_audio.c \
+	$(LIBRETRO)/e9k_sprites.c \
+	$(LIBRETRO)/e9k_system.c \
 	$(LIBRETRO)/e9k_frame_timing.c
 endif
 

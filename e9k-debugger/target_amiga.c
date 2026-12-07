@@ -32,6 +32,7 @@
 #include "file.h"
 #include "strutil.h"
 #include "libretro_host_amiga_audio.h"
+#include "libretro_host_amiga_sprites.h"
 
 #ifndef RETRO_DEVICE_PUAE_JOYPAD
 #define RETRO_DEVICE_PUAE_JOYPAD RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0)
@@ -585,20 +586,18 @@ target_amiga_coreOptionsSyntheticDefCount(void)
 static const struct retro_core_option_v2_definition *
 target_amiga_coreOptionsSyntheticDefAt(size_t index)
 {
+    /* Ports first: they decide what the game sees from the game pad. The keys keep their old
+     * names (port1/port2 = libretro ports 0/1) so saved per-game settings still apply. */
     static const struct retro_core_option_v2_definition defs[] = {
         {
-            .key = "e9k_debugger_amiga_mouse_capture",
-            .desc = "Capture Mouse on Click",
-            .default_value = "disabled",
-            .values = {
-                { "enabled", "Enabled" },
-                { "disabled", "Disabled" },
-                { NULL, NULL }
-            }
-        },
-        {
             .key = "e9k_debugger_amiga_port1_device",
-            .desc = "Port 1 Device",
+            .desc = "Joystick Port (Amiga port 2): game pad",
+            .info = "What the game sees in the Amiga's joystick port (port 2). Your game pad, the keyboard joystick and "
+                    "remote input all drive this port. Automatic: a 2-button joystick (a CD32 pad on a CD32 machine or "
+                    "a CD32 config). Joystick: 2 buttons (A fire, B second fire). CD32 Pad: A Red, B Blue, X Green, "
+                    "Y Yellow, LB Rewind, RB Fast-forward, Menu Play (see CD32 Pad > Face Button Options to rotate them). "
+                    "On every device LT/RT are the Amiga's left/right mouse buttons (RetroPad > L2/R2 change them), Back "
+                    "shows the on-screen keyboard and Elite paddles copy A/B/X/Y. Changes apply at once; saved for this game.",
             .default_value = "automatic",
             .values = {
                 { "automatic", "Automatic" },
@@ -610,7 +609,11 @@ target_amiga_coreOptionsSyntheticDefAt(size_t index)
         },
         {
             .key = "e9k_debugger_amiga_port2_device",
-            .desc = "Port 2 Device",
+            .desc = "Mouse Port (Amiga port 1)",
+            .info = "What the game sees in the Amiga's mouse port (port 1). Automatic and Mouse: the PC mouse (click the "
+                    "picture to capture it, if Capture Mouse on Click is on). Joystick or CD32 Pad only for games that "
+                    "read a second controller here: e9k drives it from remote input only (the game pad and keyboard drive "
+                    "the joystick port). Changes apply at once; saved for this game.",
             .default_value = "automatic",
             .values = {
                 { "automatic", "Automatic" },
@@ -622,8 +625,21 @@ target_amiga_coreOptionsSyntheticDefAt(size_t index)
         },
         {
             .key = DEBUGGER_INPUT_BINDINGS_AMIGA_JOYSTICK_OPTION,
-            .desc = "Keyboard Joystick Emulation",
+            .desc = "Keyboard Joystick",
+            .info = "Play the joystick port from the keyboard with the key bindings below (D-Pad, buttons). Disabled: those "
+                    "keys go to the Amiga keyboard instead.",
             .default_value = "enabled",
+            .values = {
+                { "enabled", "Enabled" },
+                { "disabled", "Disabled" },
+                { NULL, NULL }
+            }
+        },
+        {
+            .key = "e9k_debugger_amiga_mouse_capture",
+            .desc = "Capture Mouse on Click",
+            .info = "Clicking the picture captures the PC mouse as the Amiga mouse (release with the capture hotkey).",
+            .default_value = "disabled",
             .values = {
                 { "enabled", "Enabled" },
                 { "disabled", "Disabled" },
@@ -1004,24 +1020,53 @@ target_amiga_coreOptionsHasGeneral(const core_options_modal_state_t *st)
 static int
 target_amiga_coreOptionNeedsRestart(const char *key)
 {
-  static const char *saveOnlyKeys[] = {
-    "puae_video_options_display",
-    "puae_audio_options_display",
-    "puae_mapping_options_display",
-    "puae_model_options_display"
+  /* The core re-reads every puae_ option each time the host reports a change
+   * (update_variables in libretro-core.c) and applies most of them to the
+   * running machine through changed_prefs, as WinUAE does. Only these take
+   * effect at start-up (machine, memory and CPU make-up, ROMs, boot media,
+   * options the core turns into its start-up config only), so only they
+   * need a restart; the rest are pushed live by target_amiga_applyCoreOptions. */
+  static const char *restartKeys[] = {
+    "puae_model",
+    "puae_model_fd",
+    "puae_model_hd",
+    "puae_model_cd",
+    "puae_kickstart",
+    "puae_cart_file",
+    "puae_chipmem_size",
+    "puae_bogomem_size",
+    "puae_fastmem_size",
+    "puae_z3mem_size",
+    "puae_cpu_model",
+    "puae_fpu_model",
+    "puae_video_allow_hz_change",
+    "puae_gfx_colors",
+    "puae_floppy_multidrive",
+    "puae_statusbar_startup",
+    "puae_cd_startup_delayed_insert",
+    "puae_shared_nvram",
+    "puae_use_boot_hd",
+    "puae_use_whdload",
+    "puae_use_whdload_theme",
+    "puae_use_whdload_prefs",
+    "puae_use_whdload_buttonwait",
+    "puae_use_whdload_nowritecache"
   };
   if (!key || !*key) {
     return 1;
   }
-  for (size_t i = 0; i < sizeof(saveOnlyKeys) / sizeof(saveOnlyKeys[0]); ++i) {
-    if (strcmp(key, saveOnlyKeys[i]) == 0) {
-      return 0;
-    }
-  }
   if (strcmp(key, target_amiga_mouseCaptureOptionKey()) == 0) {
     return 0;
   }
-  return 1;
+  if (strncmp(key, "puae_", 5) != 0) {
+    return 1;
+  }
+  for (size_t i = 0; i < sizeof(restartKeys) / sizeof(restartKeys[0]); ++i) {
+    if (strcmp(key, restartKeys[i]) == 0) {
+      return 1;
+    }
+  }
+  return 0;
 }
 
 static void
@@ -1082,8 +1127,13 @@ target_amiga_coreOptionsSaveClicked(e9ui_context_t *ctx,core_options_modal_state
             (!existingPortDevice && desiredPortDevice) ||
             (existingPortDevice && desiredPortDevice && !core_options_stringsEqual(existingPortDevice, desiredPortDevice))) {
           target_amiga_romConfigSetActiveCustomOptionValue(key, desiredPortDevice);
+          /* The core switches a port's device while running (retro_set_controller_port_device
+           * refreshes UAE's input config), so no restart: Settings > Save applies it through
+           * target_amiga_applyCoreOptions; outside the settings dialog apply it now. */
+          if (!e9ui || !e9ui->settingsModal) {
+            target_amiga_configControllerPorts();
+          }
           anyChange = 1;
-          anyRestartChange = 1;
           anyRomConfigBindingChange = 1;
         }
         goto next_entry;
@@ -1250,6 +1300,7 @@ static void
 target_amiga_onVblank(void)
 {
     libretro_host_amiga_audioPoll();
+    libretro_host_amiga_spritesPoll();
 }
 
 static void
@@ -1279,6 +1330,10 @@ target_amiga_applyCoreOptions(void)
   target_amiga_configControllerPorts();
   const char *uaePath = debugger.libretro.romPath[0] ? debugger.libretro.romPath : debugger.config.amiga.libretro.romPath;
   if (uaePath && *uaePath) {
+    /* Also called after Settings > Save while the core runs: an option set back
+     * to its default is no longer in the .uae, so drop the old values first and
+     * the core (told the options changed) reads defaults for those. */
+    libretro_host_clearCoreOptionsWithPrefix("puae_");
     amiga_uaeApplyPuaeOptionsToHost(uaePath);
   }
   libretro_host_setCoreOption("puae_joyport", "joystick");
@@ -1425,8 +1480,28 @@ target_amiga_controllerMapButton(SDL_GameControllerButton button, unsigned *outI
   case SDL_CONTROLLER_BUTTON_DPAD_DOWN: *outId = RETRO_DEVICE_ID_JOYPAD_DOWN; return 1;
   case SDL_CONTROLLER_BUTTON_DPAD_LEFT: *outId = RETRO_DEVICE_ID_JOYPAD_LEFT; return 1;
   case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: *outId = RETRO_DEVICE_ID_JOYPAD_RIGHT; return 1;
+  /* Stick clicks: RetroPad L3/R3 (PUAE's mapper: nothing by default). */
+  case SDL_CONTROLLER_BUTTON_LEFTSTICK: *outId = RETRO_DEVICE_ID_JOYPAD_L3; return 1;
+  case SDL_CONTROLLER_BUTTON_RIGHTSTICK: *outId = RETRO_DEVICE_ID_JOYPAD_R3; return 1;
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+  /* Elite paddles copy the face buttons: right paddles (P1 upper, P2 lower) A and B, left
+   * paddles (P3 upper, P4 lower) X and Y. SDL numbers them P1, P3, P2, P4. */
+  case SDL_CONTROLLER_BUTTON_PADDLE1: *outId = RETRO_DEVICE_ID_JOYPAD_B; return 1;
+  case SDL_CONTROLLER_BUTTON_PADDLE3: *outId = RETRO_DEVICE_ID_JOYPAD_A; return 1;
+  case SDL_CONTROLLER_BUTTON_PADDLE2: *outId = RETRO_DEVICE_ID_JOYPAD_Y; return 1;
+  case SDL_CONTROLLER_BUTTON_PADDLE4: *outId = RETRO_DEVICE_ID_JOYPAD_X; return 1;
+#endif
   default:
     break;
+  }
+  /* Triggers: RetroPad L2/R2, which PUAE maps to the left/right mouse buttons by default. */
+  if ((int)button == E9UI_CONTROLLER_BUTTON_TRIGGERLEFT) {
+    *outId = RETRO_DEVICE_ID_JOYPAD_L2;
+    return 1;
+  }
+  if ((int)button == E9UI_CONTROLLER_BUTTON_TRIGGERRIGHT) {
+    *outId = RETRO_DEVICE_ID_JOYPAD_R2;
+    return 1;
   }
   return 0;
 }

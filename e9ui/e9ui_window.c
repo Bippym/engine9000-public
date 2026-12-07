@@ -57,6 +57,8 @@ struct e9ui_window
     int minWidthPx;
     int minHeightPx;
     int closeOnEscape;
+    int backgroundAlpha;    /* 0-255: the frame's body fill (255, opaque, unless set) */
+    SDL_Rect backgroundArea;    /* where backgroundAlpha applies (w 0: the whole frame) */
 };
 
 /* told when an overlay window opens or closes (the dock uses it to take tool windows in) */
@@ -425,8 +427,18 @@ e9ui_window_overlayRender(e9ui_component_t *self, e9ui_context_t *ctx)
     } else {
         SDL_RenderSetClipRect(ctx->renderer, &bg);
     }
-    SDL_SetRenderDrawColor(ctx->renderer, 0, 0, 0, 255);
-    SDL_RenderFillRect(ctx->renderer, &bg);
+    int bgAlpha = (st->owner && st->owner->backgroundAlpha > 0) ? st->owner->backgroundAlpha : 255;
+    if (bgAlpha < 255) {
+        SDL_BlendMode prevBlend;
+        SDL_GetRenderDrawBlendMode(ctx->renderer, &prevBlend);
+        SDL_SetRenderDrawBlendMode(ctx->renderer, SDL_BLENDMODE_BLEND);
+        e9ui_windowFillSeeThrough(ctx->renderer, bg, (SDL_Color){ 0, 0, 0, 255 }, (Uint8)bgAlpha,
+                                  st->owner->backgroundArea.w > 0 ? &st->owner->backgroundArea : NULL);
+        SDL_SetRenderDrawBlendMode(ctx->renderer, prevBlend);
+    } else {
+        SDL_SetRenderDrawColor(ctx->renderer, 0, 0, 0, 255);
+        SDL_RenderFillRect(ctx->renderer, &bg);
+    }
 
     SDL_Rect titleRect = { self->bounds.x, self->bounds.y, self->bounds.w, e9ui_window_overlayTitlebarHeight(ctx) };
     e9ui_window_overlayDrawTitlebar(self, st, ctx, titleRect);
@@ -1558,6 +1570,50 @@ e9ui_windowGetBody(const e9ui_window_t *window)
         return NULL;
     }
     return ((const e9ui_window_overlay_state_t *)window->windowComp->state)->body;
+}
+
+void
+e9ui_windowSetBackgroundAlpha(e9ui_window_t *window, int alpha, const SDL_Rect *area)
+{
+    if (window) {
+        window->backgroundAlpha = alpha < 1 ? 1 : (alpha > 255 ? 255 : alpha);
+        window->backgroundArea = area ? *area : (SDL_Rect){ 0, 0, 0, 0 };
+    }
+}
+
+void
+e9ui_windowFillSeeThrough(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color color, Uint8 alpha, const SDL_Rect *area)
+{
+    SDL_Rect in;
+    if (!renderer) {
+        return;
+    }
+    if (!area) {
+        in = rect;
+    } else if (!SDL_IntersectRect(&rect, area, &in)) {
+        in = (SDL_Rect){ rect.x, rect.y, 0, 0 };
+    }
+    /* opaque around the see-through part: above, below, left, right */
+    SDL_Rect around[4] = {
+        { rect.x, rect.y, rect.w, in.y - rect.y },
+        { rect.x, in.y + in.h, rect.w, rect.y + rect.h - (in.y + in.h) },
+        { rect.x, in.y, in.x - rect.x, in.h },
+        { in.x + in.w, in.y, rect.x + rect.w - (in.x + in.w), in.h },
+    };
+    if (in.w <= 0 || in.h <= 0) {
+        around[0] = rect;
+        around[1].w = around[2].w = around[3].w = 0;
+    }
+    SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, color.a);
+    for (int i = 0; i < 4; ++i) {
+        if (around[i].w > 0 && around[i].h > 0) {
+            SDL_RenderFillRect(renderer, &around[i]);
+        }
+    }
+    if (in.w > 0 && in.h > 0) {
+        SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, alpha);
+        SDL_RenderFillRect(renderer, &in);
+    }
 }
 
 void

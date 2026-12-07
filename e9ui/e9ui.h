@@ -90,6 +90,11 @@ typedef struct e9k_hotkey_registry {
 #define E9UI_GAMEPAD_GUID_CAP 64
 #define E9UI_GAMEPAD_NAME_CAP 256
 
+/* The triggers are axes in SDL; e9ui passes them to target controllerMapButton as these
+ * pseudo buttons (past SDL's own button range). */
+#define E9UI_CONTROLLER_BUTTON_TRIGGERLEFT  (SDL_CONTROLLER_BUTTON_MAX + 1)
+#define E9UI_CONTROLLER_BUTTON_TRIGGERRIGHT (SDL_CONTROLLER_BUTTON_MAX + 2)
+
 typedef struct e9ui_gamepad_info {
     char guid[E9UI_GAMEPAD_GUID_CAP];
     char name[E9UI_GAMEPAD_NAME_CAP];
@@ -228,6 +233,17 @@ e9ui_processEvents(void);
 
 size_t
 e9ui_gamepadReadAvailable(e9ui_gamepad_info_t *out, size_t cap);
+
+/* The game pad e9k has open (it drives the first emulated controller port); 0 when none. */
+int
+e9ui_gamepadGetActive(e9ui_gamepad_info_t *out, int *outIsGameController);
+
+/* Called for each game pad button press and release (button: an SDL_GameControllerButton or
+ * E9UI_CONTROLLER_BUTTON_TRIGGER*), with the RetroPad id it was sent as when mapped. */
+typedef void (*e9ui_gamepad_button_observer_t)(int button, int pressed, int mapped, unsigned retroId);
+
+void
+e9ui_gamepadSetButtonObserver(e9ui_gamepad_button_observer_t observer);
 
 const char *
 e9ui_gamepadGetPreferredGuid(void);

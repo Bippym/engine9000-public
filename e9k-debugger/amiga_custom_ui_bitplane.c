@@ -178,3 +178,31 @@ amiga_custom_ui_bitplane_changed(e9ui_component_t *self, e9ui_context_t *ctx, in
     amiga_custom_ui_bitplane_applyOption(cb->bitplaneIndex);
     amiga_custom_ui_bitplane_syncMasterCheckbox(cb->ui);
 }
+
+
+int
+amiga_custom_ui_getBitplaneEnabled(int bitplaneIndex)
+{
+    if (bitplaneIndex < 0 || bitplaneIndex >= AMIGA_CUSTOM_UI_AMIGA_BITPLANE_COUNT) {
+        return 0;
+    }
+    return amiga_custom_ui_state.bitplaneEnabled[bitplaneIndex] ? 1 : 0;
+}
+
+
+void
+amiga_custom_ui_setBitplaneEnabled(int bitplaneIndex, int enabled)
+{
+    amiga_custom_ui_state_t *ui = &amiga_custom_ui_state;
+    if (bitplaneIndex < 0 || bitplaneIndex >= AMIGA_CUSTOM_UI_AMIGA_BITPLANE_COUNT) {
+        return;
+    }
+    ui->bitplaneEnabled[bitplaneIndex] = enabled ? 1 : 0;
+    amiga_custom_ui_bitplane_applyOption(bitplaneIndex);
+    if (ui->bitplaneCheckboxes[bitplaneIndex]) {
+        ui->suppressBitplaneCallbacks = 1;
+        e9ui_checkbox_setSelected(ui->bitplaneCheckboxes[bitplaneIndex], ui->bitplaneEnabled[bitplaneIndex], &ui->ctx);
+        ui->suppressBitplaneCallbacks = 0;
+    }
+    amiga_custom_ui_bitplane_syncMasterCheckbox(ui);
+}

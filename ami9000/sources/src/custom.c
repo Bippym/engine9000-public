@@ -1,4 +1,5 @@
-/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): the first frame after a restore ends normally. */
+/* Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public): the first frame after a restore ends normally.
+ * December 2026: sprite control and data words are reported to e9k's SPRITES window (e9k_sprites.c). */
 /*
 * UAE - The Un*x Amiga Emulator
 *
@@ -68,6 +69,7 @@
 #include "e9k_debug.h"
 #endif
 #include "e9k_frame_timing.h"
+#include "e9k_sprites.h"
 
 #ifdef __LIBRETRO__
 extern bool request_update_av_info;
@@ -10668,6 +10670,9 @@ static void SPRxDATA(int hpos, uae_u16 v, int num)
 			s->data[0] = last_custom_value;
 		}
 	}
+	if (e9k_sprites_on) {
+		e9k_sprites_data(num, 0, s->data, sprite_width, vpos, copper_access ? E9K_DEBUG_AMI_SPRITE_SRC_COPPER : E9K_DEBUG_AMI_SPRITE_SRC_CPU, copper_access ? copper_source_pc : M68K_GETPC);
+	}
 }
 
 static void SPRxDATB(int hpos, uae_u16 v, int num)
@@ -10682,6 +10687,9 @@ static void SPRxDATB(int hpos, uae_u16 v, int num)
 		} else {
 			s->datb[0] = last_custom_value;
 		}
+	}
+	if (e9k_sprites_on) {
+		e9k_sprites_data(num, 1, s->datb, sprite_width, vpos, copper_access ? E9K_DEBUG_AMI_SPRITE_SRC_COPPER : E9K_DEBUG_AMI_SPRITE_SRC_CPU, copper_access ? copper_source_pc : M68K_GETPC);
 	}
 }
 
@@ -10705,6 +10713,9 @@ static void SPRxCTL_2(uae_u32 vv)
 }
 static void SPRxCTL(int hpos, uae_u16 v, int num)
 {
+	if (e9k_sprites_on) {
+		e9k_sprites_ctrl(num, 1, v, vpos, copper_access ? E9K_DEBUG_AMI_SPRITE_SRC_COPPER : E9K_DEBUG_AMI_SPRITE_SRC_CPU, copper_access ? copper_source_pc : M68K_GETPC);
+	}
 	uae_u32 vv = (hpos << 24) | (v << 8) | num;
 	event2_newevent_xx_ce(1 * CYCLE_UNIT, vv, SPRxCTL_2);
 }
@@ -10728,6 +10739,9 @@ static void SPRxPOS_2(uae_u32 vv)
 }
 static void SPRxPOS(int hpos, uae_u16 v, int num)
 {
+	if (e9k_sprites_on) {
+		e9k_sprites_ctrl(num, 0, v, vpos, copper_access ? E9K_DEBUG_AMI_SPRITE_SRC_COPPER : E9K_DEBUG_AMI_SPRITE_SRC_CPU, copper_access ? copper_source_pc : M68K_GETPC);
+	}
 	uae_u32 vv = (hpos << 24) | (v << 8) | num;
 	event2_newevent_xx_ce(1 * CYCLE_UNIT, vv, SPRxPOS_2);
 }
@@ -12326,6 +12340,7 @@ static void do_sprite_fetch(int hpos, uae_u16 dat)
 	uae_u16 data;
 	bool slot = (dat & 8) != 0;
 	bool dmastate = (dat & 0x10) != 0;
+	uaecptr e9kPt = s->pt;
 
 	// render sprites first
 	decide_sprites_3(hpos, true, false);
@@ -12381,6 +12396,14 @@ static void do_sprite_fetch(int hpos, uae_u16 dat)
 		if (vb_end_line || vb_end_next_line) {
 			s->dmastate = 0;
 			s->dmacycle = 0;
+		}
+	}
+	if (e9k_sprites_on) {
+		if (dmastate) {
+			e9k_sprites_data(num, slot ? 1 : 0, slot ? s->datb : s->data, sprite_width, vpos,
+				E9K_DEBUG_AMI_SPRITE_SRC_DMA, e9kPt);
+		} else {
+			e9k_sprites_ctrl(num, slot ? 1 : 0, data, vpos, E9K_DEBUG_AMI_SPRITE_SRC_DMA, e9kPt);
 		}
 	}
 
@@ -14830,6 +14853,9 @@ static void hsync_handler_post(bool onvsync)
 #if E9K_DEBUGGER_CUSTOM_LOGGER
 		e9k_debug_amiga_customLogFrameCommit();
 #endif
+		if (e9k_sprites_on) {
+			e9k_sprites_frameEnd();
+		}
 		// vpos_count >= MAXVPOS just to not crash if VPOSW writes prevent vsync completely
 		vpos = 0;
 		vsync_handler_post();
@@ -17880,4 +17906,37 @@ static void SET_LINE_CYCLEBASED(int hpos)
 	line_cyclebased = 1;
 	decide_line(hpos);
 	decide_fetch_safe(hpos);
+}
+
+/* e9k: the sprite colour bank and registers for the debugger's SPRITES window (e9k_sprites.c) */
+void custom_e9kSpriteColors(int num, uae_u32 out[16])
+{
+	for (int i = 0; i < 16; i++) {
+		uae_u32 rgb;
+#ifdef AGA
+		if (aga_mode) {
+			int bank = (num & 1) ? (bplcon4 & 15) : ((bplcon4 >> 4) & 15);
+			rgb = current_colors.color_regs_aga[(bank * 16 + i) & 255] & 0xffffff;
+		} else
+#endif
+		{
+			uae_u16 c = current_colors.color_regs_ecs[16 + i];
+			rgb = ((c >> 8) & 15) * 0x110000 + ((c >> 4) & 15) * 0x1100 + (c & 15) * 0x11;
+		}
+		out[i] = rgb;
+	}
+}
+
+void custom_e9kSpriteRegs(uae_u16 *pbplcon3, uae_u16 *pbplcon4, uae_u16 *pfmode, uae_u16 *pdmacon, int *paga, int *pwidth)
+{
+	*pbplcon3 = bplcon3;
+	*pbplcon4 = bplcon4;
+	*pfmode = fmode;
+	*pdmacon = dmacon;
+#ifdef AGA
+	*paga = aga_mode ? 1 : 0;
+#else
+	*paga = 0;
+#endif
+	*pwidth = sprite_width;
 }

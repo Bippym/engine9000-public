@@ -402,13 +402,14 @@ def test_input_journal(c, work):
         del os.environ["E9K_INPUT_JOURNAL_MAX"]
 
 
-def launch_stress_disk(c, work, kickstarts, kickstart_file, extra=(), history=True, calls=True, audio=False):
+def launch_stress_disk(c, work, kickstarts, kickstart_file, extra=(), history=True, calls=True, audio=False,
+                       sprites=False, planes=False):
     spec = importlib.util.spec_from_file_location("make_amiga_test_adf", os.path.join(REPO, "tools", "make-amiga-test-adf.py"))
     adfgen = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(adfgen)
     adf = os.path.join(work, "stress2.adf")
     with open(adf, "wb") as f:
-        f.write(adfgen.build_adf(calls=calls, audio=audio))
+        f.write(adfgen.build_adf(calls=calls, audio=audio, sprites=sprites, planes=planes))
     uae = os.path.join(work, "stress2.uae")
     with open(uae, "w") as f:
         f.write("\n".join(["nr_floppies=1", "floppy0=" + adf, "puae_floppy_speed=0", "puae_kickstart=" + kickstart_file,
@@ -697,6 +698,143 @@ def test_amiga_audio(c, work, kickstarts, kickstart_file):
         e9k_remote.stop(c.port)
 
 
+def test_amiga_sprites(c, work, kickstarts, kickstart_file):
+    """The stress disk's --sprites: channel 0 by DMA at y $40 and reused at $90 (colour 17 green, then red from the
+    copper at line $80), channel 1 written by the copper at $A0; the remote `sprites` command (the SPRITES window)."""
+    launch_stress_disk(c, work, kickstarts, kickstart_file, history=False, sprites=True)
+    try:
+        c.ok("sprites: pause", "pause")
+        r = c.cmd("sprites")
+        c.check("sprites: off until asked for", r.get("ok") is False and "sprites on" in r.get("error", ""), str(r))
+        c.ok("sprites: on", "sprites on")
+        c.ok("sprites: boot", "frames 320", timeout=120)
+        r = c.ok("sprites: read", "sprites pixels")
+        sp = r.get("sprites", [])
+        c.check("sprites: sprite DMA on", r.get("sprite_dma") is True, str(r.get("sprite_dma")))
+        ch0 = [e for e in sp if e.get("channel") == 0]
+        ch1 = [e for e in sp if e.get("channel") == 1]
+        c.check("sprites: channel 0 used twice by DMA", [(e.get("y"), e.get("source")) for e in ch0] ==
+                [(0x40, "dma"), (0x90, "dma")], str(ch0))
+        c.check("sprites: 8 lines each", all(e.get("lines") == 8 and e.get("vstop") == e.get("y") + 8 for e in ch0),
+                str([(e.get("lines"), e.get("vstop")) for e in ch0]))
+        c.check("sprites: from the list", ch0 and ch0[0].get("ctl_addr") == "0x021000" and
+                ch0[-1].get("ctl_addr") == "0x021024", str([e.get("ctl_addr") for e in ch0]))
+        c.check("sprites: the copper's colour change shows", [e.get("colors", [None, None])[1] for e in ch0] ==
+                ["#00FF00", "#FF0000"], str([e.get("colors") for e in ch0]))
+        c.check("sprites: picture", ch0 and ch0[0].get("pixels", [""])[0] == "1111333322220000" and
+                ch0[-1].get("pixels", [""])[0] == "3333222233332222", str([e.get("pixels", [""])[0] for e in ch0]))
+        c.check("sprites: channel 1 written by the copper", len(ch1) == 1 and ch1[0].get("source") == "copper" and
+                ch1[0].get("y") == 0xA0 and ch1[0].get("x") == 0x180 and ch1[0].get("data_source") == "copper",
+                str(ch1))
+        ch2 = [e for e in sp if e.get("channel") == 2]
+        ch3 = [e for e in sp if e.get("channel") == 3]
+        c.check("sprites: channel 2 alone", len(ch2) == 1 and ch2[0].get("attached") is False and
+                ch2[0].get("pixels", [""])[0] == "3333222211110000", str(ch2))
+        c.check("sprites: channel 3 attached to it", len(ch3) == 1 and ch3[0].get("attached") is True and
+                ch3[0].get("y") == 0x50 and ch3[0].get("pixels", [""])[0] == "FFFF666699990000", str(ch3))
+        cols = ch3[0].get("colors", []) if ch3 else []
+        c.check("sprites: the pair's 16 colours", len(cols) == 16 and cols[15] == "#FFFFFF" and cols[6] == "#FF00FF" and
+                cols[9] == "#00FFFF", str(cols))
+        c.check("sprites: every channel drawn", r.get("channels_enabled") == [True] * 8, str(r.get("channels_enabled")))
+        c.check("sprites: DMA line sources", ch0 and ch0[0].get("line_sources") == ["dma"] * 8,
+                str(ch0[0].get("line_sources") if ch0 else None))
+        ls1 = ch1[0].get("line_sources", []) if ch1 else []
+        c.check("sprites: the copper sprite's line sources", len(ls1) == ch1[0].get("lines") and
+                all(x in ("dma", "copper", "copper+latch") for x in ls1), str(ls1))
+        r2 = c.ok("sprites: hide 0", "sprites hide 0")
+        c.check("sprites: channel 0 off", r2.get("channels_enabled") == [False] + [True] * 7,
+                str(r2.get("channels_enabled")))
+        c.ok("sprites: a frame hidden", "frames 1")
+        r2 = c.ok("sprites: still listed when hidden", "sprites")
+        c.check("sprites: a hidden channel is still recorded", any(e.get("channel") == 0 for e in r2.get("sprites", [])) and
+                r2.get("channels_enabled", [True])[0] is False, str(r2.get("channels_enabled")))
+        r2 = c.ok("sprites: show 0", "sprites show 0")
+        c.check("sprites: channel 0 on again", r2.get("channels_enabled") == [True] * 8, str(r2.get("channels_enabled")))
+        r2 = c.ok("sprites: solo 2", "sprites solo 2")
+        c.check("sprites: solo", r2.get("channels_enabled") == [i == 2 for i in range(8)], str(r2.get("channels_enabled")))
+        r2 = c.ok("sprites: all", "sprites all")
+        c.check("sprites: all back", r2.get("channels_enabled") == [True] * 8, str(r2.get("channels_enabled")))
+        c.check("sprites: bad channel refused", c.cmd("sprites hide 9").get("ok") is False)
+        r = c.ok("sprites: read after toggles", "sprites")
+        ch0 = [e for e in r.get("sprites", []) if e.get("channel") == 0]
+        x0 = ch0[0].get("x") if ch0 else None
+        c.ok("sprites: a frame", "frames 1")
+        r = c.ok("sprites: read again", "sprites")
+        x1 = next((e.get("x") for e in r.get("sprites", []) if e.get("channel") == 0), None)
+        c.check("sprites: the CPU moves it each frame", x0 is not None and x1 == (x0 + 2) & 0x1FF, str((x0, x1)))
+        c.ok("sprites: off", "sprites off")
+        r = c.cmd("sprites")
+        c.check("sprites: off again", r.get("ok") is False, str(r))
+    finally:
+        e9k_remote.stop(c.port)
+
+
+def test_amiga_planes(c, work, kickstarts, kickstart_file):
+    """The stress disk's --planes: two lores planes, plane 2 with BPL2MOD 40 and its pointer reloaded by the copper at
+    raster $AC, and a 2x32-word blit into plane 2 from planeblit each frame; the remote `planes` and `blits` commands
+    (the PLANES window)."""
+    spec = importlib.util.spec_from_file_location("make_amiga_test_adf", os.path.join(REPO, "tools", "make-amiga-test-adf.py"))
+    adfgen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adfgen)
+    launch_stress_disk(c, work, kickstarts, kickstart_file, history=False, planes=True)
+    try:
+        c.ok("planes: pause", "pause")
+        c.ok("planes: boot", "frames 320", timeout=120)
+        r = c.ok("planes: read", "planes")
+        c.check("planes: 2 planes lores", r.get("plane_count") == 2 and r.get("mode") == "2 planes lores" and
+                r.get("bplcon0") == "0x2200", str((r.get("plane_count"), r.get("mode"), r.get("bplcon0"))))
+        c.check("planes: modulos", r.get("bpl1mod") == 0 and r.get("bpl2mod") == 40, str((r.get("bpl1mod"), r.get("bpl2mod"))))
+        diw = r.get("diw", {})
+        c.check("planes: DIW decoded", (diw.get("x0"), diw.get("x1"), diw.get("y0"), diw.get("y1")) ==
+                (0x81, 0x1C1, 0x2C, 0x12C), str(diw))
+        pls = {p.get("plane"): p for p in r.get("planes", [])}
+        p1, p2 = pls.get(1, {}), pls.get(2, {})
+        ff = r.get("fetch_first", -1)
+        c.check("planes: 256 lines fetched", r.get("fetch_last", 0) - ff == 255 and p1.get("lines") == 256 and
+                p2.get("lines") == 256, str((ff, r.get("fetch_last"), p1.get("lines"), p2.get("lines"))))
+        c.check("planes: plane 1 is one of the swapped buffers", p1.get("ptr") in ("0x040000", "0x044000") and
+                p1.get("step") == 40 and p1.get("bytes_per_line") == 40 and not p1.get("jumps"), str(p1))
+        c.check("planes: plane 2 steps 80, fetches 40", p2.get("ptr") == "0x048000" and p2.get("step") == 80 and
+                p2.get("bytes_per_line") == 40 and p2.get("modulo") == 40, str(p2))
+        jumps = p2.get("jumps", [])
+        c.check("planes: plane 2 jumps where the copper reloads it", len(jumps) == 1 and
+                jumps[0].get("line") == ff + (0xAC - 0x2C) and jumps[0].get("ptr") == "0x048000", str(jumps))
+        c.check("planes: every plane drawn", r.get("planes_enabled") == [True] * 8, str(r.get("planes_enabled")))
+        r = c.ok("planes: hide 2", "planes hide 2")
+        c.check("planes: plane 2 off", r.get("planes_enabled") == [True, False] + [True] * 6, str(r.get("planes_enabled")))
+        r = c.ok("planes: solo 1", "planes solo 1")
+        c.check("planes: solo", r.get("planes_enabled") == [True] + [False] * 7, str(r.get("planes_enabled")))
+        r = c.ok("planes: all", "planes all")
+        c.check("planes: all back", r.get("planes_enabled") == [True] * 8, str(r.get("planes_enabled")))
+        c.check("planes: bad plane refused", c.cmd("planes hide 9").get("ok") is False)
+
+        r = c.cmd("blits")
+        c.check("blits: off until the visualiser is on", r.get("ok") is False and "blits on" in r.get("error", ""), str(r))
+        r = c.ok("blits: on", "blits on")
+        c.check("blits: visualiser on", r.get("blitter_visualiser") is True, str(r))
+        c.ok("blits: frames", "frames 2")
+        r = c.ok("blits: read", "blits")
+        callers = r.get("callers", [])
+        want = "0x%06X" % adfgen.label_address("planeblit_size", planes=True)
+        c.check("blits: one caller, planeblit", len(callers) == 1 and callers[0].get("addr") == want and
+                callers[0].get("copper") is False, str(callers) + " want " + want)
+        cl = callers[0] if callers else {}
+        c.check("blits: D only, minterm $FF", cl.get("channels") == "---D" and cl.get("minterm") == "0xFF" and
+                cl.get("blits") == 1 and cl.get("words") == 64, str(cl))
+        b = (cl.get("list") or [{}])[0]
+        c.check("blits: the blit's size and destination", b.get("width_words") == 2 and b.get("height") == 32 and
+                b.get("d") == "0x%06X" % adfgen.PLANE_BLIT, str(b))
+        c.check("blits: its area in the picture", cl.get("area", {}).get("h") == 32 and
+                cl.get("area", {}).get("y") == ff + 40, str(cl.get("area")))
+        r = c.ok("blits: colour by caller", "blits bycaller on")
+        c.check("blits: by caller on", r.get("by_caller") is True, str(r))
+        c.ok("blits: by blit again", "blits bycaller off")
+        c.ok("blits: off", "blits off")
+        c.check("blits: off again", c.cmd("blits").get("ok") is False)
+    finally:
+        e9k_remote.stop(c.port)
+
+
 def test_amiga_module_watch(c, work, kickstarts, kickstart_file):
     """--module finds the stress disk's program by itself once it has booted and copied itself to $78000."""
     spec = importlib.util.spec_from_file_location("make_amiga_test_adf", os.path.join(REPO, "tools", "make-amiga-test-adf.py"))
@@ -884,6 +1022,111 @@ def test_amiga_blits(c, work, kickstarts, kickstart_file):
         e9k_remote.stop(c.port)
 
 
+def test_amiga_system(c, work, kickstarts, kickstart_file):
+    """The SYSTEM window's figures: the machine, exec under a running OS (the vasm disk runs a CLI program), and a game
+    taking the machine over (the stress disk sets its own level 3 vector)."""
+    vasm = os.path.join(REPO, "e9k-debugger", "tests", "amiga", "vasm")
+    uae = os.path.join(work, "system_vasm.uae")
+    with open(uae, "w") as f:
+        f.write("\n".join(["nr_floppies=1", "floppy0=" + os.path.join(vasm, "vasm.adf"), "puae_floppy_speed=0",
+                           "puae_kickstart=" + kickstart_file, "puae_model=A600", "puae_model_fd=A600", ""]))
+    e9k_remote.launch(["--amiga", "--uae", uae, "--hunk", os.path.join(vasm, "vasm")], port=c.port,
+                      system_dir=kickstarts, headless=True, history=False)
+    try:
+        c.ok("system: resume", "resume")
+        c.ok("system: wait for the program", "wait 30000", timeout=60)
+        r = c.ok("system: read", "system")
+        c.check("system: OS running", r.get("os") == "running", str(r.get("os_state")))
+        c.check("system: no takeover", "taken_over" not in r)
+        m = r.get("machine", {})
+        c.check("system: machine reported", m.get("reported") is True and m.get("model") == "A600", str(m.get("model")))
+        c.check("system: 68000, ECS, PAL", m.get("cpu_model") == 68000 and m.get("chipset_mask") == 3 and not m.get("ntsc"),
+                str((m.get("cpu_model"), m.get("chipset_mask"), m.get("ntsc"))))
+        c.check("system: 2 MB chip RAM", m.get("chip_size") == 2 * 1024 * 1024, str(m.get("chip_size")))
+        k = r.get("kickstart", {})
+        c.check("system: Kickstart 37.299, checksum ok", k.get("version") == 37 and k.get("revision") == 299 and
+                k.get("checksum_ok") is True and k.get("base") == "0xF80000", str(k))
+        banks = r.get("banks", [])
+        chip = [b for b in banks if b.get("chip") and b.get("ram")]
+        c.check("system: map has chip RAM at 0", bool(chip) and chip[0].get("start") == "0x00000000", str(chip[:1]))
+        roms = [b for b in banks if b.get("rom") and "mirror_of" not in b]
+        c.check("system: the ROM is named at $F80000", any(b.get("start") == "0x00F80000" for b in roms),
+                str([b.get("start") for b in roms]))
+        e = r.get("exec", {})
+        c.check("system: exec live and valid", e.get("from_snapshot") is False and e.get("version") == 37 and
+                e.get("exec_base", "0x0") != "0x00000000", str(e))
+        regions = r.get("regions", [])
+        chipr = [x for x in regions if "chip" in x.get("memf", "")]
+        c.check("system: a chip memory region", bool(chipr) and 0 < chipr[0].get("free", 0) <= chipr[0].get("size", 0),
+                str(regions))
+        tasks = r.get("tasks", [])
+        names = [t.get("name") for t in tasks]
+        c.check("system: input.device task", "input.device" in names, str(names))
+        cli = [t for t in tasks if t.get("type") == "cli" and t.get("segments")]
+        c.check("system: the CLI process with its program", bool(cli), str([(t.get("name"), t.get("type"), t.get("command"))
+                                                                            for t in tasks]))
+        if cli:
+            seg = cli[0]["segments"][0]
+            c.check("system: the program's code is a segment", int(seg["start"], 16) > 0 and seg["size"] > 0, str(seg))
+            st = cli[0].get("stack", ["0x0", "0x0"])
+            c.check("system: its stack range", int(st[0], 16) < int(st[1], 16), str(st))
+        libs = [l.get("name") for l in r.get("libraries", [])]
+        c.check("system: exec and dos libraries", "exec.library" in libs and "dos.library" in libs, str(libs))
+        c.check("system: devices", any(d.get("name") == "trackdisk.device" for d in r.get("devices", [])))
+        vec = r.get("vectors", [])
+        c.check("system: level 3 vector in ROM", len(vec) == 7 and vec[2].get("in_rom") is True, str(vec[2:3]))
+        c.check("system: VERTB servers", any(sv.get("int") == "VERTB" for sv in r.get("servers", [])))
+        o = c.ok("system: owners in chip RAM", "system owners 0 0x200000")
+        kinds = {x.get("kind") for x in o.get("owners", [])}
+        c.check("system: free chunks and libraries in chip RAM", {"free", "library"} <= kinds, str(sorted(kinds)))
+        o = c.ok("system: owners everywhere", "system owners")
+        kinds = {x.get("kind") for x in o.get("owners", [])}
+        c.check("system: the program's code and task stacks", {"code", "stack"} <= kinds, str(sorted(kinds)))
+        c.check("system: bad part refused", not c.cmd("system bogus").get("ok"))
+        out = c.ok("system: console info", "console system info").get("output", [])
+        c.check("system: console info says running", any("OS running" in line for line in out), str(out))
+    finally:
+        e9k_remote.stop(c.port)
+
+    # a game taking the machine over: tracked from boot
+    launch_stress_disk(c, work, kickstarts, kickstart_file, history=False)
+    try:
+        c.ok("system: pause", "pause")
+        r = c.ok("system: track on", "system track on")
+        c.check("system: tracking", r.get("tracking") is True)
+        c.ok("system: boot", "frames 400", timeout=120)
+        r = c.ok("system: read after the takeover", "system")
+        c.check("system: own vectors", r.get("os") == "vectors", str(r.get("os_state")))
+        t = r.get("taken_over", {})
+        c.check("system: takeover recorded", t.get("frame", 0) > 0 and "level 3" in t.get("why", ""), str(t))
+        c.check("system: level 3 vector is the game's", r.get("vectors", [{}] * 7)[2].get("in_rom") is False)
+        o = c.ok("system: owners", "system owners 0 0x200000")
+        kinds = {x.get("kind") for x in o.get("owners", [])}
+        c.check("system: bitplanes, copper and the handler", {"bitplanes", "copper", "handler"} <= kinds, str(sorted(kinds)))
+        c.check("system: exec's from before the takeover", any(x.get("before_takeover") for x in o.get("owners", [])))
+        c.ok("system: reset", "system reset")
+        c.check("system: takeover forgotten", "taken_over" not in c.cmd("system machine"))
+    finally:
+        e9k_remote.stop(c.port)
+
+    # break on takeover
+    launch_stress_disk(c, work, kickstarts, kickstart_file, history=False)
+    try:
+        c.ok("system: pause again", "pause")
+        r = c.ok("system: break on", "system break on")
+        c.check("system: break turns tracking on", r.get("break_on_takeover") is True and r.get("tracking") is True)
+        c.ok("system: resume", "resume")
+        r = c.ok("system: wait for the takeover", "wait 90000", timeout=120)
+        c.check("system: paused", r.get("paused") is True, str(r))
+        s = c.ok("system: read at the takeover", "system machine")
+        c.check("system: paused at the takeover frame", s.get("taken_over", {}).get("frame") in (s.get("frame"),
+                s.get("frame", 0) - 1), str((s.get("frame"), s.get("taken_over"))))
+        c.ok("system: break off", "system break off")
+        c.ok("system: track off", "system track off")
+    finally:
+        e9k_remote.stop(c.port)
+
+
 def test_amiga_source(c, work, kickstarts, kickstart_file):
     vasm = os.path.join(REPO, "e9k-debugger", "tests", "amiga", "vasm")
     uae = os.path.join(work, "vasm.uae")
@@ -1018,6 +1261,7 @@ def main():
     ap.add_argument("--kickstart-file", default="Kickstart v2.05 r37.299 (1991-11)(Commodore)(A600)[!].rom",
                     help="Kickstart 2.0+ file name in that folder")
     ap.add_argument("--keep", action="store_true", help="keep the work folder")
+    ap.add_argument("--only", help="run only the groups whose name contains this text")
     opts = ap.parse_args()
 
     work = tempfile.mkdtemp(prefix="e9k-remote-test-")
@@ -1036,9 +1280,14 @@ def main():
         groups.append(("Amiga NTSC and 60 Hz", lambda: test_amiga_video_standards(c, work, opts.kickstarts, opts.kickstart_file)))
         groups.append(("Amiga module watch", lambda: test_amiga_module_watch(c, work, opts.kickstarts, opts.kickstart_file)))
         groups.append(("Amiga audio", lambda: test_amiga_audio(c, work, opts.kickstarts, opts.kickstart_file)))
+        groups.append(("Amiga sprites", lambda: test_amiga_sprites(c, work, opts.kickstarts, opts.kickstart_file)))
+        groups.append(("Amiga planes and blits", lambda: test_amiga_planes(c, work, opts.kickstarts, opts.kickstart_file)))
         groups.append(("Amiga blit lists and phases", lambda: test_amiga_blits(c, work, opts.kickstarts, opts.kickstart_file)))
+        groups.append(("Amiga system", lambda: test_amiga_system(c, work, opts.kickstarts, opts.kickstart_file)))
     else:
         print("(Amiga source-level checks skipped: pass --kickstarts DIR)")
+    if opts.only:
+        groups = [g for g in groups if opts.only.lower() in g[0].lower()]
     for name, fn in groups:
         print(f"== {name}")
         try:

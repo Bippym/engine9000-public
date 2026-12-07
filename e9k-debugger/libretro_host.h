@@ -61,6 +61,10 @@ libretro_host_getRomPath(void);
 const char *
 libretro_host_getCorePath(void);
 
+/* The loaded core's name and version ("PUAE 5.4.0 1a2b3c4"); 0 when no core is loaded. */
+int
+libretro_host_getCoreVersion(char *out, size_t cap);
+
 const char *
 libretro_host_getSaveDir(void);
 
@@ -322,6 +326,12 @@ libretro_host_debugSetDebugOption(e9k_debug_option_t option, uint32_t argument, 
 
 void
 libretro_host_setCoreOption(const char *key, const char *value);
+
+/* Drops every option override whose key starts with prefix, so the core reads
+ * those options' defaults again (used before re-applying a config live, where a
+ * key left out of the new config means "back to default"). */
+void
+libretro_host_clearCoreOptionsWithPrefix(const char *prefix);
 
 const char *
 libretro_host_getCoreOptionOverrideValue(const char *key);

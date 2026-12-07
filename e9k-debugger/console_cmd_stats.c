@@ -494,7 +494,7 @@ console_cmd_stats_calls(int argc, char **argv)
     return 1;
 }
 
-/* stats [on|off|clear|window|pause|record|span [seconds|all]|keep [seconds]|episodes [n]|profile <#>|export <file>|
+/* stats [on|off|clear|window|pause|record|glass [on|off|10-90]|span [seconds|all]|keep [seconds]|episodes [n]|profile <#>|export <file>|
  *        markers [prefix|all]|blits <frame|from-to|#episode> [all]|phases ...|waterfall ...]: per-frame statistics, slowdown episodes and the chart window */
 int
 console_cmd_stats_command(int argc, char **argv)
@@ -519,6 +519,30 @@ console_cmd_stats_command(int argc, char **argv)
             debug_printf("stats: %s", frame_stats_isRecording()
                                           ? "recording (statistics and history start here)"
                                           : "recording paused (what was recorded stays; \"stats record\" starts afresh)");
+            return 1;
+        } else if (strcmp(argv[1], "glass") == 0) {
+            int pct = 0;
+            int on = frame_stats_ui_getGlass(&pct);
+            if (argc >= 3) {
+                if (strcmp(argv[2], "on") == 0) {
+                    on = 1;
+                } else if (strcmp(argv[2], "off") == 0) {
+                    on = 0;
+                } else {
+                    char *end = NULL;
+                    long v = strtol(argv[2], &end, 10);
+                    if (!end || *end || v < 10 || v > 90) {
+                        debug_error("stats: glass takes on, off or a percentage 10-90");
+                        return 0;
+                    }
+                    on = 1;
+                    pct = (int)v;
+                }
+                frame_stats_ui_setGlass(on, pct);
+            }
+            on = frame_stats_ui_getGlass(&pct);
+            debug_printf("stats: glass %s (%d%% of the picture shows through while the window is over it and the mouse is not)",
+                         on ? "on" : "off", pct);
             return 1;
         } else if (strcmp(argv[1], "span") == 0) {
             if (argc >= 3) {

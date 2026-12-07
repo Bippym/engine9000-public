@@ -891,6 +891,21 @@ emu_fitRect(e9ui_rect_t bounds, int tex_w, int tex_h)
     return dst;
 }
 
+/* The part of the picture last drawn on screen (for windows that sit over it). */
+static SDL_Rect emu_lastVisibleDst;
+static uint32_t emu_lastVisibleTicks;
+
+int
+emu_getVisibleVideoRect(SDL_Rect *out)
+{
+    if (!out || emu_lastVisibleDst.w <= 0 || emu_lastVisibleDst.h <= 0 ||
+        SDL_GetTicks() - emu_lastVisibleTicks > 500) {
+        return 0;
+    }
+    *out = emu_lastVisibleDst;
+    return 1;
+}
+
 static int
 emu_getVideoDst(e9ui_component_t *self, SDL_Rect *outDst)
 {
@@ -990,6 +1005,10 @@ emu_viewRender(e9ui_component_t *self, e9ui_context_t *ctx)
 
     SDL_Rect componentClip = { self->bounds.x, self->bounds.y, self->bounds.w, self->bounds.h };
     target->emu->render(ctx, &dst, &componentClip);    
+    if (!SDL_IntersectRect(&dst, &componentClip, &emu_lastVisibleDst)) {
+        emu_lastVisibleDst = (SDL_Rect){ 0, 0, 0, 0 };
+    }
+    emu_lastVisibleTicks = SDL_GetTicks();
 
     if (state && state->rangeBarCount > 0) {
         e9ui_rect_t vidBounds = { dst.x, dst.y, dst.w, dst.h };

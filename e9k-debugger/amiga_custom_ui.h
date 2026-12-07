@@ -63,3 +63,24 @@ amiga_custom_ui_getAudioChannelEnabled(int audioChannelIndex);
 
 void
 amiga_custom_ui_setAudioChannelEnabled(int audioChannelIndex, int enabled);
+
+/* Sprite channel n (0-7) drawn; shared by the custom chip window and the SPRITES window (amiga_sprites_ui.c). */
+int
+amiga_custom_ui_getSpriteChannelEnabled(int spriteIndex);
+
+void
+amiga_custom_ui_setSpriteChannelEnabled(int spriteIndex, int enabled);
+
+/* Bitplane n (0-7) drawn; shared by the custom chip window and the PLANES window (amiga_planes_ui.c). */
+int
+amiga_custom_ui_getBitplaneEnabled(int bitplaneIndex);
+
+void
+amiga_custom_ui_setBitplaneEnabled(int bitplaneIndex, int enabled);
+
+/* The Blitter Visualiser (the core's blitter debug, in overlay mode); the PLANES window's Blits tab needs it. */
+int
+amiga_custom_ui_getBlitterVisEnabled(void);
+
+void
+amiga_custom_ui_setBlitterVisEnabled(int enabled);

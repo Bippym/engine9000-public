@@ -300,11 +300,26 @@ TOOLS = [
           "checkpoints: checkpoint profiler segments (cycles and scanlines), action=checkpoints_reset clears them. "
           "audio: Paula over `frames` frames (default 50; emulation advances): per channel peak level, volume, period, "
           "rate in Hz, ProTracker note, DMA or CPU-fed, loops, sample address/symbol and length; output L/R peaks. "
-          "audio_mute: mute or unmute `channel` (0-3), the same switch as the custom chip window's Audio boxes.",
+          "audio_mute: mute or unmute `channel` (0-3), the same switch as the custom chip window's Audio boxes. "
+          "sprites: every hardware sprite the last frame showed (runs 2 frames): channel, x/y, height, POS/CTL, "
+          "width, attached, colours, and whether DMA, the copper or the CPU set its control words and data (with "
+          "address/symbol), lines written by more than one source; a channel reused down the screen shows once per use. "
+          "sprite_hide: hide (hidden=true, default) or show sprite `channel` (0-7) in the picture, or solo=true to show only "
+          "it, or channel=-1 to show all; the same switch as the custom chip window's Sprite boxes and the SPRITES window. "
+          "planes: the bitplanes as the last frame fetched them: BPLCON0-4 decoded (planes, resolution, HAM/EHB/dual "
+          "playfield, scroll), modulos, DDF, DIW, and per plane its pointer (symbol), bytes a line, lines fetched and the "
+          "lines where the pointer jumped (split screens). plane_hide: hide (hidden=true, default) or show bitplane "
+          "`channel` (1-8), solo=true for only it, channel=-1 for all (the custom chip window's Bitplane boxes). "
+          "blits: the blits whose results showed in the frame grouped by caller (blits, words, channels, minterm, area; "
+          "turns the Blitter Visualiser on and runs 2 frames when it is off).",
           {"action": {"type": "string", "enum": ["registers", "copper_list", "copper_frame", "write_log",
-                                                  "checkpoints", "checkpoints_reset", "audio", "audio_mute"]},
+                                                  "checkpoints", "checkpoints_reset", "audio", "audio_mute",
+                                                  "sprites", "sprite_hide", "planes", "plane_hide", "blits"]},
            "frames": {"type": "integer", "description": "For audio: frames to gather over (default 50)."},
-           "channel": {"type": "integer", "description": "For audio_mute: Paula channel 0-3."},
+           "channel": {"type": "integer", "description": "For audio_mute: Paula channel 0-3. For sprite_hide: 0-7, -1 all. "
+                                                         "For plane_hide: bitplane 1-8, -1 all."},
+           "hidden": {"type": "boolean", "description": "For sprite_hide: true hides, false shows (default true)."},
+           "solo": {"type": "boolean", "description": "For sprite_hide: show only this channel."},
            "muted": {"type": "boolean", "description": "For audio_mute: true mutes, false unmutes (default true)."},
            "filter": {"type": "string", "description": "Register names, comma-separated substrings (e.g. BPL,COLOR)."},
            "source": {"type": "string", "enum": ["copper", "cpu"], "description": "For write_log: only one source."},
@@ -326,6 +341,22 @@ TOOLS = [
           {"action": {"type": "string", "enum": ["get", "show", "hide", "float", "dock", "set", "reset"]},
            "id": {"type": "string", "description": "Panel id for show/hide/float/dock."},
            "text": {"type": "string", "description": "Layout text for set (no spaces)."}}),
+    _tool("e9k_system",
+          "The Amiga as a system, like a task manager. part=all (default) | machine (model, CPU, chipset, Kickstart with "
+          "checksum, RAM sizes, VBR/USP/SSP, INTENA/DMACON, the core's memory map) | memory (exec's memory regions: range, "
+          "MEMF attributes, free, largest chunk) | tasks (name, CLI command, state, priority, stack range and SP, signals, "
+          "program segments) | libs (libraries, devices, resources with versions) | interrupts (CPU vectors at VBR, exec's "
+          "servers) | owners (what uses memory in [start, end): free chunks, task stacks and code, libraries, bitplanes, "
+          "copper and sprite lists, audio samples, disk DMA, the last blit, interrupt handlers, located modules). Every "
+          "reply says whether the OS still runs (os: running, forbid, disabled, vectors = the game's own interrupt "
+          "vectors, gone) and taken_over (frame, PC, why); once a game has taken over, exec is shown as it last was "
+          "(from_snapshot). action=track/break with on=true|false follows the OS from now on / pauses the moment it stops "
+          "running (turn track on right after launch to catch a game's takeover); action=reset forgets it.",
+          {"part": {"type": "string", "enum": ["all", "machine", "memory", "tasks", "libs", "interrupts", "owners"]},
+           "action": {"type": "string", "enum": ["get", "track", "break", "reset"]},
+           "on": {"type": "boolean"},
+           "start": {"type": "string", "description": "owners: first address (default 0)."},
+           "end": {"type": "string", "description": "owners: end address (default all)."}}),
     _tool("e9k_console",
           "Run a debugger console command and return its output. Commands: break, step, next, "
           "finish, stepi, continue, print <expr>, watch, protect, write, symbols, base, train, "
@@ -1057,6 +1088,98 @@ def t_chipset(a, port):
             out.append(f"{c['channel']:>2} {c['side']:<5} {c['peak']:>5} {c['volume']:>4} {c['period']:>6} {c['hz']:>8.1f} "
                        f"{c['note']:<4} {feed:<4} {c['loops']:>5} {c['sample']}{sym} {c['length_words']}{flags}")
         return _text("\n".join(out))
+    if action == "plane_hide":
+        ch = a.get("channel")
+        if ch is None:
+            raise ToolError("plane_hide needs channel (1-8, or -1 for all)")
+        ch = int(ch)
+        if ch < 0:
+            line = "planes all"
+        elif a.get("solo"):
+            line = f"planes solo {ch}"
+        else:
+            line = f"planes {'hide' if a.get('hidden', True) else 'show'} {ch}"
+        reply = _cmd(line, port)
+        on = reply.get("planes_enabled", [])
+        return _text("drawn: " + " ".join(f"{i + 1}:{'on' if v else 'off'}" for i, v in enumerate(on)))
+    if action == "planes":
+        r = _cmd("planes", port)
+        out = [f"frame {r.get('frame_no')}: {r.get('mode')}  BPLCON0 {r.get('bplcon0')} BPLCON1 {r.get('bplcon1')} "
+               f"(scroll {r.get('pf1_scroll')}/{r.get('pf2_scroll')}) BPLCON2 {r.get('bplcon2')}"
+               + (f" BPLCON3 {r.get('bplcon3')} BPLCON4 {r.get('bplcon4')} FMODE {r.get('fmode')}" if r.get("aga") else ""),
+               f"BPL1MOD {r.get('bpl1mod')} BPL2MOD {r.get('bpl2mod')}  DDF {r.get('ddfstrt')}-{r.get('ddfstop')}  "
+               f"DIW {r.get('diwstrt')}-{r.get('diwstop')} (x {r['diw']['x0']:#x}-{r['diw']['x1']:#x}, "
+               f"y {r['diw']['y0']:#x}-{r['diw']['y1']:#x})  fetched lines {r.get('fetch_first')}-{r.get('fetch_last')}"]
+        hidden = [str(i + 1) for i, v in enumerate(r.get("planes_enabled", [])) if not v]
+        if hidden:
+            out.append("hidden planes: " + ",".join(hidden))
+        out.append("plane ptr      symbol               bytes  mod  lines      jumps")
+        for p in r.get("planes", []):
+            jumps = " ".join(str(j["line"]) for j in p.get("jumps", []))
+            if p.get("jump_count", 0) > len(p.get("jumps", [])):
+                jumps += f" ... ({p['jump_count']})"
+            out.append(f"BPL{p['plane']}  {p['ptr']} {p.get('ptr_sym', ''):<20} {p['bytes_per_line']:>5} {p['modulo']:>4}  "
+                       f"{p['first_line']}-{p['last_line']:<6} {jumps}")
+        return _text(chr(10).join(out))
+    if action == "blits":
+        r = _cmd("blits", port)
+        if not r.get("ok"):
+            _cmd("blits on", port)
+            _cmd("frames 2", port)
+            r = _cmd("blits", port)
+        out = [f"frame {r.get('frame_no')}: {r.get('blit_count')} blits showed in the picture"
+               + (f" ({r['dropped']} dropped)" if r.get("dropped") else "")]
+        out.append("caller                         blits   words  ch   mint  area")
+        for c in r.get("callers", []):
+            who = f"copper {c['addr']}" if c.get("copper") else (f"{c.get('sym')} ({c['addr']})" if c.get("sym") else c["addr"])
+            ar = c.get("area", {})
+            out.append(f"{who:<30} {c['blits']:>5} {c['words']:>7}  {c['channels']} {c['minterm']}{'+' if c.get('mixed') else ' '} "
+                       f"{ar.get('x')},{ar.get('y')} {ar.get('w')}x{ar.get('h')}")
+        return _text(chr(10).join(out))
+    if action == "sprite_hide":
+        ch = a.get("channel")
+        if ch is None:
+            raise ToolError("sprite_hide needs channel (0-7, or -1 for all)")
+        ch = int(ch)
+        if ch < 0:
+            line = "sprites all"
+        elif a.get("solo"):
+            line = f"sprites solo {ch}"
+        else:
+            line = f"sprites {'hide' if a.get('hidden', True) else 'show'} {ch}"
+        reply = _cmd(line, port)
+        on = reply.get("channels_enabled", [])
+        return _text("drawn: " + " ".join(f"{i}:{'on' if v else 'off'}" for i, v in enumerate(on)))
+    if action == "sprites":
+        _cmd("sprites on", port)
+        try:
+            _cmd("frames 2", port)
+            reply = _cmd("sprites", port)
+        finally:
+            _cmd("sprites off", port)
+        out = [f"frame {reply.get('frame_no')}: {reply.get('count')} sprites, sprite DMA "
+               f"{'on' if reply.get('sprite_dma') else 'off'}"
+               + (f", AGA FMODE {reply.get('fmode')} BPLCON4 {reply.get('bplcon4')}" if reply.get('aga') else "")
+               + (f", {reply['dropped']} dropped" if reply.get('dropped') else "")]
+        hidden = [str(i) for i, v in enumerate(reply.get("channels_enabled", [])) if not v]
+        if hidden:
+            out[0] += ", hidden channels " + ",".join(hidden)
+        out.append("ch    x    y  h  POS  CTL  w att source  set by          data from       colours")
+        for e in reply.get("sprites", []):
+            ctl = e.get("ctl_addr", "")
+            if e.get("ctl_addr_sym"):
+                ctl += f" ({e['ctl_addr_sym']})"
+            dat = e.get("data_addr", "")
+            if e.get("data_addr_sym"):
+                dat += f" ({e['data_addr_sym']})"
+            cols = " ".join(e.get("colors", []))
+            out.append(f"{e['channel']:>2} {e['x']:>4} {e['y']:>4} {e['lines']:>2} {e['pos']} {e['ctl']} "
+                       f"{e['width']:>2} {'yes' if e.get('attached') else ' no'} {e['source']:<6}  {ctl:<15} "
+                       f"{e.get('data_source', '')} {dat:<10} {cols}")
+            srcs = e.get("line_sources", [])
+            if len(set(srcs)) > 1:
+                out.append("     lines: " + " ".join(srcs))
+        return _text("\n".join(out))
     raise ToolError(f"unknown action {action}")
 
 
@@ -1080,6 +1203,18 @@ def t_layout(a, port):
     return _text(_cmd(f"layout {action} {a['id']}", port))
 
 
+def t_system(a, port):
+    action = a.get("action") or "get"
+    if action in ("track", "break"):
+        return _text(_cmd(f"system {action} {'on' if a.get('on', True) else 'off'}", port))
+    if action == "reset":
+        return _text(_cmd("system reset", port))
+    part = a.get("part") or "all"
+    if part == "owners" and (a.get("start") or a.get("end")):
+        return _text(_cmd(f"system owners {a.get('start') or '0'} {a.get('end') or '0xffffffff'}", port))
+    return _text(_cmd(f"system {part}", port))
+
+
 def t_console(a, port):
     return _text(_cmd(f"console {a['command']}", port))
 
@@ -1097,7 +1232,7 @@ HANDLERS = {
     "e9k_screenshot": t_screenshot, "e9k_run": t_run, "e9k_input": t_input,
     "e9k_read": t_read, "e9k_write": t_write, "e9k_regs": t_regs, "e9k_disasm": t_disasm,
     "e9k_breakpoint": t_breakpoint, "e9k_module": t_module, "e9k_profile": t_profile,
-    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_trace": t_trace,"e9k_run_until": t_run_until, "e9k_time_travel": t_time_travel, "e9k_stats": t_stats, "e9k_regression": t_regression, "e9k_state": t_state, "e9k_console": t_console, "e9k_layout": t_layout,
+    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_trace": t_trace,"e9k_run_until": t_run_until, "e9k_time_travel": t_time_travel, "e9k_stats": t_stats, "e9k_regression": t_regression, "e9k_state": t_state, "e9k_console": t_console, "e9k_layout": t_layout, "e9k_system": t_system,
     "e9k_log": t_log, "e9k_command": t_command,
 }
 

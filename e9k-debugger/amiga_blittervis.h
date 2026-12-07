@@ -30,3 +30,18 @@ amiga_blittervis_getHoveredBlitId(void);
 
 uint32_t
 amiga_blittervis_getColor(uint32_t blitId);
+
+/* Colour the areas by caller (the code or copper move that started each blit) instead of by blit. */
+void
+amiga_blittervis_setColorByCaller(int on);
+
+int
+amiga_blittervis_getColorByCaller(void);
+
+/* The colour a caller's blits get with colour by caller (for legends). */
+uint32_t
+amiga_blittervis_callerColor(uint32_t sourceAddr, int sourceIsCopper);
+
+/* Show one caller's areas at full strength and dim the rest (on 0: none). */
+void
+amiga_blittervis_setHighlightCaller(uint32_t sourceAddr, int sourceIsCopper, int on);

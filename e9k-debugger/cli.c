@@ -1091,6 +1091,7 @@ cli_printUsage(const char *argv0)
     printf("\n");
     printf("Global options:\n");
     printf("  --help, -h                   Show this help and exit\n");
+    printf("  --version                    Show the version (upstream, this fork, commit and build date) and exit\n");
     printf("  --reset-cfg                  Delete saved config file and restart\n");
     printf("  --system-dir PATH            System/BIOS directory (applies to current system)\n");
     printf("  --save-dir PATH              Saves directory (applies to current system)\n");

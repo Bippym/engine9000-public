@@ -186,6 +186,17 @@ e9ui_windowGetTitle(const e9ui_window_t *window);
 e9ui_component_t *
 e9ui_windowGetBody(const e9ui_window_t *window);
 
+/* How opaque the frame's background is, 1-255 (255, the default: opaque), within area (screen pixels; NULL:
+ * the whole frame; opaque elsewhere). The title bar stays opaque; a body that wants to be see-through fills
+ * its own background the same way (e9ui_windowFillSeeThrough). */
+void
+e9ui_windowSetBackgroundAlpha(e9ui_window_t *window, int alpha, const SDL_Rect *area);
+
+/* Fill rect with color, with alpha inside area (NULL: all of rect) and color's own alpha around it.
+ * The caller sets the blend mode. */
+void
+e9ui_windowFillSeeThrough(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color color, Uint8 alpha, const SDL_Rect *area);
+
 /* Hide the window itself (its body is shown elsewhere) or show it again. */
 void
 e9ui_windowSetHidden(e9ui_window_t *window, int hidden);

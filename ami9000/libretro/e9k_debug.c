@@ -2240,6 +2240,16 @@ e9k_debug_amiga_video_line_to_core_line(int videoLine)
 	return coord_native_to_amiga_y(nativeLine);
 }
 
+/* A horizontal beam position as an x in the frame the host shows (retrow_crop wide). kind 0: a DIW position (lores
+ * pixels, as DIWSTRT/DIWSTOP hold them); kind 1: a DDF position (colour clocks, as DDFSTRT/DDFSTOP). For the PLANES
+ * window's outlines on the picture. */
+E9K_DEBUG_EXPORT int
+e9k_debug_amiga_hpos_to_video_x(int kind, int value)
+{
+	int x = kind == 0 ? coord_diw_lores_to_window_x(value) : coord_hw_to_window_x_lores(value * 2 + DIW_DDF_OFFSET);
+	return x - visible_left_border - (int)retrox_crop;
+}
+
 static int
 e9k_debug_absInt(int value)
 {

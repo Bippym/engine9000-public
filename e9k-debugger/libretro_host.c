@@ -350,6 +350,26 @@ libretro_host_setCoreOption(const char *key, const char *value)
     libretro_host_setOptionValue(key, value);
 }
 
+void
+libretro_host_clearCoreOptionsWithPrefix(const char *prefix)
+{
+    if (!prefix || !*prefix) {
+        return;
+    }
+    size_t prefixLen = strlen(prefix);
+    size_t i = 0;
+    while (i < libretro_optionOverrideCount) {
+        const char *k = libretro_optionOverrides[i].key;
+        if (k && strncmp(k, prefix, prefixLen) == 0) {
+            char *key = strdup(k);
+            libretro_host_setCoreOption(key, NULL);
+            free(key);
+            continue;
+        }
+        ++i;
+    }
+}
+
 const char *
 libretro_host_getCoreOptionOverrideValue(const char *key)
 {
@@ -3076,6 +3096,25 @@ const char *
 libretro_host_getRomPath(void)
 {
     return libretro_host.romPath[0] ? libretro_host.romPath : NULL;
+}
+
+/* The loaded core's name and version from retro_get_system_info ("PUAE 5.4.0 1a2b3c4"); 0 when none. */
+int
+libretro_host_getCoreVersion(char *out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return 0;
+    }
+    out[0] = 0;
+    if (!libretro_host.getSystemInfo || !libretro_host.corePath[0]) {
+        return 0;
+    }
+    struct retro_system_info info;
+    memset(&info, 0, sizeof(info));
+    libretro_host.getSystemInfo(&info);
+    snprintf(out, cap, "%s %s", info.library_name ? info.library_name : "?",
+             info.library_version ? info.library_version : "?");
+    return 1;
 }
 
 const char *

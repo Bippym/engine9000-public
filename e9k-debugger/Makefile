@@ -137,7 +137,7 @@ PLATFORM_LINUX_SRCS = platform/posix/clipboard.c
 PLATFORM_W64_SRCS = platform/w64/addr2line.c platform/w64/analyse.c platform/w64/profile_view.c platform/w64/signal.c platform/w64/debugger_platform.c platform/w64/clipboard.c
 PLATFORM_MACOS_SRCS = platform/macos/clipboard.m platform/macos/tinyfiledialogs.m
 
-SRCS = main.c source_pane.c source_pane_symbols.c source_pane_fileline.c source_pane_source_view.c source_pane_asm_view.c source_z80.c source.c hunk_fileline_cache.c dasm.c dasm_geo.c dasm_ami.c elfutil.c symbol_text_map.c analyse.c console_cmd.c console_cmd_base.c console_cmd_break.c console_cmd_cls.c console_cmd_continue.c console_cmd_diff.c console_cmd_finish.c console_cmd_loop.c console_cmd_next.c console_cmd_print.c console_cmd_protect.c console_cmd_step.c console_cmd_stepi.c console_cmd_symbols.c console_cmd_train.c console_cmd_transition.c console_cmd_watch.c console_cmd_write.c print_eval.c print_debuginfo_readelf.c print_debuginfo_readelf_frames.c print_debuginfo_objdump_stabs.c prompt.c console.c registers.c memory.c stack.c breakpoints.c trainer.c linebuf.c debug_font.c debug.c machine.c base_map.c profile.c profile_list.c profile_hotspot.c profile_checkpoints.c input_record.c hotkeys.c smoke_test.c smoke_prefetch.c smoke_present.c ui_test.c snapshot.c rom_config.c romset.c romset_crypto.c settings.c target.c core_options.c core_config.c debugger_input_bindings.c cli.c runtime.c config.c ui.c debugger.c help.c emu.c system_badge.c libretro_host.c libretro_host_amiga.c libretro_host_neogeo.c libretro_host_megadrive.c clipboard.c state_wrap.c state_buffer.c tinyfiledialogs.c transition.c transition_doom.c transition_slide.c transition_explode.c transition_flip.c transition_rbar.c crt.c shader_ui.c memory_track_ui.c aux_window.c shader_base.c shader_advanced.c shader_bloom.c train.c protect.c status_bar.c hex_convert.c hex_byte_color.c inline_edit_pause.c
+SRCS = main.c source_pane.c source_pane_symbols.c source_pane_fileline.c source_pane_source_view.c source_pane_asm_view.c source_z80.c source.c hunk_fileline_cache.c dasm.c dasm_geo.c dasm_ami.c elfutil.c symbol_text_map.c analyse.c console_cmd.c console_cmd_base.c console_cmd_break.c console_cmd_cls.c console_cmd_coreopt.c console_cmd_pad.c console_cmd_continue.c console_cmd_diff.c console_cmd_finish.c console_cmd_loop.c console_cmd_next.c console_cmd_print.c console_cmd_protect.c console_cmd_step.c console_cmd_stepi.c console_cmd_symbols.c console_cmd_train.c console_cmd_transition.c console_cmd_watch.c console_cmd_write.c print_eval.c print_debuginfo_readelf.c print_debuginfo_readelf_frames.c print_debuginfo_objdump_stabs.c prompt.c console.c registers.c memory.c stack.c breakpoints.c trainer.c linebuf.c debug_font.c debug.c machine.c base_map.c profile.c profile_list.c profile_hotspot.c profile_checkpoints.c input_record.c hotkeys.c smoke_test.c smoke_prefetch.c smoke_present.c ui_test.c snapshot.c rom_config.c romset.c romset_crypto.c settings.c target.c core_options.c core_config.c debugger_input_bindings.c cli.c runtime.c config.c ui.c debugger.c help.c emu.c system_badge.c libretro_host.c libretro_host_amiga.c libretro_host_neogeo.c libretro_host_megadrive.c clipboard.c state_wrap.c state_buffer.c tinyfiledialogs.c transition.c transition_doom.c transition_slide.c transition_explode.c transition_flip.c transition_rbar.c crt.c shader_ui.c memory_track_ui.c aux_window.c shader_base.c shader_advanced.c shader_bloom.c train.c protect.c status_bar.c hex_convert.c hex_byte_color.c inline_edit_pause.c
 ifeq ($(E9K_ENABLE_REPACK),1)
 SRCS += repack.c
 endif
@@ -172,7 +172,8 @@ SRCS += input_journal.c time_travel.c console_cmd_history.c step_player.c
 SRCS += module.c console_cmd_module.c
 SRCS += frame_stats.c frame_stats_episodes.c frame_stats_profile.c frame_stats_blits.c frame_stats_phases.c frame_stats_calls.c frame_stats_calls_ui.c frame_stats_profile_ui.c frame_stats_report.c profile_heat.c frame_stats_ui.c console_cmd_stats.c amiga_logger.c amiga_timing.c
 SRCS += loop_timing.c
-SRCS += libretro_host_amiga_audio.c amiga_audio_vis.c amiga_hw_names.c amiga_hw_names_ui.c amiga_lvo.c amiga_lvo_table.c
+SRCS += version.c
+SRCS += libretro_host_amiga_audio.c amiga_audio_vis.c amiga_hw_names.c amiga_hw_names_ui.c amiga_lvo.c amiga_lvo_table.c amiga_sprites_ui.c libretro_host_amiga_sprites.c amiga_planes_ui.c libretro_host_amiga_planes.c amiga_system_ui.c libretro_host_amiga_system.c
 ifeq ($(E9K_ENABLE_REMOTE),1)
 SRCS += remote.c remote_ui.c
 endif
@@ -217,6 +218,24 @@ $(W64_BUILD_DIR)/repack-config-$(E9K_ENABLE_REPACK):
 
 $(OBJS): $(BUILD_DIR)/repack-config-$(E9K_ENABLE_REPACK)
 $(W64_OBJS): $(W64_BUILD_DIR)/repack-config-$(E9K_ENABLE_REPACK)
+
+# Build stamp (version.c): version_git.h holds the commit (-dirty with uncommitted changes). It is brought up to date
+# while this Makefile is read and rewritten only when the commit changes (a rule would count as a change every time);
+# version.o is rebuilt whenever another object is, so its __DATE__/__TIME__ is the link's.
+VERSION_GIT_CMD = h=$$(git rev-parse --short HEAD 2>/dev/null || echo unknown); \
+	if [ "$$h" != unknown ] && ! git diff --quiet --ignore-submodules HEAD -- 2>/dev/null; then h="$$h-dirty"; fi; \
+	printf '\043define VERSION_GIT "%s"\n' "$$h"
+VERSION_GIT_WRITE = v=$$($(VERSION_GIT_CMD)); if [ "$$v" != "$$(cat $(1) 2>/dev/null)" ]; then printf '%s\n' "$$v" > $(1); fi
+VERSION_GIT_UPDATED := $(foreach d,$(BUILD_DIR) $(W64_BUILD_DIR),$(if $(wildcard $(d)/version_git.h),$(shell $(call VERSION_GIT_WRITE,$(d)/version_git.h))))
+
+$(BUILD_DIR)/version_git.h $(W64_BUILD_DIR)/version_git.h:
+	@mkdir -p $(dir $@)
+	@$(call VERSION_GIT_WRITE,$@)
+
+$(BUILD_DIR)/version.o: $(BUILD_DIR)/version_git.h $(filter-out $(BUILD_DIR)/version.o,$(OBJS))
+$(BUILD_DIR)/version.o: CFLAGS += -I$(BUILD_DIR)
+$(W64_BUILD_DIR)/version.o: $(W64_BUILD_DIR)/version_git.h $(filter-out $(W64_BUILD_DIR)/version.o,$(W64_OBJS))
+$(W64_BUILD_DIR)/version.o: W64_CFLAGS += -I$(W64_BUILD_DIR)
 
 $(TARGET): $(OBJS)
 	$(CC) $(CFLAGS) -o $@ $(OBJS) $(LIBS)
