@@ -45,6 +45,7 @@
 #include "loop_timing.h"
 #include "step_player.h"
 #include "frame_stats.h"
+#include "frame_stats_ui.h"
 
 static void
 runtime_executeNextFrame(void);
@@ -582,6 +583,7 @@ runtime_runLoop(void)
             runtime_drainDebugText();
             loop_timing_phaseEnd(LOOP_TIMING_EMU);
         }
+        frame_stats_ui_loopPoll();   /* the chart's loop range: back to its start at its end */
         profile_drainStream();
         module_poll();
         libretro_host_amiga_systemPoll();

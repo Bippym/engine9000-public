@@ -19,6 +19,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "context_menu.h"
 #include "version.h"
 #include "ui.h"
 #include "e9ui_dock.h"
@@ -163,6 +164,12 @@ ui_layoutRun(int argc, char **argv, char *err, size_t errLen)
         return 0;
     }
     return 1;
+}
+
+e9ui_component_t *
+ui_getDock(void)
+{
+    return ui_dock;
 }
 
 int
@@ -1887,13 +1894,6 @@ ui_build(void)
     e9ui_header_flow_add(toolbar, btn_step_player);
     ui_refreshStepPlayerButton();
 
-    if (target == target_amiga()) {
-        e9ui_component_t *btn_stats = frame_stats_ui_makeButton(NULL);   /* frame statistics are Amiga only */
-        if (btn_stats) {
-            e9ui_header_flow_add(toolbar, btn_stats);
-        }
-    }
-
     e9ui_component_t *btn_remote = remote_ui_makeButton();   /* NULL when built without remote control */
     if (btn_remote) {
         e9ui_header_flow_add(toolbar, btn_remote);
@@ -2013,6 +2013,7 @@ ui_build(void)
     comp_dock->persist_id = "dock";
     ui_dock = comp_dock;
     e9ui_dock_setMenuExtra(ui_dockMenuExtraLabel, ui_dockMenuExtraAction);
+    context_menu_init();   /* right-click anywhere: the app's menu (context_menu.c) */
     e9ui_dock_addPanel(comp_dock, "reg", "Registers", comp_registers_box, 0);
     e9ui_dock_addPanel(comp_dock, "src", "Source", comp_sources_box, 0);
     e9ui_dock_addPanel(comp_dock, "con", "Console", comp_console_panel, 0);
@@ -2047,4 +2048,26 @@ ui_build(void)
         e9ui_rect_t full = (e9ui_rect_t){0,0,w,h};
         e9ui->root->layout(e9ui->root, &e9ui->ctx, full);
     }
+}
+
+/* Toolbar actions by name, for the right-click menu (context_menu.c). */
+int
+ui_runAction(const char *name)
+{
+    static const struct {
+        const char *name;
+        void (*fn)(e9ui_context_t *ctx, void *user);
+    } actions[] = {
+        { "pause", ui_pause }, { "continue", ui_continue }, { "frame_step", ui_frameStep },
+        { "frame_back", ui_frameStepBack }, { "frame_continue", ui_frameContinue }, { "save_state", ui_saveState },
+        { "restore_state", ui_restoreState }, { "warp", ui_speedToggle }, { "audio_toggle", ui_audioToggle },
+        { "reset_core", ui_reset }, { "restart", ui_restart },
+    };
+    for (size_t i = 0; name && i < sizeof(actions) / sizeof(actions[0]); i++) {
+        if (strcmp(actions[i].name, name) == 0) {
+            actions[i].fn(&e9ui->ctx, NULL);
+            return 1;
+        }
+    }
+    return 0;
 }

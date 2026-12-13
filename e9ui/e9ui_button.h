@@ -55,3 +55,10 @@ e9ui_button_setTheme(e9ui_component_t *btn, const struct e9k_theme_button *theme
 
 void
 e9ui_button_clearTheme(e9ui_component_t *btn);
+
+/* The button's label (NULL: not a button), and pressing it as a click would (0: hidden, disabled or no action). */
+const char *
+e9ui_button_getLabel(e9ui_component_t *btn);
+
+int
+e9ui_button_click(e9ui_component_t *btn, e9ui_context_t *ctx);

@@ -132,6 +132,15 @@ typedef struct ui_layout_panel {
 int
 ui_layoutRun(int argc, char **argv, char *err, size_t errLen);
 
+/* A toolbar action by name: pause, continue, frame_step, frame_back, frame_continue, save_state, restore_state, warp,
+ * audio_toggle, reset_core, restart. 0 for an unknown name. */
+int
+ui_runAction(const char *name);
+
+/* The main window's dock (e9ui_dock), or NULL before the UI is built. */
+e9ui_component_t *
+ui_getDock(void);
+
 int
 ui_layoutText(char *out, size_t cap);
 

@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "context_menu.h"
 #include "alloc.h"
 #include "config.h"
 #include "e9ui.h"
@@ -1587,6 +1588,29 @@ amiga_audio_vis_windowCloseRequested(e9ui_window_t *window, void *user)
     amiga_audio_vis_toggle();
 }
 
+/* The window's own options on the right-click menu (context_menu.c): the channels, as its mute boxes. */
+static void
+amiga_audio_vis_menuChannel(void *user, int ch)
+{
+    (void)user;
+    amiga_custom_ui_setAudioChannelEnabled(ch, !amiga_custom_ui_getAudioChannelEnabled(ch));
+    amiga_audio_vis_readMuteMask();
+}
+
+static void
+amiga_audio_vis_fillMenu(struct e9ui_menu *menu, void *user)
+{
+    (void)user;
+    e9ui_menu_addHeader(menu, "Channels heard");
+    for (int ch = 0; ch < 4; ch++) {
+        char label[24];
+        snprintf(label, sizeof(label), "Audio %d", ch);
+        e9ui_menu_addItem(menu, label, ch == 0 || ch == 3 ? "left" : "right",
+                          amiga_custom_ui_getAudioChannelEnabled(ch) ? E9UI_MENU_CHECKED : 0, amiga_audio_vis_menuChannel,
+                          NULL, ch);
+    }
+}
+
 void
 amiga_audio_vis_toggle(void)
 {
@@ -1615,6 +1639,7 @@ amiga_audio_vis_toggle(void)
                         amiga_audio_vis_windowCloseRequested,
                         NULL,
                         &e9ui->ctx);
+        e9ui_windowSetMenuFiller(amiga_audio_vis_state.windowState.windowHost, amiga_audio_vis_fillMenu, NULL);
         amiga_audio_vis_state.windowState.open = 1;
         amiga_audio_vis_readMuteMask();
         amiga_audio_vis_state.hasLastFrame = 0;

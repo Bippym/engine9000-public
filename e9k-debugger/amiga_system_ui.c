@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "context_menu.h"
+#include "e9ui_menu.h"
 #include "alloc.h"
 #include "amiga_system_ui.h"
 #include "config.h"
@@ -967,6 +969,9 @@ amiga_system_ui_bodyHandleEvent(e9ui_component_t *self, e9ui_context_t *ctx, con
         if (!l->action || l->rect.w <= 0 || !SDL_PointInRect(&p, &l->rect)) {
             continue;
         }
+        if (right) {
+            e9ui_menu_claimRightClick();   /* a line with an action: its own right-click */
+        }
         switch (l->action) {
         case AMIGA_SYSTEM_UI_ACT_REGION:
             if (right) {
@@ -1043,6 +1048,30 @@ amiga_system_ui_saveRect(void)
     }
 }
 
+/* The window's own options on the right-click menu (context_menu.c). */
+static void
+amiga_system_ui_fillMenu(struct e9ui_menu *menu, void *user)
+{
+    (void)user;
+    static const char *const tabs[][2] = {
+        { "Machine", "system tab machine" }, { "Memory", "system tab memory" }, { "Tasks", "system tab tasks" },
+        { "Libraries", "system tab libs" }, { "Interrupts", "system tab interrupts" },
+    };
+    int tab = amiga_system_ui ? amiga_system_ui->tab : -1;
+    for (int i = 0; i < 5; i++) {
+        context_menu_addCommand(menu, tabs[i][0], NULL, tab == i ? E9UI_MENU_CHECKED : 0, tabs[i][1]);
+    }
+    e9ui_menu_addSeparator(menu);
+    int track = libretro_host_amiga_systemGetTracking();
+    int brk = libretro_host_amiga_systemGetBreakOnTakeover();
+    context_menu_addCommand(menu, "Track from boot", NULL, track ? E9UI_MENU_CHECKED : 0,
+                            track ? "system track off" : "system track on");
+    context_menu_addCommand(menu, "Break on takeover", NULL, brk ? E9UI_MENU_CHECKED : 0,
+                            brk ? "system break off" : "system break on");
+    context_menu_addCommand(menu, "Forget the takeover", NULL, 0, "system reset");
+    context_menu_addCommand(menu, "Summary to the console", NULL, 0, "system info");
+}
+
 void
 amiga_system_ui_toggle(void)
 {
@@ -1071,6 +1100,7 @@ amiga_system_ui_toggle(void)
         e9ui_rect_t rect = e9ui_windowResolveStateOpenRect(&e9ui->ctx, def, &st->windowState);
         e9ui_windowOpen(st->windowState.windowHost, "SYSTEM", rect, st->body, amiga_system_ui_windowCloseRequested, NULL,
                         &e9ui->ctx);
+        e9ui_windowSetMenuFiller(st->windowState.windowHost, amiga_system_ui_fillMenu, NULL);
         st->windowState.open = 1;
         st->tab = amiga_system_ui_savedTab;
         st->has = 0;

@@ -9,6 +9,7 @@
  * See COPYING for license details
  */
 
+#include "e9ui_menu.h"
 #include "emu.h"
 #include "e9ui_event.h"
 #include "runtime.h"
@@ -464,6 +465,45 @@ emu_buttonStackRender(e9ui_component_t *self, e9ui_context_t *ctx)
     emu_buttonStackPopClip(ctx, &prevClip, hadPrevClip);
 }
 
+static e9ui_component_t *emu_buttonStackComp = NULL;   /* the picture's overlay buttons (for the right-click menu) */
+
+static void
+emu_buttonStackDtor(e9ui_component_t *self, e9ui_context_t *ctx)
+{
+    (void)ctx;
+    if (emu_buttonStackComp == self) {
+        emu_buttonStackComp = NULL;
+    }
+}
+
+int
+emu_listOverlayButtons(e9ui_component_t **out, int max)
+{
+    int n = 0;
+    e9ui_child_iterator iter;
+    if (!emu_buttonStackComp || !out || max <= 0 || !e9ui_child_iterateChildren(emu_buttonStackComp, &iter)) {
+        return 0;
+    }
+    for (e9ui_child_iterator *it = e9ui_child_interateNext(&iter); it && n < max; it = e9ui_child_interateNext(&iter)) {
+        if (it->child && it->child->name && strcmp(it->child->name, "e9ui_button") == 0) {
+            out[n++] = it->child;
+        }
+    }
+    return n;
+}
+
+int
+emu_mouseCaptureSupported(void)
+{
+    return emu_mouseCaptureSupportedForCurrentTarget();
+}
+
+int
+emu_mouseIsCaptured(void)
+{
+    return emu_mouseCaptured;
+}
+
 static e9ui_component_t *
 emu_buttonStackMake(void)
 {
@@ -490,6 +530,8 @@ emu_buttonStackMake(void)
     comp->preferredHeight = emu_buttonStackPreferredHeight;
     comp->layout = emu_buttonStackLayout;
     comp->render = emu_buttonStackRender;
+    comp->dtor = emu_buttonStackDtor;
+    emu_buttonStackComp = comp;
     return comp;
 }
 
@@ -794,7 +836,9 @@ emu_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_event_t 
             }
         }
         if (emu_mouseCaptureSupportedForCurrentTarget()) {
-            if (ev->type == SDL_MOUSEBUTTONDOWN && emu_mouseCaptureOnClickEnabledForCurrentTarget()) {
+            /* a right click on the picture opens the menu; the left one captures the mouse */
+            if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button != SDL_BUTTON_RIGHT &&
+                emu_mouseCaptureOnClickEnabledForCurrentTarget()) {
                 (void)emu_mouseCaptureEnable(ctx);
             }
             return 1;
@@ -812,6 +856,9 @@ emu_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_event_t 
                 int pressed = (ev->type == SDL_MOUSEBUTTONDOWN) ? 1 : 0;
                 libretro_host_setMouseButton(port, RETRO_DEVICE_ID_MOUSE_LEFT, pressed);
                 return 1;
+            }
+            if (ev->button.button == SDL_BUTTON_RIGHT && e9ui_menu_hasContextProvider()) {
+                return 1;   /* the right button opens the menu here */
             }
             if (ev->button.button == SDL_BUTTON_RIGHT) {
                 int pressed = (ev->type == SDL_MOUSEBUTTONDOWN) ? 1 : 0;

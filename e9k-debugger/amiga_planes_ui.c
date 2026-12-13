@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "context_menu.h"
+#include "e9ui_menu.h"
 #include "alloc.h"
 #include "amiga_blit_info.h"
 #include "amiga_blittervis.h"
@@ -817,6 +819,7 @@ amiga_planes_ui_bodyHandleEvent(e9ui_component_t *self, e9ui_context_t *ctx, con
                 continue;
             }
             const libretro_host_amiga_blit_caller_t *c = &st->bl->callers[st->rows[i].caller];
+            e9ui_menu_claimRightClick();   /* a caller's row: its own right-click (breakpoint) */
             if (c->copper) {
                 snprintf(st->message, sizeof(st->message), "the copper started these blits: no breakpoint");
             } else {
@@ -953,6 +956,46 @@ amiga_planes_ui_saveRect(void)
     }
 }
 
+/* The window's own options on the right-click menu (context_menu.c). */
+static void
+amiga_planes_ui_fillMenu(struct e9ui_menu *menu, void *user)
+{
+    (void)user;
+    amiga_planes_ui_state_t *st = &amiga_planes_ui;
+    context_menu_addCommand(menu, "Bitplanes", NULL, st->tab == AMIGA_PLANES_UI_TAB_PLANES ? E9UI_MENU_CHECKED : 0,
+                            "planes tab bitplanes");
+    context_menu_addCommand(menu, "Blits", NULL, st->tab == AMIGA_PLANES_UI_TAB_BLITS ? E9UI_MENU_CHECKED : 0,
+                            "planes tab blits");
+    e9ui_menu_addSeparator(menu);
+    e9ui_menu_t *zoom = e9ui_menu_addSubmenu(menu, "Zoom", NULL, 0);
+    context_menu_addCommand(zoom, "Fit", NULL, st->zoom == 0 ? E9UI_MENU_CHECKED : 0, "planes zoom fit");
+    context_menu_addCommand(zoom, "1x", NULL, st->zoom == 1 ? E9UI_MENU_CHECKED : 0, "planes zoom 1");
+    context_menu_addCommand(zoom, "2x", NULL, st->zoom == 2 ? E9UI_MENU_CHECKED : 0, "planes zoom 2");
+    context_menu_addCommand(menu, "Pause", NULL, st->paused ? E9UI_MENU_CHECKED : 0,
+                            st->paused ? "planes live" : "planes pause");
+    context_menu_addCommand(menu, "Outline on the picture", NULL, st->outline ? E9UI_MENU_CHECKED : 0,
+                            st->outline ? "planes outline off" : "planes outline on");
+    int byCaller = amiga_blittervis_getColorByCaller();
+    context_menu_addCommand(menu, "Colour blits by caller", NULL, byCaller ? E9UI_MENU_CHECKED : 0,
+                            byCaller ? "planes bycaller off" : "planes bycaller on");
+    e9ui_menu_t *show = e9ui_menu_addSubmenu(menu, "Planes in the picture", NULL, 0);
+    e9ui_menu_t *solo = e9ui_menu_addSubmenu(menu, "Solo plane", NULL, 0);
+    for (int p = 1; p <= 8; p++) {
+        char label[16];
+        char line[32];
+        int on = amiga_custom_ui_getBitplaneEnabled(p - 1);
+        snprintf(label, sizeof(label), "Plane %d", p);
+        snprintf(line, sizeof(line), "planes %s %d", on ? "hide" : "show", p);
+        context_menu_addCommand(show, label, NULL, on ? E9UI_MENU_CHECKED : 0, line);
+        snprintf(line, sizeof(line), "planes solo %d", p);
+        context_menu_addCommand(solo, label, NULL, 0, line);
+    }
+    if (show) {
+        e9ui_menu_addSeparator(show);
+        context_menu_addCommand(show, "Show all", NULL, 0, "planes all");
+    }
+}
+
 void
 amiga_planes_ui_toggle(void)
 {
@@ -983,6 +1026,7 @@ amiga_planes_ui_toggle(void)
         e9ui_rect_t rect = e9ui_windowResolveStateOpenRect(&e9ui->ctx, def, &st->windowState);
         e9ui_windowOpen(st->windowState.windowHost, "PLANES", rect, st->body, amiga_planes_ui_windowCloseRequested,
                         NULL, &e9ui->ctx);
+        e9ui_windowSetMenuFiller(st->windowState.windowHost, amiga_planes_ui_fillMenu, NULL);
         st->windowState.open = 1;
         st->hasPlanes = 0;
         st->hasBlits = 0;

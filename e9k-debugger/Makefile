@@ -130,7 +130,7 @@ W64_MINIZ_OBJ = $(W64_BUILD_DIR)/deps/miniz/miniz.o
 E9UI_SRCS=e9ui_textbox.c e9ui_data_edit.c e9ui_text_cache.c e9ui_text_select.c e9ui_text.c e9ui_scroll.c e9ui_scrollbar.c e9ui_step_buttons.c e9ui.c e9ui_split.c e9ui_dock.c e9ui_split_stack.c e9ui_stack.c\
 	  e9ui_image.c e9ui_box.c e9ui_hstack.c e9ui_button.c e9ui_checkbox.c e9ui_flow.c e9ui_header_flow.c e9ui_spacer.c e9ui_vspacer.c e9ui_separator.c\
           e9ui_badge.c e9ui_overlay.c e9ui_center.c e9ui_fileselect.c e9ui_labeled_textbox.c e9ui_labeled_checkbox.c e9ui_labeled_select.c e9ui_range_bar.c e9ui_seek_bar.c e9ui_slider.c e9ui_event.c \
-	  e9ui_theme.c e9ui_link.c e9ui_modal.c e9ui_child.c e9ui_window.c 
+	  e9ui_theme.c e9ui_link.c e9ui_modal.c e9ui_child.c e9ui_window.c e9ui_menu.c 
 
 PLATFORM_POSIX_SRCS = platform/posix/addr2line.c platform/posix/analyse.c platform/posix/profile_view.c platform/posix/signal.c platform/posix/debugger_platform.c
 PLATFORM_LINUX_SRCS = platform/posix/clipboard.c
@@ -173,6 +173,7 @@ SRCS += module.c console_cmd_module.c
 SRCS += frame_stats.c frame_stats_episodes.c frame_stats_profile.c frame_stats_blits.c frame_stats_phases.c frame_stats_calls.c frame_stats_calls_ui.c frame_stats_profile_ui.c frame_stats_report.c profile_heat.c frame_stats_ui.c console_cmd_stats.c amiga_logger.c amiga_timing.c
 SRCS += loop_timing.c
 SRCS += version.c
+SRCS += context_menu.c
 SRCS += libretro_host_amiga_audio.c amiga_audio_vis.c amiga_hw_names.c amiga_hw_names_ui.c amiga_lvo.c amiga_lvo_table.c amiga_sprites_ui.c libretro_host_amiga_sprites.c amiga_planes_ui.c libretro_host_amiga_planes.c amiga_system_ui.c libretro_host_amiga_system.c
 ifeq ($(E9K_ENABLE_REMOTE),1)
 SRCS += remote.c remote_ui.c

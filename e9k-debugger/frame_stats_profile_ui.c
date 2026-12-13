@@ -6,6 +6,7 @@
  * GNU General Public License version 2; see COPYING for license details.
  */
 
+#include "e9ui_menu.h"
 #include "frame_stats_profile_ui.h"
 #include "frame_stats_phases.h"
 #include "frame_stats_calls.h"
@@ -1572,6 +1573,7 @@ fspu_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_event_t
     }
     fspu_row_t row = fspu.rows[fspu.hoverRow];
     if (ev->button.button == SDL_BUTTON_RIGHT) {
+        e9ui_menu_claimRightClick();   /* a row: its own menu */
         fspu.menuOpen = 1;
         fspu.menuX = x;
         fspu.menuY = y;

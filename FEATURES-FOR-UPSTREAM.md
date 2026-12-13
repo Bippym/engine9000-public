@@ -360,7 +360,20 @@ hotspots, checkpoints and trainer, which share one tab group instead of three th
   rectangle shows where it will go, and its name follows the pointer. A plain click on a titlebar still collapses
   the box. Splits inside splits of the same direction merge, so the tree stays flat.
 - Right-click a titlebar or tab: Float or Dock it, Hide it (not the emulator), Show any hidden panel (it joins the last
-  tab group), Reset layout. Hidden panels are saved after a `/` in the layout text.
+  tab group), Reset layout. Hidden panels are saved after a `/` in the layout text. When the app sets a menu of its own
+  (below), the dock opens none and the app's menu offers the same.
+- Right-click anywhere (`e9ui_menu.c`, one global pop-up menu like any app's: submenus that open on hover, ticks, greyed
+  items, separators, headers, arrow keys/Enter/Esc, a click outside closes it; drawn after tooltips, takes events first
+  while open). `e9ui_menu_setContextProvider` names the function filling it for a point; a right press that no component
+  claims (`e9ui_menu_claimRightClick`) opens it. e9k's (`context_menu.c`): the panel or tool window under the mouse
+  (`e9ui_dock_panelAt`), View with every panel and tool window, its state and Locate/Docked/Floating/Hide, Reset layout,
+  Settings, Core Options, Help. Console `menu [x y]` / `menu run <x> <y> <path>`.
+  Over the emulator picture: Tools (the picture's own buttons for that system: zoom, DMA, Audio, Sprites, Planes, System,
+  Stats, CRT...; the Amiga's Stats button moved there from the main toolbar), Pause/Run, Frame step/back, Save/Restore
+  state, Screenshot, Capture mouse, Full screen, Speed, Sound, each with its key. A Menu hotkey (Shift+F10, in the hotkey
+  settings) opens it from the keyboard, also while the Amiga has the mouse (it lets the mouse go).
+  Each tool window can add its own options (`e9ui_windowSetMenuFiller`): they come first when the menu opens over it and
+  in its View entry, with ticks for the current choice (zoom, pause, tabs, channels on or solo, glass, span...).
 - Floating: the panel moves into an overlay window (`e9ui_window`, like AUDIO or Stats) where it was. The window's body
   is a small proxy that lays out, draws and passes events to the panel, which stays the dock's child, so
   `e9ui_findById`, saving and the panels' own settings work unchanged, and closing all overlay windows cannot destroy

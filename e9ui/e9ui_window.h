@@ -24,6 +24,9 @@ typedef enum e9ui_window_backend
 
 typedef struct e9ui_window e9ui_window_t;
 
+struct e9ui_menu;
+typedef void (*e9ui_window_menu_fn)(struct e9ui_menu *menu, void *user);
+
 typedef struct e9ui_window_state
 {
     int open;
@@ -192,6 +195,14 @@ e9ui_windowGetBody(const e9ui_window_t *window);
 void
 e9ui_windowSetBackgroundAlpha(e9ui_window_t *window, int alpha, const SDL_Rect *area);
 
+/* The window's own options for the right-click menu (e9ui_menu): fn adds them when the menu opens over the window,
+ * floating or docked. e9ui_windowFillMenu runs it (0: the window has none). */
+void
+e9ui_windowSetMenuFiller(e9ui_window_t *window, e9ui_window_menu_fn fn, void *user);
+
+int
+e9ui_windowFillMenu(e9ui_window_t *window, struct e9ui_menu *menu);
+
 /* Fill rect with color, with alpha inside area (NULL: all of rect) and color's own alpha around it.
  * The caller sets the blend mode. */
 void
@@ -200,6 +211,18 @@ e9ui_windowFillSeeThrough(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color color
 /* Hide the window itself (its body is shown elsewhere) or show it again. */
 void
 e9ui_windowSetHidden(e9ui_window_t *window, int hidden);
+
+/* The top open (not hidden) overlay window under (x, y), or NULL. */
+e9ui_window_t *
+e9ui_windowAt(int x, int y);
+
+/* Draw it above the other overlay windows. */
+void
+e9ui_windowRaise(e9ui_window_t *window);
+
+/* Move it back inside the main window if it is (partly) outside, and raise it. */
+void
+e9ui_windowBringOnScreen(e9ui_window_t *window, e9ui_context_t *ctx);
 
 /* Close as its close button does (the owner's close callback runs). */
 void

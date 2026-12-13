@@ -6,6 +6,8 @@
  * GNU General Public License version 2; see COPYING for license details.
  */
 
+#include "context_menu.h"
+#include "e9ui_menu.h"
 #include "frame_stats_ui.h"
 
 #include <math.h>
@@ -70,16 +72,19 @@ enum {
     FRAME_STATS_UI_BTN_GLASS,
     FRAME_STATS_UI_BTN_EPISODES,
     FRAME_STATS_UI_BTN_EXPORT,
+    FRAME_STATS_UI_BTN_LOOP,
     FRAME_STATS_UI_BUTTONS
 };
 static const char *frame_stats_ui_buttonText[FRAME_STATS_UI_BUTTONS] = { "-", "+", "All", "Pause", "Live", "Stacked",
-                                                                         "Glass", "More detail", "Export" };
+                                                                         "Glass", "More detail", "Export",
+                                                                         "Loop" };
 
 enum {
     FRAME_STATS_UI_DRAG_NONE,
     FRAME_STATS_UI_DRAG_SEEK,       /* left button in the chart */
     FRAME_STATS_UI_DRAG_PAN,        /* right button in the chart */
-    FRAME_STATS_UI_DRAG_OVERVIEW    /* the viewport box in the overview */
+    FRAME_STATS_UI_DRAG_OVERVIEW,   /* the viewport box in the overview */
+    FRAME_STATS_UI_DRAG_SELECT      /* Shift + left button in the chart: the loop range */
 };
 
 static struct {
@@ -125,6 +130,11 @@ static struct {
     int glassPercent;           /* how much of the picture shows through, 10-90 (saved) */
     int alpha;                  /* background alpha of this render: 255 unless see-through */
     SDL_Rect glassArea;         /* where: the part of the window over the game picture */
+    /* the loop range: Shift+drag in the chart or I/O keys; Loop (or Space) plays it over and over */
+    int haveLoop;
+    uint64_t loopStart, loopEnd;    /* inclusive */
+    uint64_t selectAnchor;          /* the frame where a Shift+drag started */
+    int looping;                    /* playing the range */
 } frame_stats_ui = { .spanSeconds = FRAME_STATS_UI_DEFAULT_SPAN, .follow = 1, .hoverButton = -1, .glassPercent = 60,
                      .alpha = 255 };
 
@@ -132,6 +142,9 @@ static struct {
 
 static void
 frame_stats_ui_drawSelected(SDL_Renderer *r, SDL_Rect plot, uint64_t lo, uint64_t span);
+
+static void
+frame_stats_ui_drawLoop(e9ui_context_t *ctx, SDL_Rect plot, uint64_t lo, uint64_t span, int label);
 
 static TTF_Font *
 frame_stats_ui_font(e9ui_context_t *ctx)
@@ -587,6 +600,9 @@ frame_stats_ui_buttonLabel(int i)
     if (i == FRAME_STATS_UI_BTN_PAUSE && frame_stats_ui_isPaused()) {
         return "Record";
     }
+    if (i == FRAME_STATS_UI_BTN_LOOP && frame_stats_ui.looping) {
+        return "Stop loop";
+    }
     return frame_stats_ui_buttonText[i];
 }
 
@@ -617,7 +633,12 @@ frame_stats_ui_drawToolbar(e9ui_context_t *ctx, SDL_Rect area, int y)
             total += widths[i] + pad / 2;
         }
     }
+    /* centred, but clear of More detail at the right */
+    int epX = area.x + area.w - widths[FRAME_STATS_UI_BTN_EPISODES];
     int x = area.x + (area.w - total - widths[FRAME_STATS_UI_BTN_EPISODES]) / 2;
+    if (x + total > epX - pad) {
+        x = epX - pad - total;
+    }
     if (x < area.x) {
         x = area.x;
     }
@@ -634,7 +655,8 @@ frame_stats_ui_drawToolbar(e9ui_context_t *ctx, SDL_Rect area, int y)
                      (i == FRAME_STATS_UI_BTN_ALL && frame_stats_ui.spanAll) ||
                      (i == FRAME_STATS_UI_BTN_MODE && !frame_stats_ui.lines) ||
                      (i == FRAME_STATS_UI_BTN_GLASS && frame_stats_ui.glass) ||
-                     (i == FRAME_STATS_UI_BTN_EPISODES && frame_stats_profile_ui_isOpen());
+                     (i == FRAME_STATS_UI_BTN_EPISODES && frame_stats_profile_ui_isOpen()) ||
+                     (i == FRAME_STATS_UI_BTN_LOOP && frame_stats_ui.looping);
         int record = i == FRAME_STATS_UI_BTN_PAUSE && frame_stats_ui_isPaused();
         int hot = frame_stats_ui.hoverButton == i;
         if (record) {
@@ -651,8 +673,9 @@ frame_stats_ui_drawToolbar(e9ui_context_t *ctx, SDL_Rect area, int y)
             x += widths[i] + pad / 2;
         }
         int tw = frame_stats_ui_textWidth(ctx, frame_stats_ui_buttonLabel(i));
-        frame_stats_ui_text(ctx, frame_stats_ui_buttonLabel(i), b.x + (b.w - tw) / 2, y, (SDL_Color){ 235, 235, 235, 255 },
-                            0);
+        int dimmed = i == FRAME_STATS_UI_BTN_LOOP && !frame_stats_ui.haveLoop;   /* no range yet */
+        frame_stats_ui_text(ctx, frame_stats_ui_buttonLabel(i), b.x + (b.w - tw) / 2, y,
+                            dimmed ? (SDL_Color){ 130, 130, 130, 255 } : (SDL_Color){ 235, 235, 235, 255 }, 0);
     }
 }
 
@@ -739,6 +762,7 @@ frame_stats_ui_drawOverview(e9ui_context_t *ctx, SDL_Rect ov, double videoFps)
         prevY = y;
     }
     frame_stats_ui_drawSelected(r, ov, lo, span);
+    frame_stats_ui_drawLoop(ctx, ov, lo, span, 0);
     uint64_t now = debugger.frameCounter;
     if (now >= lo && now < lo + span) {
         int x = frame_stats_ui_frameX(ov, lo, span, now);
@@ -917,6 +941,318 @@ frame_stats_ui_selectEpisode(int number, int seek)
     }
 }
 
+/* ------------------------------------------------------------------------ */
+/* keyboard stepping and the loop range                                     */
+
+/* Pan the chart so frame f is on it (the chart of the last render). */
+static void
+frame_stats_ui_keepInView(uint64_t f)
+{
+    uint64_t span = frame_stats_ui.span;
+    if (!span || !frame_stats_ui.haveData) {
+        return;
+    }
+    uint64_t lo = frame_stats_ui_viewLo(span);
+    if (f < lo || f >= lo + span) {
+        frame_stats_ui_setViewLo((double)f - (double)span / 2.0, span);
+    }
+}
+
+/* Seek to frame f (held to the history) and keep it on the chart. */
+static int
+frame_stats_ui_seekFrame(uint64_t f)
+{
+    uint64_t hlo = 0, hhi = 0;
+    if (!frame_stats_ui_historyRange(&hlo, &hhi)) {
+        return 0;
+    }
+    if (f < hlo) {
+        f = hlo;
+    }
+    if (f > hhi) {
+        f = hhi;
+    }
+    uint64_t restored = 0;
+    if (time_travel_seek(f, &restored)) {
+        return 0;
+    }
+    frame_stats_ui_keepInView(restored);
+    return 1;
+}
+
+/* Left/Right: n video frames back or on. */
+static void
+frame_stats_ui_stepFrames(int64_t n)
+{
+    frame_stats_ui.looping = 0;
+    uint64_t now = debugger.frameCounter;
+    uint64_t f = n < 0 ? (now > (uint64_t)-n ? now - (uint64_t)-n : 0) : now + (uint64_t)n;
+    (void)frame_stats_ui_seekFrame(f);
+}
+
+/* Up/Down: to the next (dir > 0) or previous video frame where the game showed a new picture. */
+static void
+frame_stats_ui_stepGameFrame(int dir)
+{
+    frame_stats_ui.looping = 0;
+    uint64_t lo = 0, hi = 0;
+    if (!frame_stats_range(&lo, &hi)) {
+        frame_stats_ui_stepFrames(dir);
+        return;
+    }
+    uint64_t now = debugger.frameCounter;
+    if (dir > 0) {
+        for (uint64_t g = now + 1; g <= hi; ++g) {
+            const frame_stats_record_t *rec = frame_stats_get(g);
+            if (rec && rec->flip) {
+                (void)frame_stats_ui_seekFrame(g);
+                return;
+            }
+        }
+    } else {
+        for (uint64_t g = now; g > lo; --g) {
+            const frame_stats_record_t *rec = frame_stats_get(g - 1);
+            if (rec && rec->flip) {
+                (void)frame_stats_ui_seekFrame(g - 1);
+                return;
+            }
+        }
+    }
+}
+
+/* Shift+Up/Down: to the start of the next or previous slowdown episode. */
+static void
+frame_stats_ui_stepEpisode(int dir)
+{
+    frame_stats_ui.looping = 0;
+    frame_stats_ui.episodesValid = 0;
+    frame_stats_ui_refreshEpisodes();
+    uint64_t now = debugger.frameCounter;
+    if (dir > 0) {
+        for (int i = 0; i < frame_stats_ui.episodeCount; ++i) {
+            if (frame_stats_ui.episodes[i].start > now) {
+                frame_stats_ui_openEpisode(i, 1);
+                return;
+            }
+        }
+    } else {
+        for (int i = frame_stats_ui.episodeCount - 1; i >= 0; --i) {
+            if (frame_stats_ui.episodes[i].start < now) {
+                frame_stats_ui_openEpisode(i, 1);
+                return;
+            }
+        }
+    }
+}
+
+void
+frame_stats_ui_setLoop(uint64_t start, uint64_t end)
+{
+    if (start > end) {
+        uint64_t t = start;
+        start = end;
+        end = t;
+    }
+    frame_stats_ui.loopStart = start;
+    frame_stats_ui.loopEnd = end;
+    frame_stats_ui.haveLoop = 1;
+}
+
+void
+frame_stats_ui_clearLoop(void)
+{
+    frame_stats_ui.haveLoop = 0;
+    frame_stats_ui.looping = 0;
+}
+
+int
+frame_stats_ui_getLoop(uint64_t *start, uint64_t *end, int *playing)
+{
+    if (start) {
+        *start = frame_stats_ui.loopStart;
+    }
+    if (end) {
+        *end = frame_stats_ui.loopEnd;
+    }
+    if (playing) {
+        *playing = frame_stats_ui.looping;
+    }
+    return frame_stats_ui.haveLoop;
+}
+
+/* Seek to the start of the range and run. */
+static int
+frame_stats_ui_loopRestart(void)
+{
+    uint64_t hlo = 0, hhi = 0;
+    if (!frame_stats_ui_historyRange(&hlo, &hhi)) {
+        debug_error("stats: loop: no history to play the range from (\"history on\")");
+        return 0;
+    }
+    if (frame_stats_ui.loopStart < hlo) {
+        debug_error("stats: loop: frame %llu is no longer in the history (oldest %llu)",
+                    (unsigned long long)frame_stats_ui.loopStart, (unsigned long long)hlo);
+        return 0;
+    }
+    uint64_t restored = 0;
+    const char *err = time_travel_seek(frame_stats_ui.loopStart, &restored);
+    if (err) {
+        debug_error("stats: loop: %s", err);
+        return 0;
+    }
+    if (libretro_host_debugResume()) {
+        machine_setRunning(&debugger.machine, 1);
+    }
+    return 1;
+}
+
+int
+frame_stats_ui_playLoop(int on)
+{
+    if (!on) {
+        if (frame_stats_ui.looping && libretro_host_debugPause()) {
+            machine_setRunning(&debugger.machine, 0);
+            debugger_clearFrameStep();
+        }
+        frame_stats_ui.looping = 0;
+        return 1;
+    }
+    if (!frame_stats_ui.haveLoop) {
+        debug_error("stats: loop: no range (Shift+drag in the chart, or I and O at the start and end)");
+        return 0;
+    }
+    if (frame_stats_ui.loopEnd == frame_stats_ui.loopStart) {
+        debug_error("stats: loop: the range is one frame (set an end with O)");
+        return 0;
+    }
+    frame_stats_ui_keepInView(frame_stats_ui.loopStart);
+    if (!frame_stats_ui_loopRestart()) {
+        frame_stats_ui.looping = 0;
+        return 0;
+    }
+    frame_stats_ui.looping = 1;
+    return 1;
+}
+
+void
+frame_stats_ui_loopPoll(void)
+{
+    if (!frame_stats_ui.looping) {
+        return;
+    }
+    if (!frame_stats_ui.haveLoop || !machine_getRunning(debugger.machine)) {
+        frame_stats_ui.looping = 0;   /* paused, a breakpoint or a seek elsewhere stops it */
+        return;
+    }
+    if (debugger.frameCounter >= frame_stats_ui.loopEnd) {
+        if (!frame_stats_ui_loopRestart()) {
+            frame_stats_ui.looping = 0;
+        }
+    }
+}
+
+/* The loop range: shaded blue with its ends marked, in the chart and the overview. */
+static void
+frame_stats_ui_drawLoop(e9ui_context_t *ctx, SDL_Rect plot, uint64_t lo, uint64_t span, int label)
+{
+    if (!frame_stats_ui.haveLoop) {
+        return;
+    }
+    uint64_t a = frame_stats_ui.loopStart, b = frame_stats_ui.loopEnd + 1;
+    if (b <= lo || a >= lo + span) {
+        return;
+    }
+    SDL_Renderer *r = ctx->renderer;
+    int x0 = frame_stats_ui_frameX(plot, lo, span, a < lo ? lo : a);
+    int x1 = frame_stats_ui_frameX(plot, lo, span, b > lo + span ? lo + span : b);
+    SDL_Rect box = { x0, plot.y, x1 - x0 > 1 ? x1 - x0 : 1, plot.h };
+    SDL_SetRenderDrawColor(r, 90, 170, 255, frame_stats_ui.looping ? 60 : 40);
+    SDL_RenderFillRect(r, &box);
+    SDL_SetRenderDrawColor(r, 90, 170, 255, 230);
+    if (a >= lo) {
+        SDL_RenderDrawLine(r, x0, plot.y, x0, plot.y + plot.h - 1);
+    }
+    if (b <= lo + span) {
+        SDL_RenderDrawLine(r, x1, plot.y, x1, plot.y + plot.h - 1);
+    }
+    if (label) {
+        char text[96];
+        snprintf(text, sizeof(text), "%s %llu-%llu (%llu)", frame_stats_ui.looping ? "looping" : "loop",
+                 (unsigned long long)frame_stats_ui.loopStart, (unsigned long long)frame_stats_ui.loopEnd,
+                 (unsigned long long)(frame_stats_ui.loopEnd - frame_stats_ui.loopStart + 1));
+        int tx = (a >= lo ? x0 : plot.x) + 3;
+        int th = frame_stats_ui_textHeight(ctx);
+        if (tx + frame_stats_ui_textWidth(ctx, text) > plot.x + plot.w) {
+            tx = plot.x + plot.w - frame_stats_ui_textWidth(ctx, text) - 3;
+        }
+        frame_stats_ui_text(ctx, text, tx, plot.y + plot.h - th - 8, (SDL_Color){ 140, 200, 255, 255 }, 0);
+    }
+}
+
+/* Keys while the mouse is over the chart window. */
+static int
+frame_stats_ui_handleKey(const e9ui_event_t *ev)
+{
+    SDL_Keycode key = ev->key.keysym.sym;
+    SDL_Keymod mods = ev->key.keysym.mod;
+    if (mods & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)) {
+        return 0;
+    }
+    int shift = (mods & KMOD_SHIFT) ? 1 : 0;
+    switch (key) {
+    case SDLK_LEFT:
+        frame_stats_ui_stepFrames(shift ? -8 : -1);
+        return 1;
+    case SDLK_RIGHT:
+        frame_stats_ui_stepFrames(shift ? 8 : 1);
+        return 1;
+    case SDLK_UP:
+    case SDLK_DOWN: {
+        int dir = key == SDLK_UP ? 1 : -1;
+        if (shift) {
+            frame_stats_ui_stepEpisode(dir);
+        } else {
+            frame_stats_ui_stepGameFrame(dir);
+        }
+        return 1;
+    }
+    case SDLK_i:
+    case SDLK_o: {
+        uint64_t now = debugger.frameCounter;
+        uint64_t start = frame_stats_ui.haveLoop ? frame_stats_ui.loopStart : now;
+        uint64_t end = frame_stats_ui.haveLoop ? frame_stats_ui.loopEnd : now;
+        if (key == SDLK_i) {
+            start = now;
+            if (end < start) {
+                end = start;
+            }
+        } else {
+            end = now;
+            if (start > end) {
+                start = end;
+            }
+        }
+        frame_stats_ui_setLoop(start, end);
+        return 1;
+    }
+    case SDLK_SPACE:
+        if (!frame_stats_ui.haveLoop) {
+            return 0;
+        }
+        (void)frame_stats_ui_playLoop(!frame_stats_ui.looping);
+        return 1;
+    case SDLK_BACKSPACE:
+    case SDLK_DELETE:
+        if (!frame_stats_ui.haveLoop) {
+            return 0;
+        }
+        frame_stats_ui_clearLoop();
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 /* Glass: the background alpha for this render. See-through only while glass is on, the window (floating,
  * not docked) overlaps the game picture and the mouse is not over it (title bar included). */
 static int
@@ -989,9 +1325,12 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
     if (plot.w > FRAME_STATS_UI_MAX_COLUMNS) {
         plot.w = FRAME_STATS_UI_MAX_COLUMNS;
     }
-    frame_stats_ui_drawToolbar(ctx, (SDL_Rect){ plot.x, toolbarY, plot.w, th }, toolbarY);
-    frame_stats_ui_text(ctx, "bus use %", area.x + pad, toolbarY, dim, 0);
-    frame_stats_ui_text(ctx, "game fps", area.x + area.w - pad, toolbarY, dim, 1);
+    /* the axis titles at the ends of the toolbar row, the buttons between them */
+    int busW = frame_stats_ui_text(ctx, "bus use %", area.x + pad, toolbarY, dim, 0);
+    int fpsW = frame_stats_ui_text(ctx, "game fps", area.x + area.w - pad, toolbarY, dim, 1);
+    int barX0 = area.x + pad + busW + pad;
+    int barX1 = area.x + area.w - pad - fpsW - pad;
+    frame_stats_ui_drawToolbar(ctx, (SDL_Rect){ barX0, toolbarY, barX1 > barX0 ? barX1 - barX0 : 0, th }, toolbarY);
 
     uint64_t dlo = 0, dhi = 0;
     frame_stats_ui.haveData = frame_stats_range(&dlo, &dhi);
@@ -1142,6 +1481,7 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
     }
     frame_stats_ui_drawMarkers(ctx, plot, lo, span);
     frame_stats_ui_drawSelected(r, plot, lo, span);
+    frame_stats_ui_drawLoop(ctx, plot, lo, span, 1);
     /* now */
     uint64_t now = debugger.frameCounter;
     if (now >= lo && now <= hi) {
@@ -1150,8 +1490,12 @@ frame_stats_ui_render(e9ui_component_t *self, e9ui_context_t *ctx)
         SDL_RenderDrawLine(r, x, plot.y, x, plot.y + plot.h - 1);
     }
     SDL_RenderSetClipRect(r, NULL);
-    SDL_SetRenderDrawColor(r, 255, 255, 255, 90);
     SDL_Rect frame = { plot.x, plot.y, plot.w, plot.h };
+    if (e9ui_getFocus(ctx) == self) {
+        SDL_SetRenderDrawColor(r, 80, 230, 255, 200);   /* has the keys */
+    } else {
+        SDL_SetRenderDrawColor(r, 255, 255, 255, 90);
+    }
     SDL_RenderDrawRect(r, &frame);
 
     frame_stats_ui_drawOverview(ctx, ov, videoFps);
@@ -1319,6 +1663,9 @@ frame_stats_ui_pressButton(int i)
     case FRAME_STATS_UI_BTN_EXPORT:
         frame_stats_ui_export();
         break;
+    case FRAME_STATS_UI_BTN_LOOP:
+        (void)frame_stats_ui_playLoop(!frame_stats_ui.looping);
+        break;
     default:
         break;
     }
@@ -1361,9 +1708,16 @@ frame_stats_ui_handleWheel(e9ui_context_t *ctx, const e9ui_event_t *ev)
 static int
 frame_stats_ui_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_event_t *ev)
 {
-    (void)self;
     if (ev->type == SDL_MOUSEWHEEL) {
         return frame_stats_ui_handleWheel(ctx, ev);
+    }
+    if (ev->type == SDL_KEYDOWN) {
+        /* only with the keyboard focus (a click in the chart window, floating or docked), so a focused
+         * console or memory view keeps its keys; the global hotkeys run first and use none of these */
+        if (e9ui_getFocus(ctx) != self || !frame_stats_ui.haveData) {
+            return 0;
+        }
+        return frame_stats_ui_handleKey(ev);
     }
     int x, y;
     if (ev->type == SDL_MOUSEMOTION) {
@@ -1391,6 +1745,11 @@ frame_stats_ui_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9
     }
 
     if (ev->type == SDL_MOUSEBUTTONDOWN) {
+        SDL_Rect body = { self->bounds.x, self->bounds.y, self->bounds.w, self->bounds.h };
+        if (ev->button.button == SDL_BUTTON_LEFT && SDL_PointInRect(&pt, &body)) {
+            e9ui_setFocus(ctx, self);   /* the keys come here until something else is clicked */
+            ctx->focusClickHandled = 1;
+        }
         if (ev->button.button == SDL_BUTTON_LEFT) {
             if (frame_stats_ui.hoverButton >= 0) {
                 frame_stats_ui_pressButton(frame_stats_ui.hoverButton);
@@ -1401,6 +1760,14 @@ frame_stats_ui_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9
                     frame_stats_ui_series[i].visible = !frame_stats_ui_series[i].visible;
                     return 1;
                 }
+            }
+            if (inPlot && (SDL_GetModState() & KMOD_SHIFT) && frame_stats_ui.haveData) {
+                /* Shift+drag: mark the loop range */
+                frame_stats_ui.drag = FRAME_STATS_UI_DRAG_SELECT;
+                frame_stats_ui.dragX = x;
+                frame_stats_ui.dragMoved = 0;
+                frame_stats_ui.selectAnchor = frame_stats_ui_plotFrame(x);
+                return 1;
             }
             if (inPlot) {
                 frame_stats_ui.drag = FRAME_STATS_UI_DRAG_SEEK;
@@ -1423,6 +1790,7 @@ frame_stats_ui_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9
             return 0;
         }
         if (ev->button.button == SDL_BUTTON_RIGHT && inPlot && frame_stats_ui.haveData) {
+            e9ui_menu_claimRightClick();   /* the chart: right-drag pans, a right click opens MORE DETAIL */
             frame_stats_ui.drag = FRAME_STATS_UI_DRAG_PAN;
             frame_stats_ui.dragX = x;
             frame_stats_ui.dragViewLo = (double)frame_stats_ui.lo;
@@ -1440,6 +1808,15 @@ frame_stats_ui_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9
         case FRAME_STATS_UI_DRAG_OVERVIEW:
             frame_stats_ui_overviewMove(x);
             return 1;
+        case FRAME_STATS_UI_DRAG_SELECT:
+            if (abs(x - frame_stats_ui.dragX) > 2) {
+                frame_stats_ui.dragMoved = 1;
+            }
+            if (frame_stats_ui.dragMoved) {
+                frame_stats_ui.looping = 0;
+                frame_stats_ui_setLoop(frame_stats_ui.selectAnchor, frame_stats_ui_plotFrame(x));
+            }
+            return 1;
         case FRAME_STATS_UI_DRAG_PAN:
             if (abs(x - frame_stats_ui.dragX) > 3) {
                 frame_stats_ui.dragMoved = 1;
@@ -1454,6 +1831,9 @@ frame_stats_ui_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9
         }
     }
     if (ev->type == SDL_MOUSEBUTTONUP && frame_stats_ui.drag != FRAME_STATS_UI_DRAG_NONE) {
+        if (frame_stats_ui.drag == FRAME_STATS_UI_DRAG_SELECT && !frame_stats_ui.dragMoved) {
+            frame_stats_ui_clearLoop();   /* Shift+click without a drag: no range */
+        }
         if (frame_stats_ui.drag == FRAME_STATS_UI_DRAG_PAN && !frame_stats_ui.dragMoved) {
             /* a right-click, not a pan: More detail on the slowdown episode under the pointer */
             uint64_t f = frame_stats_ui_plotFrame(frame_stats_ui.dragX);
@@ -1495,6 +1875,77 @@ frame_stats_ui_closeRequested(e9ui_window_t *window, void *user)
     frame_stats_ui_close();
 }
 
+/* The window's own options on the right-click menu (context_menu.c). */
+static void
+frame_stats_ui_menuLines(void *user, int arg)
+{
+    (void)user;
+    (void)arg;
+    frame_stats_ui.lines = !frame_stats_ui.lines;
+}
+
+static void
+frame_stats_ui_menuLive(void *user, int arg)
+{
+    (void)user;
+    (void)arg;
+    frame_stats_ui_live();
+}
+
+static void
+frame_stats_ui_fillMenu(struct e9ui_menu *menu, void *user)
+{
+    (void)user;
+    int paused = frame_stats_ui_isPaused();
+    context_menu_addCommand(menu, paused ? "Record (clears stats and history)" : "Pause recording", NULL, 0,
+                            paused ? "stats record" : "stats pause");
+    e9ui_menu_addItem(menu, "Follow the newest frame", NULL, frame_stats_ui.follow ? E9UI_MENU_CHECKED : 0,
+                      frame_stats_ui_menuLive, NULL, 0);
+    e9ui_menu_t *span = e9ui_menu_addSubmenu(menu, "Span", NULL, 0);
+    static const int spans[] = { 5, 10, 30, 60, 120 };
+    double now = frame_stats_ui_getSpan();
+    for (int i = 0; span && i < 5; i++) {
+        char label[16];
+        char line[32];
+        snprintf(label, sizeof(label), "%d s", spans[i]);
+        snprintf(line, sizeof(line), "stats span %d", spans[i]);
+        int on = now > spans[i] - 0.01 && now < spans[i] + 0.01;
+        context_menu_addCommand(span, label, NULL, on ? E9UI_MENU_CHECKED : 0, line);
+    }
+    if (span) {
+        context_menu_addCommand(span, "Everything", NULL, now <= 0.0 ? E9UI_MENU_CHECKED : 0, "stats span all");
+    }
+    e9ui_menu_addItem(menu, "Bus owners as lines", NULL, frame_stats_ui.lines ? E9UI_MENU_CHECKED : 0,
+                      frame_stats_ui_menuLines, NULL, 0);
+    int percent = 60;
+    int glass = frame_stats_ui_getGlass(&percent);
+    e9ui_menu_t *g = e9ui_menu_addSubmenu(menu, "Glass over the picture", glass ? "on" : "off", 0);
+    if (g) {
+        context_menu_addCommand(g, "On", NULL, glass ? E9UI_MENU_CHECKED : 0, glass ? "stats glass off" : "stats glass on");
+        e9ui_menu_addSeparator(g);
+        static const int amounts[] = { 30, 45, 60, 75, 90 };
+        for (int i = 0; i < 5; i++) {
+            char label[24];
+            char line[32];
+            snprintf(label, sizeof(label), "%d%% see-through", amounts[i]);
+            snprintf(line, sizeof(line), "stats glass %d", amounts[i]);
+            context_menu_addCommand(g, label, NULL, glass && percent == amounts[i] ? E9UI_MENU_CHECKED : 0, line);
+        }
+    }
+    e9ui_menu_t *lp = e9ui_menu_addSubmenu(menu, "Loop range", NULL, 0);
+    if (lp) {
+        context_menu_addCommand(lp, frame_stats_ui.looping ? "Stop loop" : "Play loop", "Space",
+                                frame_stats_ui.haveLoop ? 0 : E9UI_MENU_DISABLED,
+                                frame_stats_ui.looping ? "stats loop stop" : "stats loop play");
+        context_menu_addCommand(lp, "Start at this frame", "I", 0, "stats loop start");
+        context_menu_addCommand(lp, "End at this frame", "O", 0, "stats loop end");
+        context_menu_addCommand(lp, "Clear", "Del", frame_stats_ui.haveLoop ? 0 : E9UI_MENU_DISABLED, "stats loop off");
+    }
+    e9ui_menu_addSeparator(menu);
+    context_menu_addCommand(menu, "More detail (slowdowns)", NULL, 0, "stats slowdowns");
+    context_menu_addCommand(menu, "List slowdowns in the console", NULL, 0, "stats episodes");
+}
+
 int
 frame_stats_ui_open(void)
 {
@@ -1519,6 +1970,7 @@ frame_stats_ui_open(void)
     body->render = frame_stats_ui_render;
     body->handleEvent = frame_stats_ui_handleEvent;
     body->dtor = frame_stats_ui_dtor;
+    body->focusable = 1;   /* a click gives it the keys: arrows step, I/O mark the loop, Space plays it */
     int winW = e9ui->ctx.winW > 0 ? e9ui->ctx.winW : 1280;
     int winH = e9ui->ctx.winH > 0 ? e9ui->ctx.winH : 800;
     e9ui_rect_t rect = { winW / 6, winH / 5, winW * 2 / 3, winH / 2 };
@@ -1530,6 +1982,7 @@ frame_stats_ui_open(void)
         return 0;
     }
     frame_stats_ui.open = 1;
+    e9ui_windowSetMenuFiller(frame_stats_ui.host, frame_stats_ui_fillMenu, NULL);
     return 1;
 }
 
@@ -1540,6 +1993,7 @@ frame_stats_ui_close(void)
         return;
     }
     frame_stats_ui.open = 0;
+    frame_stats_ui.looping = 0;
     frame_stats_ui.hover = 0;
     frame_stats_ui.drag = FRAME_STATS_UI_DRAG_NONE;
     frame_stats_ui.hoverButton = -1;

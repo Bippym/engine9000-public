@@ -6,6 +6,7 @@
  * GNU General Public License version 2; see COPYING for license details.
  */
 
+#include "e9ui_menu.h"
 #include "frame_stats_calls_ui.h"
 
 #include <math.h>
@@ -579,6 +580,7 @@ fscu_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_event_t
             fscu_selectNode(s->node);
             fscu.selectedSpan = s;
             if (ev->button.button == SDL_BUTTON_RIGHT) {
+                e9ui_menu_claimRightClick();
                 fscu_goToCode(fscu.calls.nodes[s->node].fn);
             }
             return 1;
@@ -594,6 +596,7 @@ fscu_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_event_t
         if (fscu.view == FSCU_VIEW_TREE) {
             fscu_selectNode(idx);
             if (ev->button.button == SDL_BUTTON_RIGHT) {
+                e9ui_menu_claimRightClick();
                 fscu_goToCode(fscu.calls.nodes[idx].fn);
             } else if (fscu.expanded && fscu.calls.nodes[idx].firstChild >= 0) {
                 fscu.expanded[idx] = !fscu.expanded[idx];
@@ -608,6 +611,7 @@ fscu_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_event_t
             }
             fscu_selectNode(best);
             if (ev->button.button == SDL_BUTTON_RIGHT) {
+                e9ui_menu_claimRightClick();
                 fscu_goToCode(idx);
             }
         }

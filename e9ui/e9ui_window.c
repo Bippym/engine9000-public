@@ -59,6 +59,8 @@ struct e9ui_window
     int closeOnEscape;
     int backgroundAlpha;    /* 0-255: the frame's body fill (255, opaque, unless set) */
     SDL_Rect backgroundArea;    /* where backgroundAlpha applies (w 0: the whole frame) */
+    e9ui_window_menu_fn menuFill;   /* adds the window's own options to the right-click menu */
+    void *menuUser;
 };
 
 /* told when an overlay window opens or closes (the dock uses it to take tool windows in) */
@@ -1573,6 +1575,25 @@ e9ui_windowGetBody(const e9ui_window_t *window)
 }
 
 void
+e9ui_windowSetMenuFiller(e9ui_window_t *window, e9ui_window_menu_fn fn, void *user)
+{
+    if (window) {
+        window->menuFill = fn;
+        window->menuUser = user;
+    }
+}
+
+int
+e9ui_windowFillMenu(e9ui_window_t *window, struct e9ui_menu *menu)
+{
+    if (!window || !window->menuFill || !menu) {
+        return 0;
+    }
+    window->menuFill(menu, window->menuUser);
+    return 1;
+}
+
+void
 e9ui_windowSetBackgroundAlpha(e9ui_window_t *window, int alpha, const SDL_Rect *area)
 {
     if (window) {
@@ -1622,6 +1643,51 @@ e9ui_windowSetHidden(e9ui_window_t *window, int hidden)
     if (window && window->windowComp) {
         e9ui_setHidden(window->windowComp, hidden ? 1 : 0);
     }
+}
+
+e9ui_window_t *
+e9ui_windowAt(int x, int y)
+{
+    e9ui_component_t *hostRoot = e9ui_getOverlayHost();
+    if (!hostRoot) {
+        return NULL;
+    }
+    e9ui_child_reverse_iterator iter;
+    if (!e9ui_child_iterateChildrenReverse(hostRoot, &iter)) {
+        return NULL;
+    }
+    for (e9ui_child_reverse_iterator *it = e9ui_child_iteratePrev(&iter); it; it = e9ui_child_iteratePrev(&iter)) {
+        e9ui_component_t *c = it->child;
+        if (!c || !c->state || !c->name || strcmp(c->name, "e9ui_window_overlay") != 0 || e9ui_getHidden(c)) {
+            continue;
+        }
+        e9ui_window_overlay_state_t *st = (e9ui_window_overlay_state_t *)c->state;
+        if (x >= st->rect.x && y >= st->rect.y && x < st->rect.x + st->rect.w && y < st->rect.y + st->rect.h) {
+            return st->owner;
+        }
+    }
+    return NULL;
+}
+
+void
+e9ui_windowRaise(e9ui_window_t *window)
+{
+    if (window && window->windowComp) {
+        e9ui_window_overlayRaiseToFront(window->windowComp);
+    }
+}
+
+void
+e9ui_windowBringOnScreen(e9ui_window_t *window, e9ui_context_t *ctx)
+{
+    if (!window || !window->windowComp || !window->windowComp->state || !ctx) {
+        return;
+    }
+    e9ui_window_overlay_state_t *st = (e9ui_window_overlay_state_t *)window->windowComp->state;
+    int minW = st->minWidthPx > 0 ? st->minWidthPx : e9ui_scale_px(ctx, 120);
+    int minH = st->minHeightPx > 0 ? st->minHeightPx : e9ui_scale_px(ctx, 80);
+    e9ui_window_overlayClampRectToBounds(&st->rect, ctx, minW, minH);
+    e9ui_window_overlayRaiseToFront(window->windowComp);
 }
 
 void

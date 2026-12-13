@@ -28,6 +28,7 @@
 #include "hotkeys.h"
 #include "help.h"
 #include "file.h"
+#include "e9ui_menu.h"
 #include "e9ui_theme.h"
 #include "ui_test.h"
 #include "e9ui_text_cache.h"
@@ -2569,6 +2570,7 @@ e9ui_renderFrame(void)
   }
 
   e9ui_renderTooltipOverlay();
+  e9ui_menu_render(&e9ui->ctx);
 
   uint64_t uiFrameId = e9ui_getNextUiFrameId(&e9ui->ctx);
   (void)e9ui_captureUiFrame(&e9ui->ctx, uiFrameId, e9ui->ctx.renderer);
@@ -2618,6 +2620,7 @@ e9ui_renderFrameNoLayout(void)
   }
 
   e9ui_renderTooltipOverlay();
+  e9ui_menu_render(&e9ui->ctx);
 
   SDL_RenderPresent(e9ui->ctx.renderer);
 
@@ -2656,6 +2659,7 @@ e9ui_renderFrameNoLayoutNoPresent(void)
   }
 
   e9ui_renderTooltipOverlay();
+  e9ui_menu_render(&e9ui->ctx);
 
   e9ui->glCompositeCapture = 0;
   
@@ -2689,6 +2693,7 @@ e9ui_renderFrameNoLayoutNoPresentNoClear(void)
   }
 
   e9ui_renderTooltipOverlay();
+  e9ui_menu_render(&e9ui->ctx);
 }
 
 void
@@ -2915,6 +2920,10 @@ e9ui_processEvents(void)
         if (e9ui->ctx.window) {
             mainWindowId = SDL_GetWindowID(e9ui->ctx.window);
         }
+        if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP || ev.type == SDL_TEXTINPUT) &&
+            e9ui_menu_handleEvent(&e9ui->ctx, &ev)) {
+            continue;   /* an open menu takes the keys */
+        }
         if (evWindowId == mainWindowId && e9ui->ctx.handleHostEvent &&
             e9ui->ctx.handleHostEvent(&e9ui->ctx, &ev)) {
             continue;
@@ -2959,6 +2968,9 @@ e9ui_processEvents(void)
             e9ui->ctx.mouseY = scaledY;
             e9ui->mouseX = scaledX;
             e9ui->mouseY = scaledY;
+            if (e9ui_menu_handleEvent(&e9ui->ctx, &ev)) {
+                continue;   /* an open menu takes the mouse */
+            }
             if (e9ui_dispatchCapturedPointerEvent(&e9ui->ctx, &ev)) {
                 continue;
             }
@@ -2978,6 +2990,9 @@ e9ui_processEvents(void)
             e9ui->ctx.mouseY = scaledY;
             e9ui->mouseX = scaledX;
             e9ui->mouseY = scaledY;
+            if (e9ui_menu_handleEvent(&e9ui->ctx, &ev)) {
+                continue;   /* an open menu takes the mouse */
+            }
             if (e9ui_dispatchCapturedPointerEvent(&e9ui->ctx, &ev)) {
                 continue;
             }
@@ -3003,6 +3018,9 @@ e9ui_processEvents(void)
             e9ui->ctx.mouseY = scaledY;
             e9ui->mouseX = scaledX;
             e9ui->mouseY = scaledY;
+            if (e9ui_menu_handleEvent(&e9ui->ctx, &ev)) {
+                continue;   /* an open menu takes the mouse */
+            }
             if (e9ui_dispatchCapturedPointerEvent(&e9ui->ctx, &ev)) {
                 continue;
             }
@@ -3158,7 +3176,14 @@ e9ui_processEvents(void)
             continue;
         }
         // For mouse and other events, bubble through tree for hit-testing and focus updates
+        int rightPress = ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_RIGHT;
+        if (rightPress) {
+            e9ui_menu_rightClickBegin();
+        }
         (void)e9ui_sceneProcessEvent(&ev);
+        if (rightPress) {
+            e9ui_menu_rightClickEnd(&e9ui->ctx, ev.button.x, ev.button.y);   /* the menu, unless a component used it */
+        }
         if (ev.type == SDL_MOUSEMOTION ||
             ev.type == SDL_MOUSEBUTTONDOWN ||
             ev.type == SDL_MOUSEBUTTONUP) {

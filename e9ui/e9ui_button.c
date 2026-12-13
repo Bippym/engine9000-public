@@ -1031,3 +1031,21 @@ e9ui_button_setIconAsset(e9ui_component_t *btn, const char *rel_asset_png)
     st->iconH = s->h;
     SDL_FreeSurface(s);
 }
+
+const char *
+e9ui_button_getLabel(e9ui_component_t *btn)
+{
+    e9ui_button_state_t *st = btn && btn->name && strcmp(btn->name, "e9ui_button") == 0 ? (e9ui_button_state_t *)btn->state : NULL;
+    return st ? st->label : NULL;
+}
+
+int
+e9ui_button_click(e9ui_component_t *btn, e9ui_context_t *ctx)
+{
+    e9ui_button_state_t *st = btn && btn->name && strcmp(btn->name, "e9ui_button") == 0 ? (e9ui_button_state_t *)btn->state : NULL;
+    if (!st || !st->onClick || e9ui_getHidden(btn) || btn->disabled) {
+        return 0;
+    }
+    st->onClick(ctx, st->user);
+    return 1;
+}

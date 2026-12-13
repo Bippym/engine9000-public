@@ -24,6 +24,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "context_menu.h"
+#include "e9ui_menu.h"
 #include "alloc.h"
 #include "amiga_custom_ui.h"
 #include "amiga_sprites_ui.h"
@@ -1219,6 +1221,7 @@ amiga_sprites_ui_bodyHandleEvent(e9ui_component_t *self, e9ui_context_t *ctx, co
         SDL_Point p = { ev->button.x, ev->button.y };
         for (int i = 0; i < st->hitCount; i++) {
             if (SDL_PointInRect(&p, &st->hits[i].rect)) {
+                e9ui_menu_claimRightClick();   /* a card: its own right-click (PNG) */
                 char path[PATH_MAX];
                 char err[256];
                 amiga_sprites_ui_defaultPngPath(st->frame, st->hits[i].index, path, sizeof(path));
@@ -1361,6 +1364,41 @@ amiga_sprites_ui_saveRect(void)
     }
 }
 
+/* The window's own options on the right-click menu (context_menu.c). */
+static void
+amiga_sprites_ui_fillMenu(struct e9ui_menu *menu, void *user)
+{
+    (void)user;
+    amiga_sprites_ui_state_t *st = &amiga_sprites_ui;
+    e9ui_menu_t *zoom = e9ui_menu_addSubmenu(menu, "Zoom", NULL, 0);
+    static const int zooms[] = { 0, 1, 2, 4, 8 };
+    for (int i = 0; zoom && i < 5; i++) {
+        char label[16];
+        char line[32];
+        snprintf(label, sizeof(label), zooms[i] ? "%dx" : "Fit", zooms[i]);
+        snprintf(line, sizeof(line), zooms[i] ? "sprites zoom %d" : "sprites zoom fit", zooms[i]);
+        context_menu_addCommand(zoom, label, NULL, st->zoom == zooms[i] ? E9UI_MENU_CHECKED : 0, line);
+    }
+    context_menu_addCommand(menu, "Pause", NULL, st->paused ? E9UI_MENU_CHECKED : 0,
+                            st->paused ? "sprites live" : "sprites pause");
+    e9ui_menu_t *show = e9ui_menu_addSubmenu(menu, "Channels in the picture", NULL, 0);
+    e9ui_menu_t *solo = e9ui_menu_addSubmenu(menu, "Solo channel", NULL, 0);
+    for (int ch = 0; ch < AMIGA_SPRITES_UI_CHANNELS; ch++) {
+        char label[16];
+        char line[32];
+        int on = amiga_custom_ui_getSpriteChannelEnabled(ch);
+        snprintf(label, sizeof(label), "Sprite %d", ch);
+        snprintf(line, sizeof(line), "sprites %s %d", on ? "hide" : "show", ch);
+        context_menu_addCommand(show, label, NULL, on ? E9UI_MENU_CHECKED : 0, line);
+        snprintf(line, sizeof(line), "sprites solo %d", ch);
+        context_menu_addCommand(solo, label, NULL, 0, line);
+    }
+    if (show) {
+        e9ui_menu_addSeparator(show);
+        context_menu_addCommand(show, "Show all", NULL, 0, "sprites all");
+    }
+}
+
 void
 amiga_sprites_ui_toggle(void)
 {
@@ -1388,6 +1426,7 @@ amiga_sprites_ui_toggle(void)
         e9ui_rect_t rect = e9ui_windowResolveStateOpenRect(&e9ui->ctx, def, &st->windowState);
         e9ui_windowOpen(st->windowState.windowHost, "SPRITES", rect, st->body, amiga_sprites_ui_windowCloseRequested,
                         NULL, &e9ui->ctx);
+        e9ui_windowSetMenuFiller(st->windowState.windowHost, amiga_sprites_ui_fillMenu, NULL);
         st->windowState.open = 1;
         st->hasFrame = 0;
         st->atlasValid = 0;

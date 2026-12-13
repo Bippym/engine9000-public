@@ -85,3 +85,25 @@ typedef void (*e9ui_dock_menu_extra_action_fn)(const char *panelId);
 
 void
 e9ui_dock_setMenuExtra(e9ui_dock_menu_extra_label_fn label, e9ui_dock_menu_extra_action_fn action);
+
+/* For an app's own right-click menu (e9ui_menu; when one is set the dock opens none of its own). */
+
+/* The panel under (x, y): a floating panel or tool window on top, a tab, or a group's front panel; -1: none. */
+int
+e9ui_dock_panelAt(e9ui_component_t *dock, int x, int y);
+
+/* The extra item's label for a panel (NULL: none), and running it. */
+const char *
+e9ui_dock_menuExtraFor(const char *panelId);
+
+/* A tool window panel's open window (docked or not); NULL for other panels or a closed one. */
+struct e9ui_window *
+e9ui_dock_panelWindow(e9ui_component_t *dock, int index);
+
+void
+e9ui_dock_runMenuExtra(const char *panelId);
+
+/* Show a panel where it is: a floating one or tool window raised and brought back on screen, a docked or hidden
+ * one shown with its tab in front. 0 for an unknown id. */
+int
+e9ui_dock_locatePanel(e9ui_component_t *dock, e9ui_context_t *ctx, const char *id);

@@ -2691,6 +2691,12 @@ emu_ami_createOverlays(e9ui_component_t* comp, e9ui_component_t* button_stack)
         e9ui_setFocusTarget(btnSystem, comp);
         e9ui_child_add(button_stack, btnSystem, alloc_strdup("amiga_system_ui"));
     }
+
+    e9ui_component_t *btnStats = frame_stats_ui_makeButton(comp);   /* frame statistics: pulses red while recording */
+    if (btnStats) {
+        e9ui_button_setMini(btnStats, 1);
+        e9ui_child_add(button_stack, btnStats, alloc_strdup("frame_stats"));
+    }
 }
 
 static void

@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "debug.h"
+#include "debugger.h"
 #include "frame_stats.h"
 #include "frame_stats_blits.h"
 #include "frame_stats_phases.h"
@@ -544,6 +545,53 @@ console_cmd_stats_command(int argc, char **argv)
             debug_printf("stats: glass %s (%d%% of the picture shows through while the window is over it and the mouse is not)",
                          on ? "on" : "off", pct);
             return 1;
+        } else if (strcmp(argv[1], "loop") == 0) {
+            uint64_t now = debugger.frameCounter, a = 0, b = 0;
+            int playing = 0;
+            int have = frame_stats_ui_getLoop(&a, &b, &playing);
+            if (argc >= 3) {
+                const char *w = argv[2];
+                if (strcmp(w, "play") == 0 || strcmp(w, "stop") == 0) {
+                    if (!frame_stats_ui_playLoop(strcmp(w, "play") == 0)) {
+                        return 0;
+                    }
+                } else if (strcmp(w, "off") == 0 || strcmp(w, "clear") == 0) {
+                    frame_stats_ui_clearLoop();
+                } else if (strcmp(w, "start") == 0) {
+                    frame_stats_ui_setLoop(now, have && b > now ? b : now);
+                } else if (strcmp(w, "end") == 0) {
+                    frame_stats_ui_setLoop(have && a < now ? a : now, now);
+                } else {
+                    char *end = NULL;
+                    unsigned long long from = strtoull(w, &end, 10);
+                    unsigned long long to = 0;
+                    int ok = end && end != w;
+                    if (ok && *end == '-') {
+                        char *e2 = NULL;
+                        to = strtoull(end + 1, &e2, 10);
+                        ok = e2 && e2 != end + 1 && !*e2;
+                    } else if (ok && !*end && argc >= 4) {
+                        char *e2 = NULL;
+                        to = strtoull(argv[3], &e2, 10);
+                        ok = e2 && e2 != argv[3] && !*e2;
+                    } else {
+                        ok = 0;
+                    }
+                    if (!ok) {
+                        debug_error("stats: usage: stats loop [<from> <to>|<from>-<to>|start|end|play|stop|off]");
+                        return 0;
+                    }
+                    frame_stats_ui_setLoop((uint64_t)from, (uint64_t)to);
+                }
+                have = frame_stats_ui_getLoop(&a, &b, &playing);
+            }
+            if (have) {
+                debug_printf("stats: loop %llu-%llu (%llu frames)%s", (unsigned long long)a, (unsigned long long)b,
+                             (unsigned long long)(b - a + 1), playing ? ", playing" : "");
+            } else {
+                debug_printf("stats: no loop range (Shift+drag in the chart, I/O keys, or stats loop <from> <to>)");
+            }
+            return 1;
         } else if (strcmp(argv[1], "span") == 0) {
             if (argc >= 3) {
                 char *end = NULL;
@@ -655,7 +703,7 @@ console_cmd_stats_command(int argc, char **argv)
             }
             return 1;
         } else {
-            debug_error("stats: usage: stats [on|off|clear|window|pause|record|span [seconds|all]|keep [seconds]|"
+            debug_error("stats: usage: stats [on|off|clear|window|pause|record|span [seconds|all]|keep [seconds]|loop [<from> <to>|play|stop|off]|"
                         "episodes [n]|profile <#>|blits <frame|from-to|#ep> [all]|phases [add|del|name|clear]|waterfall <frame|from-to|#ep>|calls <frame|from-to|#ep> [diff|flat]|export <file>|report <file> [shots=N] [profile=N]|markers [prefix|all]]");
             return 0;
         }

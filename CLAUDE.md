@@ -85,9 +85,11 @@ registers (MCP `e9k_trace`); use it instead of repeated `e9k_step`.
 
 Frame statistics: `stats on` (per-frame Amiga DMA load by owner and game frame rate from displayed bitplane-buffer swaps, copper hash for games that never swap;
 a third to half slower; an unchanged picture is not a new game frame), `stats slow` lists the longest game frames (MCP `e9k_stats`). In the GUI, the Amiga's
-**Stats** button (main toolbar, Amiga only; pulses red while recording, also with the chart closed) or console
+**Stats** button (over the picture beside System, and the picture menu's Tools; pulses red while recording, also with the chart closed) or console
 `stats on` opens a floating chart window (bus owners stacked to the whole bus with a bus-busy line, or lines; game frame rate; slow game frames in red; legend toggles; click to seek; 10 s span that
-scrolls, `stats span`, Pause/Record button / `stats pause|record` (record clears stats and history), wheel zoom, Shift+wheel pan, overview strip; `stats keep` sets how much is kept; **Glass** button / `stats glass on|off|<10-90>` (off by default, saved as `comp.frame_stats_ui.glass`) makes the part of the window over the game picture see-through, solid again under the mouse: `e9ui_windowSetBackgroundAlpha` / `e9ui_windowFillSeeThrough`, picture rect from `emu_getVisibleVideoRect`). Slowdown log: `stats episodes` lists stretches slower than usual, each against the
+scrolls, `stats span`, Pause/Record button / `stats pause|record` (record clears stats and history), wheel zoom, Shift+wheel pan, overview strip; `stats keep` sets how much is kept; keys once the window is clicked (keyboard focus, so docked too and never a focused console's; no hotkey uses them): Left/Right step 1 frame (Shift 8), Up/Down next/previous new
+game picture (Shift: slowdown episode), I/O or Shift+drag mark a loop range, **Loop**/Space plays it over and over
+(`stats loop`, `frame_stats_ui_loopPoll` in `runtime_runLoop`); **Glass** button / `stats glass on|off|<10-90>` (off by default, saved as `comp.frame_stats_ui.glass`) makes the part of the window over the game picture see-through, solid again under the mouse: `e9ui_windowSetBackgroundAlpha` / `e9ui_windowFillSeeThrough`, picture rect from `emu_getVisibleVideoRect`). Slowdown log: `stats episodes` lists stretches slower than usual, each against the
 frames around it (bus busier or not, owners and writes that changed, markers); the chart's **More detail** button,
 right-click on the chart or `stats slowdowns` opens the MORE DETAIL window (`frame_stats_profile_ui.c`): the episodes, a
 details pane for the selected one (fps, frames lost, bus and owners, blits, writes, interrupts, swap line, likely cause,
@@ -235,7 +237,21 @@ memory, register copies; the register itself at the PC); unknown a6 calls show `
 Docking: the main window's panes sit in an `e9ui_dock` (`e9ui/e9ui_dock.c`, built in `ui_build`): splits and tab groups
 over panels with short ids (reg, src, con, emu, stk, mem, brk, hot, chk, trn), saved per system as
 `comp.dock.layout.<system>.<n>`; the layout text is described in `e9ui_dock.h`. `emu` is fixed. Panels move by dragging
-their titlebar or tab; right-click one to float, dock, hide or show panels or reset. Floating panels are overlay windows
+their titlebar or tab. Right-click anywhere opens the app's menu (`e9ui/e9ui_menu.c`: submenus, ticks, keys, drawn above
+everything; `e9k-debugger/context_menu.c` fills it): the panel or tool window under the mouse (Docked/Floating/Hide, or
+Dock/Undock/Close, plus `e9ui_dock_setMenuExtra`'s item), View (every panel and tool window with where it is, and Locate:
+`e9ui_dock_locatePanel` raises a window and brings it back on screen), Reset layout, Settings, Core Options, Help. Places with
+their own right-click call `e9ui_menu_claimRightClick()` while handling the press (sprite cards, stats chart, PLANES callers,
+SYSTEM lines, MORE DETAIL and FRAME CALLS rows); on the picture the right button opens the menu, also with the mouse captured
+(the left button still captures). Over the picture the menu has Tools (every overlay button of that system, from
+`emu_listOverlayButtons`, pressed with `e9ui_button_click`), Pause/Run, Frame step/back, Save/Restore state, Screenshot to
+clipboard, Capture mouse, Full screen, Speed (0.1x-4x, Warp), Sound; toolbar actions by name through `ui_runAction`, key
+hints from `hotkeys_formatActionBindingDisplay`. The Menu hotkey (`context_menu`, Shift+F10) opens it at the mouse; while
+the Amiga has the mouse it lets the mouse go and opens it over the picture. A tool window's own options come first over it
+and in its View submenu: `e9ui_windowSetMenuFiller(win, fn, user)` after `e9ui_windowOpen`, items usually console lines
+(`context_menu_addCommand`) with ticks from the window's state (SPRITES zoom/pause/channels/solo, PLANES tab/zoom/pause/
+outline/by caller/planes/solo, SYSTEM tabs/track/break/reset/info, AUDIO channels heard, FRAME STATISTICS record/pause,
+follow, span, lines, glass and amount, More detail). Console `menu [x y]` lists it, `menu run <x> <y> View/Stack/Floating` picks an item. Floating panels are overlay windows
 whose body is a proxy (the panel stays the dock's child). Console `layout [reset|show|hide|float|dock <id>|set <text>]`.
 Tool windows (any `e9ui_window`: AUDIO, Stats, ...) dock as panels `w_<title>` (`layout dock w_frame_statistics`): the dock
 observes windows opening and closing (`e9ui_windowSetObserver`), hides a docked window and shows its body in a box; a

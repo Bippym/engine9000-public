@@ -59,3 +59,7 @@ hotkeys_cancelConfigModal(void);
 
 void
 hotkeys_shutdown(void);
+
+/* The emulator view full screen, or back (the fullscreen hotkey). */
+void
+hotkeys_toggleFullscreen(void);

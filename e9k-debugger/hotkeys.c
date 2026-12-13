@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "context_menu.h"
 #include "hotkeys.h"
 #include "e9ui.h"
 #include "e9ui_checkbox.h"
@@ -119,6 +120,7 @@ static const hotkeys_config_spec_t hotkeys_configSpecs[] = {
     { "hex_convert_inline", "In-place Hex Convert", SDLK_h, KMOD_CTRL },
     { "fullscreen", "Fullscreen", SDLK_RETURN, KMOD_ALT },
     { "mouse_release", "Capture/Release Mouse", SDLK_LALT, (SDL_Keymod)(KMOD_CTRL | KMOD_ALT) },
+    { "context_menu", "Menu", SDLK_F10, KMOD_SHIFT },
     { "prompt_focus", "Prompt Focus", SDLK_TAB, 0 },
     { "continue", "Continue", SDLK_c, KMOD_ALT },
     { "pause", "Pause", SDLK_p, KMOD_ALT },
@@ -2248,9 +2250,38 @@ hotkeys_dispatchHotkey(e9ui_context_t *ctx, const SDL_KeyboardEvent *kev)
     return 0;
 }
 
+void
+hotkeys_toggleFullscreen(void)
+{
+    if (e9ui->fullscreen) {
+        e9ui_clearFullscreenComponent();
+        return;
+    }
+    e9ui_component_t *geo_box = e9ui_findById(e9ui->root, "libretro_box");
+    if (geo_box) {
+        e9ui_setFullscreenComponent(geo_box);
+    } else {
+        e9ui_component_t *geo_view = e9ui_findById(e9ui->root, "geo_view");
+        if (geo_view) {
+            e9ui_setFullscreenComponent(geo_view);
+        }
+    }
+}
+
 int
 hotkeys_handleMouseCaptureKeydown(e9ui_context_t *ctx, const SDL_KeyboardEvent *kev)
 {
+    if (!kev->repeat && emu_mouseIsCaptured() && hotkeys_eventMatchesAction(kev, "context_menu")) {
+        /* the menu while the Amiga has the mouse: let the mouse go and open it over the picture */
+        SDL_Rect pic;
+        (void)emu_mouseCaptureRelease(ctx);
+        if (emu_getVisibleVideoRect(&pic)) {
+            context_menu_openAt(pic.x + pic.w / 2, pic.y + pic.h / 3);
+        } else {
+            context_menu_openAt(ctx->mouseX, ctx->mouseY);
+        }
+        return 1;
+    }
     if (hotkeys_eventMatchesAction(kev, "mouse_release")) {
         if (!kev->repeat && emu_mouseCaptureRelease(ctx)) {
             return 1;
@@ -2399,20 +2430,11 @@ hotkeys_handleKeydown(e9ui_context_t *ctx, const SDL_KeyboardEvent *kev)
         return 1;
     }
     if (kev->repeat == 0 && hotkeys_eventMatchesAction(kev, "fullscreen")) {
-        if (e9ui->fullscreen) {
-            e9ui_clearFullscreenComponent();
-        } else {
-            e9ui_component_t *geo_box = e9ui_findById(e9ui->root, "libretro_box");
-            if (geo_box) {
-                e9ui_setFullscreenComponent(geo_box);
-            } else {
-                e9ui_component_t *geo_view = e9ui_findById(e9ui->root, "geo_view");
-                if (geo_view) {
-                    e9ui_setFullscreenComponent(geo_view);
-                }
-            }
-        }
-      
+        hotkeys_toggleFullscreen();
+        return 1;
+    }
+    if (kev->repeat == 0 && hotkeys_eventMatchesAction(kev, "context_menu")) {
+        context_menu_openAt(ctx->mouseX, ctx->mouseY);
         return 1;
     }
     if (hotkeys_eventMatchesAction(kev, "checkpoint_prev") ||

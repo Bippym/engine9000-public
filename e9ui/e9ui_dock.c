@@ -26,6 +26,8 @@
 #include "e9ui.h"
 #include "e9ui_box.h"
 #include "e9ui_dock.h"
+#include "e9ui_menu.h"
+#include "e9ui_window.h"
 
 #define E9UI_DOCK_MAX_PANELS 64
 #define E9UI_DOCK_MAX_CHILDREN 16
@@ -1742,8 +1744,10 @@ e9ui_dock_proxyHandleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9
         if (h && e9ui_box_getTitlebarRects(h, ctx, &title, &fs) && e9ui_dock_inRect(&title, ev->button.x, ev->button.y) &&
             !(fs.w > 0 && e9ui_dock_inRect(&fs, ev->button.x, ev->button.y))) {
             if (ev->button.button == SDL_BUTTON_RIGHT) {
-                e9ui_dock_menuOpen(dock, ctx, ps->panel, ev->button.x, ev->button.y);
-                return 1;
+                if (!e9ui_menu_hasContextProvider()) {
+                    e9ui_dock_menuOpen(dock, ctx, ps->panel, ev->button.x, ev->button.y);
+                }
+                return 1;   /* the app's menu opens instead (e9ui_menu) */
             }
             if (ev->button.button == SDL_BUTTON_LEFT) {
                 st->pressPanel = ps->panel;
@@ -2553,8 +2557,10 @@ e9ui_dock_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_ev
         e9ui_dock_node_t *t = e9ui_dock_tabAt(st->root, ev->button.x, ev->button.y, &idx);
         int panel = t ? t->panel[idx] : e9ui_dock_titlebarAt(st, ctx, ev->button.x, ev->button.y);
         if (panel >= 0) {
-            e9ui_dock_menuOpen(self, ctx, panel, ev->button.x, ev->button.y);
-            return 1;
+            if (!e9ui_menu_hasContextProvider()) {
+                e9ui_dock_menuOpen(self, ctx, panel, ev->button.x, ev->button.y);
+            }
+            return 1;   /* the app's menu opens instead (e9ui_menu) */
         }
         return 0;
     }
@@ -3018,4 +3024,83 @@ e9ui_dock_floatPanel(e9ui_component_t *dock, const char *id, int floating)
     }
     e9ui_dock_changed(dock, NULL);
     return 1;
+}
+
+/* --- for an app's own menu (e9ui_menu) ---------------------------------------------------------------------- */
+
+int
+e9ui_dock_panelAt(e9ui_component_t *dock, int x, int y)
+{
+    if (!dock || !dock->state) {
+        return -1;
+    }
+    e9ui_dock_state_t *st = (e9ui_dock_state_t *)dock->state;
+    e9ui_window_t *w = e9ui_windowAt(x, y);
+    if (w) {
+        for (int i = 0; i < st->panelCount; i++) {
+            if (st->panel[i].win == w || st->panel[i].toolWin == w) {
+                return i;   /* a floating panel or tool window */
+            }
+        }
+        return -1;          /* another window over the dock */
+    }
+    int idx = -1;
+    e9ui_dock_node_t *t = e9ui_dock_tabAt(st->root, x, y, &idx);
+    if (t) {
+        return t->panel[idx];
+    }
+    e9ui_dock_node_t *g = e9ui_dock_groupAt(st->root, x, y);
+    if (g && g->count > 0 && g->active >= 0 && g->active < g->count) {
+        return g->panel[g->active];
+    }
+    return -1;
+}
+
+const char *
+e9ui_dock_menuExtraFor(const char *panelId)
+{
+    return e9ui_dock_menuExtraLabel && panelId ? e9ui_dock_menuExtraLabel(panelId) : NULL;
+}
+
+void
+e9ui_dock_runMenuExtra(const char *panelId)
+{
+    if (e9ui_dock_menuExtraAction && panelId) {
+        e9ui_dock_menuExtraAction(panelId);
+    }
+}
+
+int
+e9ui_dock_locatePanel(e9ui_component_t *dock, e9ui_context_t *ctx, const char *id)
+{
+    if (!dock || !dock->state || !id) {
+        return 0;
+    }
+    e9ui_dock_state_t *st = (e9ui_dock_state_t *)dock->state;
+    for (int i = 0; i < st->panelCount; i++) {
+        e9ui_dock_panel_t *p = &st->panel[i];
+        if (strcmp(p->id, id) != 0) {
+            continue;
+        }
+        if (p->floating && p->win) {
+            e9ui_windowBringOnScreen(p->win, ctx);
+            return 1;
+        }
+        if (p->tool && p->toolWin && !e9ui_dock_groupOf(st->root, i, NULL)) {
+            e9ui_windowBringOnScreen(p->toolWin, ctx);
+            return 1;
+        }
+        return e9ui_dock_showPanel(dock, id, 1);   /* docked or hidden: shown, its tab in front */
+    }
+    return 0;
+}
+
+e9ui_window_t *
+e9ui_dock_panelWindow(e9ui_component_t *dock, int index)
+{
+    if (!dock || !dock->state) {
+        return NULL;
+    }
+    e9ui_dock_state_t *st = (e9ui_dock_state_t *)dock->state;
+    return index >= 0 && index < st->panelCount && st->panel[index].tool ? st->panel[index].toolWin : NULL;
 }

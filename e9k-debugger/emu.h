@@ -55,6 +55,17 @@ emu_mouseCaptureStart(e9ui_context_t *ctx);
 int
 emu_mouseCaptureRelease(e9ui_context_t *ctx);
 
+/* The buttons over the picture (zoom, CRT and the system's own: DMA, Audio, Sprites...), in order; returns how many. */
+int
+emu_listOverlayButtons(e9ui_component_t **out, int max);
+
+/* The system can capture the mouse (Amiga); it is captured now. */
+int
+emu_mouseCaptureSupported(void);
+
+int
+emu_mouseIsCaptured(void);
+
 /* The on-screen part of the picture drawn in the last half second; 0 when none. */
 int
 emu_getVisibleVideoRect(SDL_Rect *out);

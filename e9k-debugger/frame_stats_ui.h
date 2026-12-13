@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <stdint.h>
 #include <stdio.h>
 
 /* A floating, resizable window with a line chart of the per-frame statistics: bus use by owner
@@ -75,3 +76,22 @@ frame_stats_ui_refreshButton(void);
  * also seek to its start (about a fifth of a second). Used by the MORE DETAIL window. */
 void
 frame_stats_ui_selectEpisode(int number, int seek);
+
+/* The loop range (frames start-end, inclusive; Shift+drag in the chart, or I and O): playing it seeks
+ * to its start and runs, and again each time the end is reached, until stopped, paused or a breakpoint. */
+void
+frame_stats_ui_setLoop(uint64_t start, uint64_t end);
+
+void
+frame_stats_ui_clearLoop(void);
+
+/* 1 with a range; start, end and playing may be NULL. */
+int
+frame_stats_ui_getLoop(uint64_t *start, uint64_t *end, int *playing);
+
+int
+frame_stats_ui_playLoop(int on);
+
+/* Once a main loop pass, after the emulated frames (runtime_runLoop). */
+void
+frame_stats_ui_loopPoll(void);

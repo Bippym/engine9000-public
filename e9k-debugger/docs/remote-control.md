@@ -240,7 +240,12 @@ sideways wheel, or dragging with the right button) pans. The `-` and `+` buttons
 20, 30 s, 1, 2, 5 min ...), `All` fits everything recorded, `Live` follows the newest frame again (scrolling back stops following; scrolling to the end resumes it). `stats span` sets the same from the console. Below the
 chart, an overview strip shows the whole recording (game frame rate and bus load) with a box for the part on
 the chart: drag the box, or click to move it there. A cyan bar along its bottom marks where the history can
-seek. `Pause` stops recording; the button turns into a red `Record`, which starts a fresh recording
+seek. Click anywhere in the window (floating or docked) to give it the keys (the chart's frame turns cyan);
+clicking another pane, such as the console, gives them back. Left/Right step one frame back or on (Shift: 8), Up/Down go to the next or
+previous frame where the game showed a new picture (Shift: the next or previous slowdown episode). Shift+drag
+in the chart, or I and O at the current frame, mark a loop range (blue); `Loop` or Space plays it over and over
+(it seeks to its start each time the end is reached) until stopped, paused or a breakpoint; Delete clears it.
+`stats loop [<from> <to>|<from>-<to>|start|end|play|stop|off]` does the same from the console. `Pause` stops recording; the button turns into a red `Record`, which starts a fresh recording
 (clearing the statistics and the history, so they cover only what follows). For example: `stats on`, `stats pause`,
 boot the game, then press `Record` when the part to test starts. How much is kept is `stats keep <seconds>` (112 bytes a frame: 11 minutes, the default, is 3.5 MB;
 an hour is 19 MB); it clears the statistics.
