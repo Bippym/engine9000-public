@@ -17,8 +17,7 @@ $env:MSYSTEM='MINGW64'; $env:CHERE_INVOKING='1'
 # switching, since a changed flag does not rebuild existing objects.
 ```
 
-Version (`version.c`): upstream's release (`assets/release_minor.txt` + 1) plus this fork's `VERSION_FORK` in `version.h`
-("Bippy v1.00"; raise it by hand with each set of features), the commit (-dirty: uncommitted changes; `version_git.h`, written by
+Version (`version.c`): the release (`assets/release_minor.txt` + 1), the commit (-dirty: uncommitted changes; `version_git.h`, written by
 the Makefile only when it changes) and the link date. Shown in the window title, the F1 Help footer, the console at start-up,
 `--version`, console `version` (also the core's version) and remote `status`.
 

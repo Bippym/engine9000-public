@@ -54,12 +54,6 @@ version_upstream(void)
 }
 
 const char *
-version_fork(void)
-{
-    return VERSION_FORK_NAME " v" VERSION_FORK;
-}
-
-const char *
 version_build(void)
 {
     static char text[64];
@@ -79,15 +73,13 @@ version_build(void)
 const char *
 version_short(void)
 {
-    static char text[64];
-    snprintf(text, sizeof(text), "%s + %s", version_upstream(), version_fork());
-    return text;
+    return version_upstream();
 }
 
 const char *
 version_full(void)
 {
     static char text[160];
-    snprintf(text, sizeof(text), "Version %s | %s (%s)", version_upstream(), version_fork(), version_build());
+    snprintf(text, sizeof(text), "Version %s (%s)", version_upstream(), version_build());
     return text;
 }

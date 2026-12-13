@@ -579,10 +579,8 @@ shown as they last were before the takeover. **Track from boot** follows the OS 
 ## Which build this is
 
 `version.c`: the window title, F1 Help footer, console start-up line, `--version`, console `version` and remote `status`
-show upstream's version (from `assets/release_minor.txt`, as the help did) plus this fork's own (`VERSION_FORK` in
-`version.h`, "Bippy v1.00"), the commit (`-dirty` when built with uncommitted changes) and the build date. The Makefile
-writes `version_git.h` only when the commit changes, so an unchanged tree does not rebuild. On merging, the fork version
-can go or become whatever upstream prefers.
+show the version (from `assets/release_minor.txt`, as the help did), the commit (`-dirty` when built with uncommitted changes) and the build date. The Makefile
+writes `version_git.h` only when the commit changes, so an unchanged tree does not rebuild.
 
 ## Small fixes found along the way
 

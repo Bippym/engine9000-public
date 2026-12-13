@@ -37,7 +37,7 @@ meantime are queued and handled afterwards.
 |---|---|
 | `ping` | Check the connection. |
 | `help` | List commands. |
-| `status` | `core_loaded`, `paused`, `frame`, `pc`, `rom`, `core`, `width`, `height`, `version` (which build: upstream and fork versions, commit, build date), `core_version` (the core's own). |
+| `status` | `core_loaded`, `paused`, `frame`, `pc`, `rom`, `core`, `width`, `height`, `version` (which build: version, commit, build date), `core_version` (the core's own). |
 | `console <line>` | Run any debugger console command (`break`, `step`, `next`, `finish`, `stepi`, `print`, `watch`, `protect`, `symbols`, ...). The rest of the line is passed verbatim. |
 | `pause` / `resume` | Pause or resume emulation (`continue` is an alias of `resume`). |
 | `wait [timeoutMs]` | Return once emulation is paused, for example after a breakpoint or a step. `reason` is `paused` or `timeout`. The default timeout is 10000 ms. |
