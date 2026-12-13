@@ -275,6 +275,65 @@ tools in `tools/e9k_mcp.py` if it should be one, and this file. `tools/e9k_remot
 shared Python library (send, launch, stop). After changing the MCP server, sessions need a
 restart (or `/mcp` reconnect) to pick it up.
 
+## Using e9k from an LLM (the e9k MCP server)
+
+This section is written for a model driving e9k through MCP; it can be given to one on its own.
+
+**What e9k is:** a debugger around emulators of the Amiga (68000-68040, OCS/ECS/AGA), Neo Geo (68000 + Z80) and
+Mega Drive. Through the `e9k_*` tools a model can start a game, look at the screen, play it, stop it anywhere, read
+and change memory and registers, debug at source level, go back in time, and measure why a game slows down.
+
+**Setup:** build with `E9K_ENABLE_REMOTE=1` (without it no tool can connect), then register the server once:
+`claude mcp add --scope user e9k -e E9K_SYSTEM_DIR=<kickstart/bios folder> -- python <repo>/tools/e9k_mcp.py`.
+Optional env: `E9K_DEBUGGER_EXE` (which exe), `E9K_REMOTE_PORT` (default 9000), `E9K_EXTRA_ARGS`. Restart the MCP
+session after changing `e9k_mcp.py`.
+
+**Ground rules:**
+- Start with `e9k_launch` and end with `e9k_stop`. A launch gets its own settings file and copies of floppy images,
+  so the user's settings and disks are not touched (`shared_config`/`original_disks` change that; ask first). Hard
+  drive folders and HDFs run in place: say so if a game may write to them.
+- If launch says the port is taken, the user's own e9k probably has its Remote button on: pass another `port`
+  to every call, never stop the user's instance.
+- Time is in frames: 50 a second on a PAL Amiga, 60 on NTSC and the Mega Drive. Let a game boot with
+  `e9k_run action=frames` (an Amiga floppy often needs 500-1500 frames) and check with `e9k_screenshot`.
+- Addresses: decimal, `0x`/`$` hex, or symbols (`main`, `Name+0x10`, `module:Name`, `file.c:123`) once debug info or a
+  module is loaded. After a stop, a seek or a step the machine is paused: `e9k_run action=resume` (or frames) goes on.
+- Prefer the specific tools; `e9k_console` runs any console command (`help` lists them) and `e9k_command` sends a raw
+  protocol line (`e9k-debugger/docs/remote-control.md`) for anything else.
+
+**Tools:**
+
+| Tool | Use it to |
+|---|---|
+| `e9k_launch` | start a game: `system` amiga/neogeo/megadrive, `uae` or `rom`; `hunk`/`elf` + `source_dir` + `toolchain_prefix` for source debugging; `modules` to name relocated Amiga code; `history`, `headless`, `audio`, `args` |
+| `e9k_status`, `e9k_stop` | state (loaded, paused, frame, PC) / quit |
+| `e9k_screenshot` | see the picture (PNG; `path` keeps a copy) |
+| `e9k_run` | `frames` N, `wait` until stopped, `pause`, `resume` |
+| `e9k_input` | play: `click`, `mouse_move`, `mouse_button`, `key`, `joypad` (RetroPad names), held for `frames` |
+| `e9k_regs`, `e9k_read`, `e9k_write`, `e9k_disasm` | raw CPU state, memory, code (Amiga disasm lines name hardware registers and library calls) |
+| `e9k_breakpoint` | add/remove/list/clear breakpoints (address, symbol, file:line) |
+| `e9k_run_until` | run until a CPU exception (caught by default, frame decoded), breakpoint, `at`, debug `text`, `frames` or timeout; `rewind` first to replay up to a crash |
+| `e9k_source`, `e9k_step`, `e9k_trace` | source around the PC, call stack, `eval`; step/next/finish/stepi; many steps in one reply with changed registers (use instead of repeated steps) |
+| `e9k_time_travel` | history range, `seek` to a frame, `rewind` N; inputs replay exactly |
+| `e9k_state` | save/load a state file |
+| `e9k_module` | Amiga: find a program in RAM by its bytes (`load`/`watch`), name buffers (`range`), list `syms`, `where` is an address |
+| `e9k_profile` | sampling profiler: `run` N frames, report by function/label/pc |
+| `e9k_stats` | Amiga frame statistics: `on`, `slow`, `episodes` (slowdowns), `profile`/`blits`/`waterfall`/`calls` of an episode or frame, `report` (HTML+JSON), `compare` two reports |
+| `e9k_chipset` | Amiga custom registers and who wrote them, copper list/frame, write log, audio, sprites, planes, blits; hide sprite channels or planes |
+| `e9k_system` | Amiga OS view: machine, memory and who owns it, tasks, libraries, interrupts; catch the OS being taken over (`track`, `break`) |
+| `e9k_regression` | record a baseline run and compare a new build against it frame by frame |
+| `e9k_layout` | show, hide, float or dock the GUI's panels and tool windows |
+| `e9k_console`, `e9k_log`, `e9k_command` | any console command / console and game debug output since last call / raw protocol |
+
+**Recipes:**
+- *Why does it crash?* launch with `history: true` and debug info, `e9k_run_until` (stops at the exception),
+  `e9k_source action=stack`, `e9k_regs`; then `e9k_run_until rewind=50 at=<suspect>` and `e9k_trace` to the fault.
+- *Find a variable:* read RAM, act in the game with `e9k_input`, read again and compare; `e9k_console watch <addr>`
+  then `e9k_run_until` to see the code that writes it.
+- *Why is it slow?* (Amiga) `e9k_stats action=on`, play the slow part, `episodes`, then `profile`, `calls`, `blits`
+  or `waterfall` with `number=<episode>`; `report` for a file to keep, `compare` after a change.
+- *Did my change break anything?* `e9k_regression record`, then `compare` against the new build.
+
 ## Code map
 
 - `e9k-debugger/runtime.c`: main loop (`runtime_runLoop`); `remote_poll()` is called there each iteration.
