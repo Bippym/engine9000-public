@@ -73,6 +73,8 @@ typedef int remote_socket_t;
 #include "ui.h"
 #include "input_journal.h"
 #include "time_travel.h"
+#include "frame_stats_ui.h"
+#include "video_export.h"
 #include "frame_stats.h"
 #include "frame_stats_episodes.h"
 #include "frame_stats_profile.h"
@@ -741,6 +743,7 @@ remote_cmdHelp(void)
         "write <addr> <hexbytes>      - write bytes to memory",
         "disasm <addr> [count]        - disassemble instructions (Amiga: hw = register names, lib = library calls, call = the line with the function's name)",
         "screenshot <path.png>        - save the current frame as PNG",
+        "video export <from> <to>|loop <path> [scale=N] - replay recorded frames into .mp4/.mkv/.mov/.webm/.gif (ffmpeg), .wav, or a folder of PNGs + audio.wav; video [ffmpeg [path|auto]]",
         "input <button> <0|1> [port]  - hold or release a RetroPad button",
         "press <button> [frames] [port] - press a button for n frames (default 6), then release",
         "click [left|right|middle] [frames] - click a mouse button (held 3 frames by default)",
@@ -3289,6 +3292,80 @@ remote_cmdWhere(int argc, char **argv)
     remote_sendReply(&s);
 }
 
+/* video export <from> <to> <path> [scale=N] | video export loop <path> [scale=N] | video [ffmpeg [path|auto]] */
+static void
+remote_cmdVideo(int argc, char **argv)
+{
+    if (argc < 2 || strcmp(argv[1], "ffmpeg") == 0) {
+        if (argc >= 3) {
+            video_export_setFfmpegPath(strcmp(argv[2], "auto") == 0 ? NULL : argv[2]);
+        }
+        const char *ffmpeg = video_export_ffmpegPath();
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true,\"ffmpeg\":");
+        if (ffmpeg) {
+            remote_strAppendJsonString(&s, ffmpeg);
+        } else {
+            remote_strAppend(&s, "null");
+        }
+        uint64_t a = 0, b = 0;
+        if (frame_stats_ui_getLoop(&a, &b, NULL)) {
+            remote_strAppendf(&s, ",\"loop\":[%llu,%llu]", (unsigned long long)a, (unsigned long long)b);
+        }
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(argv[1], "export") != 0) {
+        remote_replyError("usage: video [ffmpeg [path|auto]] | video export <from> <to>|loop <path> [scale=N]");
+        return;
+    }
+    uint64_t from = 0, to = 0;
+    int next = 0;
+    if (argc >= 4 && strcmp(argv[2], "loop") == 0) {
+        if (!frame_stats_ui_getLoop(&from, &to, NULL)) {
+            remote_replyError("no stats loop range");
+            return;
+        }
+        next = 3;
+    } else if (argc >= 5) {
+        char *e1 = NULL, *e2 = NULL;
+        from = strtoull(argv[2], &e1, 10);
+        to = strtoull(argv[3], &e2, 10);
+        if (e1 == argv[2] || *e1 || e2 == argv[3] || *e2) {
+            remote_replyError("usage: video export <from> <to> <path> [scale=N]");
+            return;
+        }
+        next = 4;
+    } else {
+        remote_replyError("usage: video export <from> <to>|loop <path> [scale=N]");
+        return;
+    }
+    int scale = 0;
+    for (int i = next + 1; i < argc; ++i) {
+        if (strncmp(argv[i], "scale=", 6) == 0) {
+            scale = atoi(argv[i] + 6);
+        }
+    }
+    video_export_result_t r;
+    char err[512];
+    if (!video_export_range(from, to, argv[next], scale, &r, err, sizeof(err))) {
+        remote_replyError(err);
+        return;
+    }
+    remote_str_t s = {0};
+    remote_strAppend(&s, "{\"ok\":true,\"path\":");
+    remote_strAppendJsonString(&s, argv[next]);
+    remote_strAppendf(&s, ",\"kind\":\"%s\",\"from\":%llu,\"to\":%llu,\"frames\":%llu,\"samples\":%llu,"
+                      "\"width\":%d,\"height\":%d,\"out_width\":%d,\"out_height\":%d,\"fps\":%.4f,\"seconds\":%.2f",
+                      r.kind, (unsigned long long)from, (unsigned long long)to, (unsigned long long)r.frames,
+                      (unsigned long long)r.samples, r.width, r.height, r.outWidth, r.outHeight, r.fps, r.seconds);
+    if (err[0]) {
+        remote_strAppend(&s, ",\"note\":");
+        remote_strAppendJsonString(&s, err);
+    }
+    remote_sendReply(&s);
+}
+
 static void
 remote_cmdScreenshot(int argc, char **argv)
 {
@@ -4660,6 +4737,8 @@ remote_handleLine(char *line)
         remote_cmdHistory(argc, argv);
     } else if (strcmp(cmd, "stats") == 0) {
         remote_cmdStats(argc, argv);
+    } else if (strcmp(cmd, "video") == 0) {
+        remote_cmdVideo(argc, argv);
     } else if (strcmp(cmd, "seek") == 0 || strcmp(cmd, "rewind") == 0) {
         remote_cmdSeek(cmd, argc, argv);
     } else if (strcmp(cmd, "smoke") == 0) {

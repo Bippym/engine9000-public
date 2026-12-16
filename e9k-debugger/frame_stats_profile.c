@@ -130,8 +130,25 @@ frame_stats_replayFrames(uint64_t from, uint64_t to, const frame_stats_replay_ho
     if (hooks && hooks->finish) {
         hooks->finish(hooks->user);
     }
-    input_journal_setReplay(replayWas);   /* back where we were, as the user's setting has it */
     (void)time_travel_seek(back, &restored);
+    if (restored < back && back - restored <= 4) {
+        /* the frame we were on is newer than the history's newest: run up to it, with its inputs */
+        (void)libretro_host_debugResume();
+        int steps = 8;
+        while (debugger.frameCounter < back && steps-- > 0) {
+            uint64_t was = debugger.frameCounter;
+            runtime_runNextFrame();
+            if (debugger.frameCounter == was && frame_stats_profile_corePaused()) {
+                break;
+            }
+        }
+        if (!frame_stats_profile_corePaused()) {
+            (void)libretro_host_debugPause();
+        }
+        machine_setRunning(&debugger.machine, 0);
+        debugger_clearFrameStep();
+    }
+    input_journal_setReplay(replayWas);   /* back where we were, as the user's setting has it */
     if (outReached) {
         *outReached = reached;
     }

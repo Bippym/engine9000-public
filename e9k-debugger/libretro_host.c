@@ -1355,10 +1355,37 @@ libretro_host_markSmokeAudioFailed(void)
     debugger.smokeTestExitCode = 1;
 }
 
+/* Video export (video_export.c) taps the core's sound before it is muted or scaled. */
+static void (*libretro_host_audioTap)(void *user, const int16_t *data, size_t frames);
+static void *libretro_host_audioTapUser;
+
+void
+libretro_host_setAudioTap(void (*tap)(void *user, const int16_t *data, size_t frames), void *user)
+{
+    libretro_host_audioTap = tap;
+    libretro_host_audioTapUser = user;
+}
+
+int
+libretro_host_getTimingSampleRate(void)
+{
+    double rate = libretro_host.avInfo.timing.sample_rate;
+    return rate > 1.0 ? (int)(rate + 0.5) : 0;
+}
+
+int
+libretro_host_getAudioSuppressed(void)
+{
+    return libretro_host.audioSuppressed;
+}
+
 static void
 libretro_host_audioSample(int16_t left, int16_t right)
 {
     int16_t sample[2] = { left, right };
+    if (libretro_host_audioTap) {
+        libretro_host_audioTap(libretro_host_audioTapUser, sample, 1);
+    }
     if (smoke_test_captureAudio(sample, 1) != 0) {
         libretro_host_markSmokeAudioFailed();
         return;
@@ -1389,6 +1416,9 @@ libretro_host_audioSample(int16_t left, int16_t right)
 static size_t
 libretro_host_audioSampleBatch(const int16_t *data, size_t frames)
 {
+    if (libretro_host_audioTap && data) {
+        libretro_host_audioTap(libretro_host_audioTapUser, data, frames);
+    }
     if (smoke_test_captureAudio(data, frames) != 0) {
         libretro_host_markSmokeAudioFailed();
         return frames;

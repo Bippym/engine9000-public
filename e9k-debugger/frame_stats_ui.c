@@ -1940,6 +1940,8 @@ frame_stats_ui_fillMenu(struct e9ui_menu *menu, void *user)
         context_menu_addCommand(lp, "Start at this frame", "I", 0, "stats loop start");
         context_menu_addCommand(lp, "End at this frame", "O", 0, "stats loop end");
         context_menu_addCommand(lp, "Clear", "Del", frame_stats_ui.haveLoop ? 0 : E9UI_MENU_DISABLED, "stats loop off");
+        context_menu_addCommand(lp, "Export video...", NULL, frame_stats_ui.haveLoop ? 0 : E9UI_MENU_DISABLED,
+                                "video export loop");
     }
     e9ui_menu_addSeparator(menu);
     context_menu_addCommand(menu, "More detail (slowdowns)", NULL, 0, "stats slowdowns");

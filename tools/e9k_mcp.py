@@ -332,6 +332,19 @@ TOOLS = [
           {"action": {"type": "string", "enum": ["save", "load"]},
            "path": {"type": "string"}},
           ["action", "path"]),
+    _tool("e9k_video",
+          "Export recorded frames (the time-travel history) as a video: they are replayed exactly with their "
+          "sound and written to `path`, whose type picks the output: .mp4 .mkv .mov .webm .gif (need ffmpeg), "
+          ".wav (sound only), or a folder (frame_000000.png... + audio.wav). action=export with from/to "
+          "(or loop=true: the stats chart's loop range); action=status (default) says which ffmpeg is used. "
+          "e9k goes back to the frame it was on afterwards, paused.",
+          {"action": {"type": "string", "enum": ["status", "export"]},
+           "from": {"type": "integer", "description": "export: first frame."},
+           "to": {"type": "integer", "description": "export: last frame (at most 30000 frames)."},
+           "loop": {"type": "boolean", "description": "export: use the stats chart's loop range instead of from/to."},
+           "path": {"type": "string", "description": "export: the file or folder to write."},
+           "scale": {"type": "integer", "description": "export: enlarge video pixels 1-8 (default: the smallest giving 540 lines or more)."},
+           "ffmpeg": {"type": "string", "description": "status: use this ffmpeg ('auto': look again)."}}),
     _tool("e9k_layout",
           "The debugger window's layout (its dock of panels). action=get (default) returns the layout text and every "
           "panel: id, title, where (docked, floating, hidden, window, closed), fixed, tool. show/hide/float/dock take a "
@@ -1188,6 +1201,30 @@ def t_state(a, port):
     return _text(_cmd(f"{verb} {_q(os.path.abspath(a['path']))}", port))
 
 
+def t_video(a, port):
+    action = a.get("action") or "status"
+    if action == "status":
+        line = "video"
+        if a.get("ffmpeg"):
+            line = f"video ffmpeg {_q(a['ffmpeg'])}"
+        return _text(_cmd(line, port))
+    if not a.get("path"):
+        raise ToolError("export needs path")
+    path = os.path.abspath(a["path"])
+    if a["path"].endswith(("/", "\\")):
+        path += os.sep
+    if a.get("loop"):
+        rng = "loop"
+    elif a.get("from") is not None and a.get("to") is not None:
+        rng = f"{int(a['from'])} {int(a['to'])}"
+    else:
+        raise ToolError("export needs from and to, or loop=true")
+    line = f"video export {rng} {_q(path)}"
+    if a.get("scale"):
+        line += f" scale={int(a['scale'])}"
+    return _text(_cmd(line, port, timeout=1800.0))
+
+
 def t_layout(a, port):
     action = a.get("action") or "get"
     if action == "get":
@@ -1232,7 +1269,7 @@ HANDLERS = {
     "e9k_screenshot": t_screenshot, "e9k_run": t_run, "e9k_input": t_input,
     "e9k_read": t_read, "e9k_write": t_write, "e9k_regs": t_regs, "e9k_disasm": t_disasm,
     "e9k_breakpoint": t_breakpoint, "e9k_module": t_module, "e9k_profile": t_profile,
-    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_trace": t_trace,"e9k_run_until": t_run_until, "e9k_time_travel": t_time_travel, "e9k_stats": t_stats, "e9k_regression": t_regression, "e9k_state": t_state, "e9k_console": t_console, "e9k_layout": t_layout, "e9k_system": t_system,
+    "e9k_chipset": t_chipset, "e9k_source": t_source, "e9k_step": t_step, "e9k_trace": t_trace,"e9k_run_until": t_run_until, "e9k_time_travel": t_time_travel, "e9k_stats": t_stats, "e9k_regression": t_regression, "e9k_state": t_state, "e9k_console": t_console, "e9k_layout": t_layout, "e9k_video": t_video, "e9k_system": t_system,
     "e9k_log": t_log, "e9k_command": t_command,
 }
 

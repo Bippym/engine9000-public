@@ -546,6 +546,17 @@ shown as they last were before the takeover. **Track from boot** follows the OS 
 - Next: an AllocMem/FreeMem log (who allocated what, by caller and task), write heat per region, a "code seen" map for
   programs without the OS, and Zorro boards from expansion.library's list.
 
+## Video export
+
+`video export <from> <to>|<from>-<to>|loop [<file|folder>] [scale=N]` (console and remote, MCP `e9k_video`; the stats chart's
+Loop range menu, Export video..., with a save dialog) replays recorded frames from the time-travel history and writes every frame
+with its sound: exact, whatever the encoding speed, and back to the frame it was on afterwards. The file type picks the output:
+`.mp4/.mkv/.mov` (H.264 + AAC), `.webm` (VP9 + Opus) and `.gif` through an ffmpeg process (optional; found by `video ffmpeg`,
+`$E9K_FFMPEG`, beside the exe or on the PATH: pictures are piped raw, the sound goes to a WAV and a second run joins them), `.wav`,
+or a folder of `frame_000000.png`... + `audio.wav` with no ffmpeg at all. Pixels are repeated so none is lost (an Amiga frame's lines doubled), times `scale` (default: 540 lines or more), and the width
+follows the core's aspect. New files `video_export.c`, `console_cmd_video.c`; hooks: `libretro_host_setAudioTap` (two lines in
+the audio callbacks), `libretro_host_getTimingSampleRate`, `libretro_host_getAudioSuppressed`.
+
 ## Live Amiga core options
 
 - Settings > Core Options no longer restarts e9k for every Amiga option. The core already re-reads its options whenever

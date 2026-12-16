@@ -1254,6 +1254,44 @@ def test_layout(c, work):
         e9k_remote.stop(c.port)
 
 
+def test_video(c, work):
+    """video export: a recorded range as PNGs + WAV, WAV alone, and (with ffmpeg) an MP4."""
+    import wave
+    rom = os.path.join(work, "video.bin")
+    write_rom(rom)
+    e9k_remote.launch(["--megadrive", "--rom", rom], port=c.port, headless=True)
+    try:
+        c.ok("history on", "history on")
+        c.ok("frames 100", "frames 100")
+        before = c.ok("status", "status").get("frame")
+        folder = os.path.join(work, "video pngs") + os.sep
+        r = c.ok("export 20-59 as PNGs", "video export 20 59 " + e9k_remote.quote_arg(folder))
+        pngs = sorted(f for f in os.listdir(folder) if f.endswith(".png"))
+        c.check("png: 40 frames", r.get("frames") == 40 and len(pngs) == 40, f"{r} {len(pngs)}")
+        c.check("png: named from 0", pngs[:1] == ["frame_000000.png"] and pngs[-1:] == ["frame_000039.png"], str(pngs[:2]))
+        w = wave.open(os.path.join(folder, "audio.wav"))
+        want = 40 / r.get("fps", 60) * w.getframerate()
+        c.check("png: audio.wav as long as the frames", abs(w.getnframes() - want) < w.getframerate() * 0.05,
+                f"{w.getnframes()} vs {want:.0f}")
+        w.close()
+        c.check("png: back on the frame it was on", c.ok("status after", "status").get("frame") == before)
+        wav = os.path.join(work, "video.wav")
+        r = c.ok("export as WAV", "video export 20 59 " + e9k_remote.quote_arg(wav))
+        c.check("wav: written", os.path.getsize(wav) > 44 and r.get("kind") == "wav", str(r))
+        c.check("refuses frames not in the history", c.cmd(f"video export {before + 500} {before + 510} "
+                                                          + e9k_remote.quote_arg(wav)).get("ok") is False)
+        c.check("refuses an unknown type", c.cmd("video export 20 59 x.avi").get("ok") is False)
+        if c.ok("video status", "video").get("ffmpeg"):
+            mp4 = os.path.join(work, "video.mp4")
+            r = c.ok("export as MP4", "video export 20 59 " + e9k_remote.quote_arg(mp4) + " scale=1")
+            c.check("mp4: written", os.path.getsize(mp4) > 1000 and r.get("frames") == 40, str(r))
+            c.check("mp4: no part files left", not any(f.startswith("video.mp4.") for f in os.listdir(work)))
+        else:
+            print("  (no ffmpeg: MP4 export not checked)")
+    finally:
+        e9k_remote.stop(c.port)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=9123)
@@ -1272,7 +1310,8 @@ def main():
               ("exact replay", lambda: test_replay_megadrive(c, work)),
               ("input journal", lambda: test_input_journal(c, work)),
               ("smoke baseline", lambda: test_smoke(c, work)),
-              ("window layout", lambda: test_layout(c, work))]
+              ("window layout", lambda: test_layout(c, work)),
+              ("video export", lambda: test_video(c, work))]
     if opts.kickstarts:
         groups.append(("Amiga source level", lambda: test_amiga_source(c, work, opts.kickstarts, opts.kickstart_file)))
         groups.append(("Amiga exact frames and replay", lambda: test_amiga_exact(c, work, opts.kickstarts, opts.kickstart_file)))

@@ -88,7 +88,7 @@ a third to half slower; an unchanged picture is not a new game frame), `stats sl
 `stats on` opens a floating chart window (bus owners stacked to the whole bus with a bus-busy line, or lines; game frame rate; slow game frames in red; legend toggles; click to seek; 10 s span that
 scrolls, `stats span`, Pause/Record button / `stats pause|record` (record clears stats and history), wheel zoom, Shift+wheel pan, overview strip; `stats keep` sets how much is kept; keys once the window is clicked (keyboard focus, so docked too and never a focused console's; no hotkey uses them): Left/Right step 1 frame (Shift 8), Up/Down next/previous new
 game picture (Shift: slowdown episode), I/O or Shift+drag mark a loop range, **Loop**/Space plays it over and over
-(`stats loop`, `frame_stats_ui_loopPoll` in `runtime_runLoop`); **Glass** button / `stats glass on|off|<10-90>` (off by default, saved as `comp.frame_stats_ui.glass`) makes the part of the window over the game picture see-through, solid again under the mouse: `e9ui_windowSetBackgroundAlpha` / `e9ui_windowFillSeeThrough`, picture rect from `emu_getVisibleVideoRect`). Slowdown log: `stats episodes` lists stretches slower than usual, each against the
+(`stats loop`, `frame_stats_ui_loopPoll` in `runtime_runLoop`; Loop range > Export video... writes it out, see Video export); **Glass** button / `stats glass on|off|<10-90>` (off by default, saved as `comp.frame_stats_ui.glass`) makes the part of the window over the game picture see-through, solid again under the mouse: `e9ui_windowSetBackgroundAlpha` / `e9ui_windowFillSeeThrough`, picture rect from `emu_getVisibleVideoRect`). Slowdown log: `stats episodes` lists stretches slower than usual, each against the
 frames around it (bus busier or not, owners and writes that changed, markers); the chart's **More detail** button,
 right-click on the chart or `stats slowdowns` opens the MORE DETAIL window (`frame_stats_profile_ui.c`): the episodes, a
 details pane for the selected one (fps, frames lost, bus and owners, blits, writes, interrupts, swap line, likely cause,
@@ -120,6 +120,13 @@ second or more. `make-amiga-test-adf.py --60hz` makes a disk that switches to 60
 an A600 (the A1200 model's blitter phase stalls on the stress disk). Records also count blits, blit
 words, interrupt acks and the buffer-swap line per frame. `tools/make-amiga-test-adf.py`
 writes a bootable stress-test disk with known phases (light, blitter, copper, CPU).
+
+Video export: console/remote `video export <from> <to>|<from>-<to>|loop [<path>] [scale=N]` (`video_export.c`, `console_cmd_video.c`;
+MCP `e9k_video`) replays the frames from the history with `frame_stats_replayFrames` (sound muted, then back where it was) and
+writes each frame's picture (`libretro_host_getFrame`) and sound (`libretro_host_setAudioTap`, before muting): `.mp4/.mkv/.mov`
+(H.264 + AAC), `.webm`, `.gif` through an ffmpeg process (pictures piped raw, sound to a WAV, then a second ffmpeg run joins them),
+`.wav`, or a folder of PNGs + audio.wav (no ffmpeg). ffmpeg: `video ffmpeg <path>` (saved as `comp.config.ffmpeg`; `auto` forgets it), `$E9K_FFMPEG`, beside the exe, or the PATH.
+No path in the GUI opens a save dialog; the stats chart's Loop range menu has Export video.... The window waits while it runs.
 
 Exact frames and restores on the Amiga need this branch's ami9000 (`make -C ami9000 platform=win
 CC=x86_64-w64-mingw32-gcc`, about 9 minutes); rebuild it after switching from an upstream checkout.
@@ -315,6 +322,7 @@ session after changing `e9k_mcp.py`.
 | `e9k_source`, `e9k_step`, `e9k_trace` | source around the PC, call stack, `eval`; step/next/finish/stepi; many steps in one reply with changed registers (use instead of repeated steps) |
 | `e9k_time_travel` | history range, `seek` to a frame, `rewind` N; inputs replay exactly |
 | `e9k_state` | save/load a state file |
+| `e9k_video` | write recorded frames (`from`/`to` or the stats `loop` range) as .mp4/.mkv/.mov/.webm/.gif (ffmpeg), .wav, or a folder of PNGs |
 | `e9k_module` | Amiga: find a program in RAM by its bytes (`load`/`watch`), name buffers (`range`), list `syms`, `where` is an address |
 | `e9k_profile` | sampling profiler: `run` N frames, report by function/label/pc |
 | `e9k_stats` | Amiga frame statistics: `on`, `slow`, `episodes` (slowdowns), `profile`/`blits`/`waterfall`/`calls` of an episode or frame, `report` (HTML+JSON), `compare` two reports |

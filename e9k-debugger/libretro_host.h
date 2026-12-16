@@ -92,6 +92,17 @@ libretro_host_getAudioQueuedMs(double *outMs);
 void
 libretro_host_setAudioSuppressed(int suppressed);
 
+int
+libretro_host_getAudioSuppressed(void);
+
+/* The core's sound (stereo int16 frames) as it is made, before muting or volume; NULL stops it. */
+void
+libretro_host_setAudioTap(void (*tap)(void *user, const int16_t *data, size_t frames), void *user);
+
+/* The core's audio sample rate (0: unknown). */
+int
+libretro_host_getTimingSampleRate(void);
+
 void
 libretro_host_setJoypadState(unsigned port, unsigned id, int pressed);
 

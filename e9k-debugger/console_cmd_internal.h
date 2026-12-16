@@ -83,6 +83,9 @@ int
 console_cmd_stats_command(int argc, char **argv);
 
 int
+console_cmd_video_command(int argc, char **argv);
+
+int
 console_cmd_looptime_command(int argc, char **argv);
 
 int
