@@ -557,6 +557,16 @@ or a folder of `frame_000000.png`... + `audio.wav` with no ffmpeg at all. Pixels
 follows the core's aspect. New files `video_writer.c` (the file writing: open, add frame, add sound, close), `video_export.c` (the replay), `console_cmd_video.c`; hooks: `libretro_host_setAudioTap` (two lines in
 the audio callbacks), `libretro_host_getTimingSampleRate`, `libretro_host_getAudioSuppressed`.
 
+Live recording: `video record on [<file|folder>] [scale=N]` / `off` / `video record` (status) (console, remote, MCP `e9k_video
+action=record_start|record_stop|record_status`) writes every frame the core runs forward, with its sound, while playing; no path
+puts it in a `videos` folder beside the saves folder as `<game>-<date>-<time>.mp4` (PNGs + WAV without ffmpeg). The pictures are
+encoded on a writer thread (x264 `veryfast`, a 16-picture queue; when it is full the picture before is repeated so sound and
+picture stay together). In the GUI a **REC** toolbar button (every system, red and pulsing while recording), Record video in the
+picture's right-click menu and a rebindable hotkey (`video_record`, Alt+R) start and stop it; the status bar shows a red
+`REC 0:42`. New files `video_record.c`, `video_record_ui.c`; hooks: two lines around the core's frame in `runtime_executeFrame`,
+one in `libretro_host_shutdown`, a poll in `runtime_runLoop`, the button in `ui.c`, a menu item in `context_menu.c`, a text in
+`status_bar.c`.
+
 ## Live Amiga core options
 
 - Settings > Core Options no longer restarts e9k for every Amiga option. The core already re-reads its options whenever

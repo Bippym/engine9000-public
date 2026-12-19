@@ -8,7 +8,8 @@
  *   main loop timing, catch-up frames and audio-queue pacing (runtime_runRealTimeFrames);
  *   playback speed (runtime_setPlaybackSpeed); step player hooks; debug text to frame-stats markers;
  *   module_poll() (watched symbol modules found automatically), libretro_host_amiga_systemPoll() (the Amiga OS followed
- *   while the SYSTEM window, remote "system" or tracking wants it).
+ *   while the SYSTEM window, remote "system" or tracking wants it); live video recording around each frame run forward
+ *   and video_record_ui_poll() (the REC button).
  *
  * See COPYING for license details
  */
@@ -35,6 +36,8 @@
 #include "ui_test.h"
 #include "state_buffer.h"
 #include "train.h"
+#include "video_record.h"
+#include "video_record_ui.h"
 #include "debugger_signal.h"
 #include "settings.h"
 #include "debugger.h"
@@ -192,7 +195,14 @@ runtime_executeFrame(debugger_run_mode_t mode, int restoreFrame)
         state_buffer_setCurrentFrameNo(restoreFrame);
         state_buffer_restoreFrameNo(restoreFrame);
     }
+    int recording = mode == DEBUGGER_RUNMODE_CAPTURE && video_record_isActive();
+    if (recording) {
+        video_record_frameBegin();
+    }
     _libretro_host_runOnce();
+    if (recording) {
+        video_record_frameEnd();
+    }
     if (debugger.smokeDiskFramesPath[0] || frame_stats_isRecording()) {
         runtime_drainDebugText();   /* each frame: markers carry the frame the text appeared on */
     }
@@ -588,6 +598,7 @@ runtime_runLoop(void)
         module_poll();
         libretro_host_amiga_systemPoll();
         remote_poll();
+        video_record_ui_poll();   /* the REC button follows recordings started anywhere */
         loop_timing_phaseEnd(LOOP_TIMING_REMOTE);
         if (!(debugger.cliPerf && debugger.cliHeadless) && !(debugger.cliHeadless && debugger.smokeTestNoInput &&
               debugger.smokeTestMode == SMOKE_TEST_MODE_COMPARE)) {

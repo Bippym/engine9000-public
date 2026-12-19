@@ -337,13 +337,16 @@ TOOLS = [
           "sound and written to `path`, whose type picks the output: .mp4 .mkv .mov .webm .gif (need ffmpeg), "
           ".wav (sound only), or a folder (frame_000000.png... + audio.wav). action=export with from/to "
           "(or loop=true: the stats chart's loop range); action=status (default) says which ffmpeg is used. "
-          "e9k goes back to the frame it was on afterwards, paused.",
-          {"action": {"type": "string", "enum": ["status", "export"]},
+          "e9k goes back to the frame it was on afterwards, paused. action=record_start records live from now on: "
+          "every emulated frame with its sound until record_stop (paused: nothing; path optional: videos/"
+          "<game>-<date>-<time>.mp4 beside the saves folder); record_status says how far it is (frames, held = "
+          "pictures the encoder was too slow for, shown again). Run frames between start and stop.",
+          {"action": {"type": "string", "enum": ["status", "export", "record_start", "record_stop", "record_status"]},
            "from": {"type": "integer", "description": "export: first frame."},
            "to": {"type": "integer", "description": "export: last frame (at most 30000 frames)."},
            "loop": {"type": "boolean", "description": "export: use the stats chart's loop range instead of from/to."},
-           "path": {"type": "string", "description": "export: the file or folder to write."},
-           "scale": {"type": "integer", "description": "export: enlarge video pixels 1-8 (default: the smallest giving 540 lines or more)."},
+           "path": {"type": "string", "description": "export/record_start: the file or folder to write."},
+           "scale": {"type": "integer", "description": "export/record_start: enlarge video pixels 1-8 (default: the smallest giving 540 lines or more)."},
            "ffmpeg": {"type": "string", "description": "status: use this ffmpeg ('auto': look again)."}}),
     _tool("e9k_layout",
           "The debugger window's layout (its dock of panels). action=get (default) returns the layout text and every "
@@ -1208,6 +1211,20 @@ def t_video(a, port):
         if a.get("ffmpeg"):
             line = f"video ffmpeg {_q(a['ffmpeg'])}"
         return _text(_cmd(line, port))
+    if action == "record_start":
+        line = "video record on"
+        if a.get("path"):
+            path = os.path.abspath(a["path"])
+            if a["path"].endswith(("/", "\\")):
+                path += os.sep
+            line += " " + _q(path)
+        if a.get("scale"):
+            line += f" scale={int(a['scale'])}"
+        return _text(_cmd(line, port))
+    if action == "record_stop":
+        return _text(_cmd("video record off", port, timeout=600.0))
+    if action == "record_status":
+        return _text(_cmd("video record status", port))
     if not a.get("path"):
         raise ToolError("export needs path")
     path = os.path.abspath(a["path"])

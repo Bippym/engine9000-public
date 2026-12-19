@@ -4,7 +4,7 @@
  * https://github.com/alpine9000/engine9000-public
  *
  * Modified November 2026 by Mark Green (github.com/Bippym/engine9000-public):
- *   Replay, playback speed, Autostep, Stats (Amiga) and Remote toolbar buttons.
+ *   Replay, playback speed, Autostep, Stats (Amiga), REC (video) and Remote toolbar buttons.
  *
  * See COPYING for license details
  */
@@ -55,6 +55,7 @@
 #include "frame_stats_ui.h"
 #include "target.h"
 #include "remote_ui.h"
+#include "video_record_ui.h"
 #include "runtime.h"
 #include "step_player.h"
 #include "trainer.h"
@@ -1893,6 +1894,11 @@ ui_build(void)
     ui_btnStepPlayer = btn_step_player;
     e9ui_header_flow_add(toolbar, btn_step_player);
     ui_refreshStepPlayerButton();
+
+    e9ui_component_t *btn_video = video_record_ui_makeButton();   /* live video recording (video record on|off) */
+    if (btn_video) {
+        e9ui_header_flow_add(toolbar, btn_video);
+    }
 
     e9ui_component_t *btn_remote = remote_ui_makeButton();   /* NULL when built without remote control */
     if (btn_remote) {

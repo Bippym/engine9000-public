@@ -56,9 +56,31 @@ frame_stats_profile_corePaused(void)
     return 1;
 }
 
+static int frame_stats_replayDepth;   /* frame_stats_isReplaying */
+
+int
+frame_stats_isReplaying(void)
+{
+    return frame_stats_replayDepth > 0;
+}
+
+static int
+frame_stats_replayFramesRun(uint64_t from, uint64_t to, const frame_stats_replay_hooks_t *hooks, uint64_t *outReached,
+                            char *err, size_t errCap);
+
 int
 frame_stats_replayFrames(uint64_t from, uint64_t to, const frame_stats_replay_hooks_t *hooks, uint64_t *outReached,
                          char *err, size_t errCap)
+{
+    frame_stats_replayDepth++;
+    int ok = frame_stats_replayFramesRun(from, to, hooks, outReached, err, errCap);
+    frame_stats_replayDepth--;
+    return ok;
+}
+
+static int
+frame_stats_replayFramesRun(uint64_t from, uint64_t to, const frame_stats_replay_hooks_t *hooks, uint64_t *outReached,
+                            char *err, size_t errCap)
 {
     if (outReached) {
         *outReached = from;

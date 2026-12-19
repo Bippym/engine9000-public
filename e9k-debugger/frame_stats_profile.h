@@ -56,6 +56,11 @@ int
 frame_stats_replayFrames(uint64_t from, uint64_t to, const frame_stats_replay_hooks_t *hooks, uint64_t *outReached,
                          char *err, size_t errCap);
 
+/* Inside frame_stats_replayFrames: the frames running are recorded ones replayed (the live video recorder skips
+ * them). */
+int
+frame_stats_isReplaying(void);
+
 enum {
     FRAME_STATS_PROFILE_GROUP_FUNCTION = 0,   /* module symbol, locals folded into their routine */
     FRAME_STATS_PROFILE_GROUP_LABEL,          /* module symbol, locals kept */

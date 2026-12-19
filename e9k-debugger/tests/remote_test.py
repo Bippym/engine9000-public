@@ -1288,8 +1288,53 @@ def test_video(c, work):
             c.check("mp4: no part files left", not any(f.startswith("video.mp4.") for f in os.listdir(work)))
         else:
             print("  (no ffmpeg: MP4 export not checked)")
+
+        # live recording: every emulated frame with its sound, nothing while paused
+        live = os.path.join(work, "live pngs") + os.sep
+        r = c.ok("record on (PNGs)", "video record on " + e9k_remote.quote_arg(live))
+        c.check("record: recording", r.get("recording") is True, str(r))
+        c.check("record: a second start refused", c.cmd("video record on x.wav").get("ok") is False)
+        c.check("record: export refused while recording",
+                c.cmd("video export 20 59 " + e9k_remote.quote_arg(wav)).get("ok") is False)
+        time.sleep(0.3)
+        r = c.ok("record status (paused)", "video record status")
+        c.check("record: paused records nothing", r.get("recording") is True and r.get("frames") == 0, str(r))
+        c.ok("frames 100 (recording)", "frames 100")
+        r = c.ok("record off", "video record off")
+        pngs = [f for f in os.listdir(live) if f.endswith(".png")]
+        c.check("record: 100 frames", r.get("frames") == 100 and len(pngs) == 100 and r.get("kind") == "png",
+                f"{r} {len(pngs)}")
+        w = wave.open(os.path.join(live, "audio.wav"))
+        want = 100 / r.get("fps", 60) * w.getframerate()
+        c.check("record: audio.wav as long as the frames", abs(w.getnframes() - want) < w.getframerate() * 0.05,
+                f"{w.getnframes()} vs {want:.0f}")
+        w.close()
+        c.check("record: off when not recording refused", c.cmd("video record off").get("ok") is False)
+        c.check("record: status says off", c.ok("record status", "video record").get("recording") is False)
+        if c.ok("video status", "video").get("ffmpeg"):
+            mp4 = os.path.join(work, "live.mp4")
+            c.ok("record on (MP4)", "video record on " + e9k_remote.quote_arg(mp4) + " scale=1")
+            c.ok("frames 100 (recording MP4)", "frames 100")
+            r = c.ok("record off (MP4)", "video record off")
+            c.check("record mp4: written", os.path.isfile(mp4) and os.path.getsize(mp4) > 1000 and
+                    r.get("frames") == 100 and r.get("samples", 0) > 0, str(r))
+            c.check("record mp4: no part files left", not any(f.startswith("live.mp4.") for f in os.listdir(work)))
+            # quitting while recording finishes the file
+            mp4b = os.path.join(work, "live-quit.mp4")
+            c.ok("record on before quit", "video record on " + e9k_remote.quote_arg(mp4b))
+            c.ok("frames 60 before quit", "frames 60")
+        else:
+            print("  (no ffmpeg: live MP4 recording not checked)")
+            mp4b = None
     finally:
         e9k_remote.stop(c.port)
+    if mp4b:
+        for _ in range(50):
+            if os.path.isfile(mp4b) and not os.path.exists(mp4b + ".video-part.mkv"):
+                break
+            time.sleep(0.2)
+        c.check("record: quitting finishes the file", os.path.isfile(mp4b) and os.path.getsize(mp4b) > 1000 and
+                not os.path.exists(mp4b + ".video-part.mkv"))
 
 
 def main():

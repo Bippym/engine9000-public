@@ -1,5 +1,6 @@
 /*
- * Console `video`: export a stretch of the time-travel history as a video, PNGs or WAV (video_export.c).
+ * Console `video`: export a stretch of the time-travel history as a video, PNGs or WAV (video_export.c), or
+ * record live (video_record.c).
  *
  * Copyright © 2026 Mark Green
  * Part of engine9000 (https://github.com/alpine9000/engine9000-public).
@@ -22,9 +23,10 @@
 #include "frame_stats_ui.h"
 #include "state_buffer.h"
 #include "video_export.h"
+#include "video_record.h"
 #include "video_writer.h"
 
-#define CONSOLE_CMD_VIDEO_USAGE "video export <from> <to>|<from>-<to>|loop [<file|folder>] [scale=N]\nvideo ffmpeg [<path>|auto]"
+#define CONSOLE_CMD_VIDEO_USAGE "video export <from> <to>|<from>-<to>|loop [<file|folder>] [scale=N]\nvideo record on [<file|folder>] [scale=N] | off | (status)\nvideo ffmpeg [<path>|auto]"
 
 static int
 console_cmd_video_frame(const char *text, uint64_t *out)
@@ -50,6 +52,9 @@ console_cmd_video_status(void)
                      (unsigned long long)info.newestFrameNo);
     } else {
         debug_printf("video: the history is empty (history on, then play the part to export)");
+    }
+    if (video_record_isActive()) {
+        debug_printf("video: recording live (video record for its figures)");
     }
     uint64_t a = 0;
     uint64_t b = 0;
@@ -91,6 +96,80 @@ console_cmd_video_runExport(uint64_t from, uint64_t to, const char *path, int sc
     return 1;
 }
 
+static void
+console_cmd_video_recordStatus(void)
+{
+    video_record_status_t st;
+    char err[512];
+    video_record_getStatus(&st, err, sizeof(err));
+    if (!st.active) {
+        debug_printf("video: not recording (video record on [<file>] [scale=N])");
+        return;
+    }
+    debug_printf("video: recording %s: %llu frames (%.2f s of video) in %.1f s%s", st.path,
+                 (unsigned long long)st.frames, st.seconds, st.elapsed, st.samples ? ", with sound" : "");
+    if (st.held || st.lost || st.queued) {
+        debug_printf("video: writer %d queued, %llu held (the picture before repeated), %llu lost", st.queued,
+                     (unsigned long long)st.held, (unsigned long long)st.lost);
+    }
+    if (err[0]) {
+        debug_error("video: %s", err);
+    }
+}
+
+static void
+console_cmd_video_record(int argc, char **argv)
+{
+    if (argc < 3 || strcmp(argv[2], "status") == 0) {
+        console_cmd_video_recordStatus();
+        return;
+    }
+    if (strcmp(argv[2], "off") == 0 || strcmp(argv[2], "stop") == 0) {
+        if (!video_record_isActive()) {
+            debug_printf("video: not recording");
+            return;
+        }
+        debug_printf("video: finishing the recording...");
+        video_record_status_t st;
+        char err[512];
+        if (!video_record_stop(&st, err, sizeof(err))) {
+            debug_error("video: %s", err);
+            return;
+        }
+        debug_printf("video: wrote %s: %llu frames, %.2f s%s, recorded in %.1f s", st.path,
+                     (unsigned long long)st.frames, st.seconds, st.samples ? " with sound" : "", st.elapsed);
+        if (st.held || st.lost) {
+            debug_printf("video: the writer fell behind: %llu pictures held (the one before repeated), %llu lost",
+                         (unsigned long long)st.held, (unsigned long long)st.lost);
+        }
+        return;
+    }
+    if (strcmp(argv[2], "on") != 0 && strcmp(argv[2], "start") != 0) {
+        debug_error("video: usage: video record on [<file|folder>] [scale=N] | off | status");
+        return;
+    }
+    const char *path = NULL;
+    int scale = 0;
+    for (int i = 3; i < argc; ++i) {
+        if (strncmp(argv[i], "scale=", 6) == 0) {
+            scale = atoi(argv[i] + 6);
+        } else if (!path) {
+            path = argv[i];
+        } else {
+            debug_error("video: unknown option %s", argv[i]);
+            return;
+        }
+    }
+    char err[512];
+    if (!video_record_start(path, scale, err, sizeof(err))) {
+        debug_error("video: %s", err);
+        return;
+    }
+    video_record_status_t st;
+    video_record_getStatus(&st, NULL, 0);
+    debug_printf("video: recording to %s (video record off to finish)", st.path);
+}
+
 int
 console_cmd_video_command(int argc, char **argv)
 {
@@ -108,6 +187,10 @@ console_cmd_video_command(int argc, char **argv)
         } else {
             debug_error("video: no ffmpeg answers%s", argc >= 3 ? " there" : "");
         }
+        return 1;
+    }
+    if (strcmp(argv[1], "record") == 0) {
+        console_cmd_video_record(argc, argv);
         return 1;
     }
     if (strcmp(argv[1], "export") != 0) {

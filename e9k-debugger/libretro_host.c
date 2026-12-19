@@ -37,6 +37,7 @@
 #include "state_wrap.h"
 #include "libretro_host_internal.h"
 #include "loop_timing.h"
+#include "video_record.h"
 
 
 #define LIBRETRO_HOST_SAVE_STATE_MAX_BYTES (512u * 1024u * 1024u)
@@ -2025,6 +2026,7 @@ libretro_host_start(const char *corePath, const char *romPath,
 void
 libretro_host_shutdown(void)
 {
+    video_record_coreUnloading();   /* finish a live recording so the file plays */
     if (libretro_host.gameLoaded && libretro_host.unloadGame) {
         libretro_host.unloadGame();
     }

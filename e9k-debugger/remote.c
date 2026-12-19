@@ -75,6 +75,7 @@ typedef int remote_socket_t;
 #include "time_travel.h"
 #include "frame_stats_ui.h"
 #include "video_export.h"
+#include "video_record.h"
 #include "video_writer.h"
 #include "frame_stats.h"
 #include "frame_stats_episodes.h"
@@ -745,6 +746,7 @@ remote_cmdHelp(void)
         "disasm <addr> [count]        - disassemble instructions (Amiga: hw = register names, lib = library calls, call = the line with the function's name)",
         "screenshot <path.png>        - save the current frame as PNG",
         "video export <from> <to>|loop <path> [scale=N] - replay recorded frames into .mp4/.mkv/.mov/.webm/.gif (ffmpeg), .wav, or a folder of PNGs + audio.wav; video [ffmpeg [path|auto]]",
+        "video record on [path] [scale=N] | off | status - record live: every emulated frame with its sound, on a writer thread (no path: videos/<game>-<date>-<time>.mp4 beside the saves folder)",
         "input <button> <0|1> [port]  - hold or release a RetroPad button",
         "press <button> [frames] [port] - press a button for n frames (default 6), then release",
         "click [left|right|middle] [frames] - click a mouse button (held 3 frames by default)",
@@ -3293,10 +3295,84 @@ remote_cmdWhere(int argc, char **argv)
     remote_sendReply(&s);
 }
 
-/* video export <from> <to> <path> [scale=N] | video export loop <path> [scale=N] | video [ffmpeg [path|auto]] */
+static void
+remote_videoRecordJson(remote_str_t *s, const video_record_status_t *st)
+{
+    remote_strAppend(s, ",\"path\":");
+    remote_strAppendJsonString(s, st->path);
+    remote_strAppendf(s, ",\"kind\":\"%s\",\"frames\":%llu,\"held\":%llu,\"lost\":%llu,\"samples\":%llu,\"queued\":%d,"
+                      "\"width\":%d,\"height\":%d,\"out_width\":%d,\"out_height\":%d,\"fps\":%.4f,\"seconds\":%.3f,"
+                      "\"elapsed\":%.2f",
+                      st->kind, (unsigned long long)st->frames, (unsigned long long)st->held,
+                      (unsigned long long)st->lost, (unsigned long long)st->samples, st->queued, st->width, st->height,
+                      st->outWidth, st->outHeight, st->fps, st->seconds, st->elapsed);
+}
+
+/* video record on [path] [scale=N] | off | status */
+static void
+remote_cmdVideoRecord(int argc, char **argv)
+{
+    const char *sub = argc >= 3 ? argv[2] : "status";
+    video_record_status_t st;
+    char err[512];
+    if (strcmp(sub, "on") == 0 || strcmp(sub, "start") == 0) {
+        const char *path = NULL;
+        int scale = 0;
+        for (int i = 3; i < argc; ++i) {
+            if (strncmp(argv[i], "scale=", 6) == 0) {
+                scale = atoi(argv[i] + 6);
+            } else if (!path) {
+                path = argv[i];
+            }
+        }
+        if (!video_record_start(path, scale, err, sizeof(err))) {
+            remote_replyError(err);
+            return;
+        }
+        video_record_getStatus(&st, NULL, 0);
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true,\"recording\":true,\"path\":");
+        remote_strAppendJsonString(&s, st.path);
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "off") == 0 || strcmp(sub, "stop") == 0) {
+        if (!video_record_stop(&st, err, sizeof(err))) {
+            remote_replyError(err);
+            return;
+        }
+        remote_str_t s = {0};
+        remote_strAppend(&s, "{\"ok\":true,\"recording\":false");
+        remote_videoRecordJson(&s, &st);
+        remote_sendReply(&s);
+        return;
+    }
+    if (strcmp(sub, "status") != 0) {
+        remote_replyError("usage: video record on [path] [scale=N] | off | status");
+        return;
+    }
+    video_record_getStatus(&st, err, sizeof(err));
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"recording\":%s", st.active ? "true" : "false");
+    if (st.active) {
+        remote_videoRecordJson(&s, &st);
+    }
+    if (err[0]) {
+        remote_strAppend(&s, ",\"error\":");
+        remote_strAppendJsonString(&s, err);
+    }
+    remote_sendReply(&s);
+}
+
+/* video export <from> <to> <path> [scale=N] | video export loop <path> [scale=N] | video record ... |
+ * video [ffmpeg [path|auto]] */
 static void
 remote_cmdVideo(int argc, char **argv)
 {
+    if (argc >= 2 && strcmp(argv[1], "record") == 0) {
+        remote_cmdVideoRecord(argc, argv);
+        return;
+    }
     if (argc < 2 || strcmp(argv[1], "ffmpeg") == 0) {
         if (argc >= 3) {
             video_writer_setFfmpegPath(strcmp(argv[2], "auto") == 0 ? NULL : argv[2]);
@@ -3313,11 +3389,13 @@ remote_cmdVideo(int argc, char **argv)
         if (frame_stats_ui_getLoop(&a, &b, NULL)) {
             remote_strAppendf(&s, ",\"loop\":[%llu,%llu]", (unsigned long long)a, (unsigned long long)b);
         }
+        remote_strAppendf(&s, ",\"recording\":%s", video_record_isActive() ? "true" : "false");
         remote_sendReply(&s);
         return;
     }
     if (strcmp(argv[1], "export") != 0) {
-        remote_replyError("usage: video [ffmpeg [path|auto]] | video export <from> <to>|loop <path> [scale=N]");
+        remote_replyError("usage: video [ffmpeg [path|auto]] | video export <from> <to>|loop <path> [scale=N] | "
+                          "video record on [path] [scale=N]|off|status");
         return;
     }
     uint64_t from = 0, to = 0;

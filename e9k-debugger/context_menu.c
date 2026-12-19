@@ -27,6 +27,8 @@
 #include "help.h"
 #include "settings.h"
 #include "ui.h"
+#include "video_record.h"
+#include "video_record_ui.h"
 
 enum {
     CONTEXT_MENU_SHOW = 1,
@@ -90,6 +92,14 @@ context_menu_action(void *user, int arg)
 {
     (void)arg;
     ui_runAction((const char *)user);
+}
+
+static void
+context_menu_videoRecord(void *user, int arg)
+{
+    (void)user;
+    (void)arg;
+    video_record_ui_toggle();
 }
 
 static void
@@ -182,6 +192,10 @@ context_menu_addPicture(e9ui_menu_t *menu)
     context_menu_addAction(menu, "Restore state", "restore_state", debugger.hasStateSnapshot ? 0 : E9UI_MENU_DISABLED);
     e9ui_menu_addItem(menu, "Screenshot to clipboard", context_menu_key("screenshot", key, sizeof(key)), 0,
                       context_menu_screenshot, NULL, 0);
+    int recordingVideo = video_record_isActive();
+    e9ui_menu_addItem(menu, recordingVideo ? "Stop recording video" : "Record video",
+                      context_menu_key("video_record", key, sizeof(key)), recordingVideo ? E9UI_MENU_CHECKED : 0,
+                      context_menu_videoRecord, NULL, 0);
     e9ui_menu_addSeparator(menu);
     if (emu_mouseCaptureSupported()) {
         e9ui_menu_addItem(menu, "Capture mouse", context_menu_key("mouse_release", key, sizeof(key)), 0,

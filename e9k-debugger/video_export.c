@@ -19,6 +19,7 @@
 #include "frame_stats_profile.h"
 #include "libretro_host.h"
 #include "state_buffer.h"
+#include "video_record.h"
 #include "video_writer.h"
 
 static void
@@ -75,6 +76,11 @@ video_export_range(uint64_t from, uint64_t to, const char *path, int scale, vide
         uint64_t t = from;
         from = to;
         to = t;
+    }
+    if (video_record_isActive()) {
+        /* both want the core's sound; the replay would also go into the recording */
+        snprintf(err, errCap, "a live recording is running: video record off first");
+        return 0;
     }
     state_buffer_info_t hist;
     state_buffer_getInfo(&hist);

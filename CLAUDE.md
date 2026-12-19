@@ -127,6 +127,16 @@ writes each frame's picture (`libretro_host_getFrame`) and sound (`libretro_host
 (H.264 + AAC), `.webm`, `.gif` through an ffmpeg process (pictures piped raw, sound to a WAV, then a second ffmpeg run joins them),
 `.wav`, or a folder of PNGs + audio.wav (no ffmpeg). ffmpeg: `video ffmpeg <path>` (saved as `comp.config.ffmpeg`; `auto` forgets it), `$E9K_FFMPEG`, beside the exe, or the PATH.
 No path in the GUI opens a save dialog; the stats chart's Loop range menu has Export video.... The window waits while it runs.
+Live recording: `video record on [<path>] [scale=N]` / `off` / `video record` (status) (`video_record.c`, hooked around
+`_libretro_host_runOnce` in `runtime_executeFrame` for frames run forward, not restores or `frame_stats_isReplaying()`
+replays; stopped by `libretro_host_shutdown`) writes every emulated frame and its sound; no path: `videos/<game>-<date>-<time>.mp4`
+beside the saves folder. `video_writer_openOptions` with `threaded` encodes on a writer thread (16-picture queue, x264
+`veryfast`); when full it waits 10 ms, then repeats the picture before (`held`; `lost` after 2 s). Range export is
+refused while recording (one audio tap). MCP `e9k_video action=record_start|record_stop|record_status`.
+In the GUI (`video_record_ui.c`): the toolbar **REC** button (every system; red and pulsing while recording, whoever started it:
+`video_record_ui_poll` in `runtime_runLoop`), the picture menu's Record video / Stop recording video (ticked while on) and the
+rebindable `video_record` hotkey (Alt+R) start and stop a recording to the default file; the status bar shows a red `REC m:ss`
+(real time) with `HELD:n` / `LOST:n` once there are any; stopping prints the file in the console and a transient message.
 
 Exact frames and restores on the Amiga need this branch's ami9000 (`make -C ami9000 platform=win
 CC=x86_64-w64-mingw32-gcc`, about 9 minutes); rebuild it after switching from an upstream checkout.
@@ -322,7 +332,7 @@ session after changing `e9k_mcp.py`.
 | `e9k_source`, `e9k_step`, `e9k_trace` | source around the PC, call stack, `eval`; step/next/finish/stepi; many steps in one reply with changed registers (use instead of repeated steps) |
 | `e9k_time_travel` | history range, `seek` to a frame, `rewind` N; inputs replay exactly |
 | `e9k_state` | save/load a state file |
-| `e9k_video` | write recorded frames (`from`/`to` or the stats `loop` range) as .mp4/.mkv/.mov/.webm/.gif (ffmpeg), .wav, or a folder of PNGs |
+| `e9k_video` | write recorded frames (`from`/`to` or the stats `loop` range) as .mp4/.mkv/.mov/.webm/.gif (ffmpeg), .wav, or a folder of PNGs; `record_start`/`record_stop` record live |
 | `e9k_module` | Amiga: find a program in RAM by its bytes (`load`/`watch`), name buffers (`range`), list `syms`, `where` is an address |
 | `e9k_profile` | sampling profiler: `run` N frames, report by function/label/pc |
 | `e9k_stats` | Amiga frame statistics: `on`, `slow`, `episodes` (slowdowns), `profile`/`blits`/`waterfall`/`calls` of an episode or frame, `report` (HTML+JSON), `compare` two reports |

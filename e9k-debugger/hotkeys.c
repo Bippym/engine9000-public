@@ -121,6 +121,7 @@ static const hotkeys_config_spec_t hotkeys_configSpecs[] = {
     { "fullscreen", "Fullscreen", SDLK_RETURN, KMOD_ALT },
     { "mouse_release", "Capture/Release Mouse", SDLK_LALT, (SDL_Keymod)(KMOD_CTRL | KMOD_ALT) },
     { "context_menu", "Menu", SDLK_F10, KMOD_SHIFT },
+    { "video_record", "Record Video On/Off", SDLK_r, KMOD_ALT },
     { "prompt_focus", "Prompt Focus", SDLK_TAB, 0 },
     { "continue", "Continue", SDLK_c, KMOD_ALT },
     { "pause", "Pause", SDLK_p, KMOD_ALT },

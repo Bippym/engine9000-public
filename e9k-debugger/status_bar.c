@@ -3,6 +3,8 @@
  *
  * https://github.com/alpine9000/engine9000-public
  *
+ * Modified December 2026 by Mark Green (github.com/Bippym/engine9000-public): a red REC timer while a video records.
+ *
  * See COPYING for license details
  */
 
@@ -19,6 +21,7 @@
 #include "e9ui_text_cache.h"
 #include "gl_composite.h"
 #include "ui_test.h"
+#include "video_record_ui.h"
 
 typedef struct status_bar_state {
     int prefH;
@@ -143,6 +146,16 @@ status_bar_render(e9ui_component_t *self, e9ui_context_t *ctx)
         if (tex) {
             SDL_Rect dst = { r.x + 12, r.y + (r.h - th)/2, tw, th };
             SDL_RenderCopy(ctx->renderer, tex, NULL, &dst);
+            char rec[96];
+            if (video_record_ui_statusText(rec, sizeof(rec)) > 0) {
+                SDL_Color red = { 0xff, 0x40, 0x40, 0xff };
+                int rw = 0, rh = 0;
+                SDL_Texture *recTex = e9ui_text_cache_getText(ctx->renderer, font, rec, red, &rw, &rh);
+                if (recTex) {
+                    SDL_Rect recDst = { dst.x + tw, r.y + (r.h - rh)/2, rw, rh };
+                    SDL_RenderCopy(ctx->renderer, recTex, NULL, &recDst);
+                }
+            }
         }
     } else {
         int textY = r.y + 8;
