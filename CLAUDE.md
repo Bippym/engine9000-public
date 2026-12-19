@@ -121,7 +121,7 @@ an A600 (the A1200 model's blitter phase stalls on the stress disk). Records als
 words, interrupt acks and the buffer-swap line per frame. `tools/make-amiga-test-adf.py`
 writes a bootable stress-test disk with known phases (light, blitter, copper, CPU).
 
-Video export: console/remote `video export <from> <to>|<from>-<to>|loop [<path>] [scale=N]` (`video_export.c`, `console_cmd_video.c`;
+Video export: console/remote `video export <from> <to>|<from>-<to>|loop [<path>] [scale=N]` (`video_export.c` drives `video_writer.c`, which does the files: open/addFrame/addAudio/close; `console_cmd_video.c`;
 MCP `e9k_video`) replays the frames from the history with `frame_stats_replayFrames` (sound muted, then back where it was) and
 writes each frame's picture (`libretro_host_getFrame`) and sound (`libretro_host_setAudioTap`, before muting): `.mp4/.mkv/.mov`
 (H.264 + AAC), `.webm`, `.gif` through an ffmpeg process (pictures piped raw, sound to a WAV, then a second ffmpeg run joins them),

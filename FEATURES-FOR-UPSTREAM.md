@@ -554,7 +554,7 @@ with its sound: exact, whatever the encoding speed, and back to the frame it was
 `.mp4/.mkv/.mov` (H.264 + AAC), `.webm` (VP9 + Opus) and `.gif` through an ffmpeg process (optional; found by `video ffmpeg`,
 `$E9K_FFMPEG`, beside the exe or on the PATH: pictures are piped raw, the sound goes to a WAV and a second run joins them), `.wav`,
 or a folder of `frame_000000.png`... + `audio.wav` with no ffmpeg at all. Pixels are repeated so none is lost (an Amiga frame's lines doubled), times `scale` (default: 540 lines or more), and the width
-follows the core's aspect. New files `video_export.c`, `console_cmd_video.c`; hooks: `libretro_host_setAudioTap` (two lines in
+follows the core's aspect. New files `video_writer.c` (the file writing: open, add frame, add sound, close), `video_export.c` (the replay), `console_cmd_video.c`; hooks: `libretro_host_setAudioTap` (two lines in
 the audio callbacks), `libretro_host_getTimingSampleRate`, `libretro_host_getAudioSuppressed`.
 
 ## Live Amiga core options

@@ -75,6 +75,7 @@ typedef int remote_socket_t;
 #include "time_travel.h"
 #include "frame_stats_ui.h"
 #include "video_export.h"
+#include "video_writer.h"
 #include "frame_stats.h"
 #include "frame_stats_episodes.h"
 #include "frame_stats_profile.h"
@@ -3298,9 +3299,9 @@ remote_cmdVideo(int argc, char **argv)
 {
     if (argc < 2 || strcmp(argv[1], "ffmpeg") == 0) {
         if (argc >= 3) {
-            video_export_setFfmpegPath(strcmp(argv[2], "auto") == 0 ? NULL : argv[2]);
+            video_writer_setFfmpegPath(strcmp(argv[2], "auto") == 0 ? NULL : argv[2]);
         }
-        const char *ffmpeg = video_export_ffmpegPath();
+        const char *ffmpeg = video_writer_ffmpegPath();
         remote_str_t s = {0};
         remote_strAppend(&s, "{\"ok\":true,\"ffmpeg\":");
         if (ffmpeg) {

@@ -22,6 +22,7 @@
 #include "frame_stats_ui.h"
 #include "state_buffer.h"
 #include "video_export.h"
+#include "video_writer.h"
 
 #define CONSOLE_CMD_VIDEO_USAGE "video export <from> <to>|<from>-<to>|loop [<file|folder>] [scale=N]\nvideo ffmpeg [<path>|auto]"
 
@@ -40,7 +41,7 @@ console_cmd_video_frame(const char *text, uint64_t *out)
 static void
 console_cmd_video_status(void)
 {
-    const char *ffmpeg = video_export_ffmpegPath();
+    const char *ffmpeg = video_writer_ffmpegPath();
     debug_printf("video: ffmpeg %s", ffmpeg ? ffmpeg : "not found (video files need it; PNGs and WAV do not)");
     state_buffer_info_t info;
     state_buffer_getInfo(&info);
@@ -61,7 +62,7 @@ console_cmd_video_status(void)
 int
 console_cmd_video_runExport(uint64_t from, uint64_t to, const char *path, int scale)
 {
-    if (video_export_needsFfmpeg(path) && video_export_ffmpegPath()) {
+    if (video_writer_needsFfmpeg(path) && video_writer_ffmpegPath()) {
         debug_printf("video: writing frames %llu-%llu to %s (the window waits until it is done)...",
                      (unsigned long long)from, (unsigned long long)to, path);
     }
@@ -99,9 +100,9 @@ console_cmd_video_command(int argc, char **argv)
     }
     if (strcmp(argv[1], "ffmpeg") == 0) {
         if (argc >= 3) {
-            video_export_setFfmpegPath(strcmp(argv[2], "auto") == 0 ? NULL : argv[2]);
+            video_writer_setFfmpegPath(strcmp(argv[2], "auto") == 0 ? NULL : argv[2]);
         }
-        const char *ffmpeg = video_export_ffmpegPath();
+        const char *ffmpeg = video_writer_ffmpegPath();
         if (ffmpeg) {
             debug_printf("video: ffmpeg %s", ffmpeg);
         } else {
@@ -153,7 +154,7 @@ console_cmd_video_command(int argc, char **argv)
         static const char *filters[] = { "*.mp4", "*.mkv", "*.mov", "*.webm", "*.gif", "*.wav" };
         char name[64];
         snprintf(name, sizeof(name), "e9k-%llu-%llu.%s", (unsigned long long)from, (unsigned long long)to,
-                 video_export_ffmpegPath() ? "mp4" : "wav");
+                 video_writer_ffmpegPath() ? "mp4" : "wav");
         const char *got = debugger_platform_saveFileDialog("Export video", name, 6, filters,
                                                            "Video (.mp4 .mkv .mov .webm .gif) or sound (.wav)");
         if (!got || !*got) {

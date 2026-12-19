@@ -46,7 +46,7 @@
 #include "settings.h"
 #include "transition.h"
 #include "ui_test.h"
-#include "video_export.h"
+#include "video_writer.h"
 
 static const char config_uiTestSessionConfigName[] = ".e9k-debugger.cfg";
 
@@ -209,8 +209,8 @@ config_persistConfig(FILE *f)
     if (ui_getSourcePanes() == 1) {
         fprintf(f, "comp.config.source_panes=1\n");
     }
-    if (video_export_ffmpegSetting()[0]) {
-        fprintf(f, "comp.config.ffmpeg=%s\n", video_export_ffmpegSetting());
+    if (video_writer_ffmpegSetting()[0]) {
+        fprintf(f, "comp.config.ffmpeg=%s\n", video_writer_ffmpegSetting());
     }
     fprintf(f, "comp.config.transition=%s\n", transition_modeName(e9ui->transition.mode));
     fprintf(f, "comp.config.core_system=%d\n", target->coreIndex);
@@ -388,7 +388,7 @@ config_loadConfigFile(const char *path)
             } else if (strcmp(prop, "lib_fd_dir") == 0) {
                 amiga_lvo_loadFdDir(value);
             } else if (strcmp(prop, "ffmpeg") == 0) {
-                video_export_setFfmpegPath(value);
+                video_writer_setFfmpegPath(value);
             } else if (strcmp(prop, "source_panes") == 0) {
                 ui_setSourcePanes(atoi(value) == 1 ? 1 : 2);
             } else if (strcmp(prop, "core_system") == 0) {
