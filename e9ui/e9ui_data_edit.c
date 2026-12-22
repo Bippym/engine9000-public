@@ -288,8 +288,8 @@ data_edit_font(e9ui_context_t *ctx)
     if (!ctx) {
         return NULL;
     }
-    if (e9ui && e9ui->theme.text.source) {
-        return e9ui->theme.text.source;
+    if (e9ui && e9ui->theme.text.code) {
+        return e9ui->theme.text.code;
     }
     return ctx->font;
 }

@@ -9,7 +9,7 @@
  *   playback speed (runtime_setPlaybackSpeed); step player hooks; debug text to frame-stats markers;
  *   module_poll() (watched symbol modules found automatically), libretro_host_amiga_systemPoll() (the Amiga OS followed
  *   while the SYSTEM window, remote "system" or tracking wants it); live video recording around each frame run forward
- *   and video_record_ui_poll() (the REC button).
+ *   video_record_ui_poll() (the REC button) and video_export_poll() (a GUI video export, a step per pass).
  *
  * See COPYING for license details
  */
@@ -47,6 +47,8 @@
 #include "time_travel.h"
 #include "loop_timing.h"
 #include "step_player.h"
+#include "video_export.h"
+#include "fonts_ui.h"
 #include "frame_stats.h"
 #include "frame_stats_ui.h"
 
@@ -484,7 +486,10 @@ runtime_runLoop(void)
             }
             e9ui->pendingRemove = NULL;
         }
+        fonts_ui_poll(&e9ui->ctx);
         settings_pollRebuild(&e9ui->ctx);
+        /* a video export replays its frames here, a step per pass; meanwhile nothing else runs the core */
+        int exporting = video_export_poll();
         if (debugger.libretro.enabled) {
             int paused = 0;
             if (libretro_host_debugIsPaused(&paused)) {
@@ -537,9 +542,14 @@ runtime_runLoop(void)
             double dt = (double)(now - debugger.frameTimeCounter) / (double)SDL_GetPerformanceFrequency();
             debugger.frameTimeCounter = now;
 
-            step_player_poll(dt);   /* steps by itself at a set rate while on (step_player.c) */
+            if (!exporting) {
+                step_player_poll(dt);   /* steps by itself at a set rate while on (step_player.c) */
+            }
             int running = machine_getRunning(debugger.machine);
             int modalOpen = (e9ui && (e9ui->settingsModal || e9ui->coreOptionsModal || e9ui->helpModal)) ? 1 : 0;
+            if (exporting) {
+                modalOpen = 1;
+            }
             if (modalOpen) {
                 running = 0;
             }
@@ -593,7 +603,9 @@ runtime_runLoop(void)
             runtime_drainDebugText();
             loop_timing_phaseEnd(LOOP_TIMING_EMU);
         }
-        frame_stats_ui_loopPoll();   /* the chart's loop range: back to its start at its end */
+        if (!exporting) {
+            frame_stats_ui_loopPoll();   /* the chart's loop range: back to its start at its end */
+        }
         profile_drainStream();
         module_poll();
         libretro_host_amiga_systemPoll();

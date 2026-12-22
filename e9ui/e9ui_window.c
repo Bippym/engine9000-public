@@ -37,6 +37,10 @@ typedef struct e9ui_window_overlay_state
     int minHeightPx;
     int maximized;
     int restoreRectValid;
+    /* the size before the interface scale changed, so changing it back gives the same rectangle */
+    e9ui_rect_t scaleBaseRect;
+    e9ui_rect_t scaleLastRect;
+    float scaleBase;
     int closeOnEscape;
     e9ui_window_close_cb_t onClose;
     void *onCloseUser;
@@ -1688,6 +1692,46 @@ e9ui_windowBringOnScreen(e9ui_window_t *window, e9ui_context_t *ctx)
     int minH = st->minHeightPx > 0 ? st->minHeightPx : e9ui_scale_px(ctx, 80);
     e9ui_window_overlayClampRectToBounds(&st->rect, ctx, minW, minH);
     e9ui_window_overlayRaiseToFront(window->windowComp);
+}
+
+void
+e9ui_windowRescaleAll(const e9ui_context_t *ctx, float oldScale, float newScale)
+{
+    e9ui_component_t *host = e9ui_getOverlayHost();
+    e9ui_child_iterator iter;
+    if (!ctx || !host || oldScale <= 0.0f || oldScale == newScale || !e9ui_child_iterateChildren(host, &iter)) {
+        return;
+    }
+    for (e9ui_child_iterator *it = e9ui_child_interateNext(&iter); it; it = e9ui_child_interateNext(&iter)) {
+        if (!it->child || !it->child->name || strcmp(it->child->name, "e9ui_window_overlay") != 0) {
+            continue;
+        }
+        e9ui_window_overlay_state_t *st = (e9ui_window_overlay_state_t *)it->child->state;
+        if (!st || st->maximized) {
+            continue;
+        }
+        if (st->scaleBase <= 0.0f || memcmp(&st->scaleLastRect, &st->rect, sizeof(st->rect)) != 0) {
+            st->scaleBaseRect = st->rect;
+            st->scaleBase = oldScale;
+        }
+        float ratio = newScale / st->scaleBase;
+        st->rect = st->scaleBaseRect;
+        st->rect.w = (int)((float)st->rect.w * ratio + 0.5f);
+        st->rect.h = (int)((float)st->rect.h * ratio + 0.5f);
+        if (ctx->winW > 0 && st->rect.w > ctx->winW) {
+            st->rect.w = ctx->winW;
+        }
+        if (ctx->winH > 0 && st->rect.h > ctx->winH) {
+            st->rect.h = ctx->winH;
+        }
+        if (ctx->winW > 0 && st->rect.x + st->rect.w > ctx->winW) {
+            st->rect.x = ctx->winW - st->rect.w;
+        }
+        if (ctx->winH > 0 && st->rect.y + st->rect.h > ctx->winH) {
+            st->rect.y = ctx->winH - st->rect.h;
+        }
+        st->scaleLastRect = st->rect;
+    }
 }
 
 void

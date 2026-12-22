@@ -75,6 +75,7 @@ typedef int remote_socket_t;
 #include "time_travel.h"
 #include "frame_stats_ui.h"
 #include "video_export.h"
+#include "video_export_ui.h"
 #include "video_record.h"
 #include "video_writer.h"
 #include "frame_stats.h"
@@ -745,7 +746,7 @@ remote_cmdHelp(void)
         "write <addr> <hexbytes>      - write bytes to memory",
         "disasm <addr> [count]        - disassemble instructions (Amiga: hw = register names, lib = library calls, call = the line with the function's name)",
         "screenshot <path.png>        - save the current frame as PNG",
-        "video export <from> <to>|loop <path> [scale=N] - replay recorded frames into .mp4/.mkv/.mov/.webm/.gif (ffmpeg), .wav, or a folder of PNGs + audio.wav; video [ffmpeg [path|auto]]",
+        "video export <from> <to>|loop <path> [scale=N] [wait=0] - replay recorded frames into .mp4/.mkv/.mov/.webm/.gif (ffmpeg), .wav, or a folder of PNGs + audio.wav (waits for it; wait=0: a job in the main loop, the GUI shows its progress); video export status|cancel; video [ffmpeg [path|auto]]",
         "video record on [path] [scale=N] | off | status - record live: every emulated frame with its sound, on a writer thread (no path: videos/<game>-<date>-<time>.mp4 beside the saves folder)",
         "input <button> <0|1> [port]  - hold or release a RetroPad button",
         "press <button> [frames] [port] - press a button for n frames (default 6), then release",
@@ -3364,6 +3365,42 @@ remote_cmdVideoRecord(int argc, char **argv)
     remote_sendReply(&s);
 }
 
+/* video export status: the running job's progress, or the last one's outcome */
+static void
+remote_cmdVideoExportStatus(int cancelling)
+{
+    video_export_progress_t p;
+    video_export_getProgress(&p);
+    remote_str_t s = {0};
+    remote_strAppendf(&s, "{\"ok\":true,\"running\":%s", p.active ? "true" : "false");
+    if (p.active) {
+        remote_strAppend(&s, ",\"path\":");
+        remote_strAppendJsonString(&s, p.path);
+        remote_strAppendf(&s, ",\"from\":%llu,\"to\":%llu,\"done\":%llu,\"total\":%llu,\"elapsed\":%.2f,"
+                          "\"eta\":%.2f,\"finishing\":%s,\"cancelling\":%s",
+                          (unsigned long long)p.from, (unsigned long long)p.to, (unsigned long long)p.done,
+                          (unsigned long long)p.total, p.elapsed, p.eta, p.finishing ? "true" : "false",
+                          (p.cancelling || cancelling) ? "true" : "false");
+    }
+    video_export_last_t last;
+    video_export_getLast(&last);
+    if (last.ended) {
+        remote_strAppendf(&s, ",\"last\":{\"ok\":%s,\"cancelled\":%s,\"from\":%llu,\"to\":%llu,\"path\":",
+                          last.ok ? "true" : "false", last.cancelled ? "true" : "false",
+                          (unsigned long long)last.from, (unsigned long long)last.to);
+        remote_strAppendJsonString(&s, last.path);
+        remote_strAppendf(&s, ",\"kind\":\"%s\",\"frames\":%llu,\"samples\":%llu,\"seconds\":%.2f",
+                          last.result.kind, (unsigned long long)last.result.frames,
+                          (unsigned long long)last.result.samples, last.result.seconds);
+        if (last.err[0]) {
+            remote_strAppend(&s, ",\"error\":");
+            remote_strAppendJsonString(&s, last.err);
+        }
+        remote_strAppend(&s, "}");
+    }
+    remote_sendReply(&s);
+}
+
 /* video export <from> <to> <path> [scale=N] | video export loop <path> [scale=N] | video record ... |
  * video [ffmpeg [path|auto]] */
 static void
@@ -3389,13 +3426,24 @@ remote_cmdVideo(int argc, char **argv)
         if (frame_stats_ui_getLoop(&a, &b, NULL)) {
             remote_strAppendf(&s, ",\"loop\":[%llu,%llu]", (unsigned long long)a, (unsigned long long)b);
         }
-        remote_strAppendf(&s, ",\"recording\":%s", video_record_isActive() ? "true" : "false");
+        remote_strAppendf(&s, ",\"recording\":%s,\"exporting\":%s", video_record_isActive() ? "true" : "false",
+                          video_export_isBusy() ? "true" : "false");
         remote_sendReply(&s);
         return;
     }
     if (strcmp(argv[1], "export") != 0) {
-        remote_replyError("usage: video [ffmpeg [path|auto]] | video export <from> <to>|loop <path> [scale=N] | "
+        remote_replyError("usage: video [ffmpeg [path|auto]] | video export <from> <to>|loop <path> [scale=N] [wait=0] | "
+                          "video export status|cancel | "
                           "video record on [path] [scale=N]|off|status");
+        return;
+    }
+    if (argc >= 3 && (strcmp(argv[2], "status") == 0 || strcmp(argv[2], "cancel") == 0)) {
+        int cancelled = strcmp(argv[2], "cancel") == 0 ? video_export_cancel() : 0;
+        if (strcmp(argv[2], "cancel") == 0 && !cancelled) {
+            remote_replyError("no video export is running");
+            return;
+        }
+        remote_cmdVideoExportStatus(cancelled);
         return;
     }
     uint64_t from = 0, to = 0;
@@ -3420,13 +3468,25 @@ remote_cmdVideo(int argc, char **argv)
         return;
     }
     int scale = 0;
+    int wait = 1;
     for (int i = next + 1; i < argc; ++i) {
         if (strncmp(argv[i], "scale=", 6) == 0) {
             scale = atoi(argv[i] + 6);
+        } else if (strncmp(argv[i], "wait=", 5) == 0) {
+            wait = atoi(argv[i] + 5) != 0;
         }
     }
     video_export_result_t r;
     char err[512];
+    if (!wait) {
+        /* a job the main loop runs (with the GUI's progress window); video export status / cancel follow it */
+        if (!video_export_ui_start(from, to, argv[next], scale, err, sizeof(err))) {
+            remote_replyError(err);
+            return;
+        }
+        remote_cmdVideoExportStatus(0);
+        return;
+    }
     if (!video_export_range(from, to, argv[next], scale, &r, err, sizeof(err))) {
         remote_replyError(err);
         return;
@@ -4583,6 +4643,24 @@ usage:
     remote_replyError("usage: trace [n=N (1..10000, default 20)] [mode=line|instr|over] [until=<addr|symbol|file:line>] [timeout=ms]");
 }
 
+/* While a video export job runs it owns the machine: only commands that leave it alone get through. */
+static int
+remote_allowedWhileExporting(const char *line)
+{
+    static const char *const allowed[] = { "ping", "help", "status", "video", "screenshot", "log", "quit", "exit",
+                                           "console", NULL };   /* console: console_cmd_sendLine has its own gate */
+    size_t n = 0;
+    while (line[n] && !isspace((unsigned char)line[n])) {
+        n++;
+    }
+    for (int i = 0; allowed[i]; ++i) {
+        if (strlen(allowed[i]) == n && strncmp(line, allowed[i], n) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void
 remote_handleLine(char *line)
 {
@@ -4594,6 +4672,11 @@ remote_handleLine(char *line)
         line[--len] = '\0';
     }
     if (len == 0) {
+        return;
+    }
+
+    if (video_export_isBusy() && !remote_allowedWhileExporting(line)) {
+        remote_replyError("a video export is running: video export status / video export cancel");
         return;
     }
 

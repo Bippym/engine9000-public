@@ -31,6 +31,8 @@
 #include "libretro_host.h"
 #include "state_buffer.h"
 #include "time_travel.h"
+#include "video_export.h"
+#include "video_record.h"
 
 #define FRAME_STATS_UI_MAX_COLUMNS 4096
 #define FRAME_STATS_UI_FPS_SERIES (-1)
@@ -73,11 +75,12 @@ enum {
     FRAME_STATS_UI_BTN_EPISODES,
     FRAME_STATS_UI_BTN_EXPORT,
     FRAME_STATS_UI_BTN_LOOP,
+    FRAME_STATS_UI_BTN_VIDEO,
     FRAME_STATS_UI_BUTTONS
 };
 static const char *frame_stats_ui_buttonText[FRAME_STATS_UI_BUTTONS] = { "-", "+", "All", "Pause", "Live", "Stacked",
                                                                          "Glass", "More detail", "Export",
-                                                                         "Loop" };
+                                                                         "Loop", "Export video" };
 
 enum {
     FRAME_STATS_UI_DRAG_NONE,
@@ -621,18 +624,29 @@ frame_stats_ui_drawToolbar(e9ui_context_t *ctx, SDL_Rect area, int y)
     }
     char label[80];
     snprintf(label, sizeof(label), frame_stats_ui_isPaused() ? "recording paused, showing %s" : "showing %s", spanText);
-    int labelW = frame_stats_ui_textWidth(ctx, label);
     int widths[FRAME_STATS_UI_BUTTONS];
-    int total = labelW + pad;
+    int buttonsW = 0;
     for (int i = 0; i < FRAME_STATS_UI_BUTTONS; ++i) {
         widths[i] = frame_stats_ui_textWidth(ctx, frame_stats_ui_buttonLabel(i)) + pad * 2;
         if (widths[i] < th + pad) {
             widths[i] = th + pad;
         }
         if (i != FRAME_STATS_UI_BTN_EPISODES) {
-            total += widths[i] + pad / 2;
+            buttonsW += widths[i] + pad / 2;
         }
     }
+    /* a narrow window: the span alone, then no label, so the buttons stay clear of More detail */
+    int room = area.w - widths[FRAME_STATS_UI_BTN_EPISODES] - pad;
+    int labelW = frame_stats_ui_textWidth(ctx, label);
+    if (labelW + pad + buttonsW > room) {
+        snprintf(label, sizeof(label), "%s", spanText);
+        labelW = frame_stats_ui_textWidth(ctx, label);
+        if (labelW + pad + buttonsW > room) {
+            label[0] = '\0';
+            labelW = 0;
+        }
+    }
+    int total = (labelW ? labelW + pad : 0) + buttonsW;
     /* centred, but clear of More detail at the right */
     int epX = area.x + area.w - widths[FRAME_STATS_UI_BTN_EPISODES];
     int x = area.x + (area.w - total - widths[FRAME_STATS_UI_BTN_EPISODES]) / 2;
@@ -642,8 +656,10 @@ frame_stats_ui_drawToolbar(e9ui_context_t *ctx, SDL_Rect area, int y)
     if (x < area.x) {
         x = area.x;
     }
-    frame_stats_ui_text(ctx, label, x, y, (SDL_Color){ 200, 200, 200, 255 }, 0);
-    x += labelW + pad;
+    if (labelW) {
+        frame_stats_ui_text(ctx, label, x, y, (SDL_Color){ 200, 200, 200, 255 }, 0);
+        x += labelW + pad;
+    }
     for (int i = 0; i < FRAME_STATS_UI_BUTTONS; ++i) {
         int bx = x;
         if (i == FRAME_STATS_UI_BTN_EPISODES) {
@@ -673,7 +689,9 @@ frame_stats_ui_drawToolbar(e9ui_context_t *ctx, SDL_Rect area, int y)
             x += widths[i] + pad / 2;
         }
         int tw = frame_stats_ui_textWidth(ctx, frame_stats_ui_buttonLabel(i));
-        int dimmed = i == FRAME_STATS_UI_BTN_LOOP && !frame_stats_ui.haveLoop;   /* no range yet */
+        int dimmed = (i == FRAME_STATS_UI_BTN_LOOP && !frame_stats_ui.haveLoop) ||   /* no range yet */
+                     (i == FRAME_STATS_UI_BTN_VIDEO && (!frame_stats_ui.haveLoop || video_export_isBusy() ||
+                                                        video_record_isActive()));
         frame_stats_ui_text(ctx, frame_stats_ui_buttonLabel(i), b.x + (b.w - tw) / 2, y,
                             dimmed ? (SDL_Color){ 130, 130, 130, 255 } : (SDL_Color){ 235, 235, 235, 255 }, 0);
     }
@@ -1666,6 +1684,16 @@ frame_stats_ui_pressButton(int i)
     case FRAME_STATS_UI_BTN_LOOP:
         (void)frame_stats_ui_playLoop(!frame_stats_ui.looping);
         break;
+    case FRAME_STATS_UI_BTN_VIDEO:
+        if (!frame_stats_ui.haveLoop) {
+            e9ui_showTransientMessage("EXPORT VIDEO: MARK A LOOP RANGE FIRST (I/O OR SHIFT+DRAG)");
+            break;
+        }
+        if (frame_stats_ui.looping) {
+            (void)frame_stats_ui_playLoop(0);
+        }
+        console_cmd_sendLine("video export loop");   /* a save dialog, then the export with its progress window */
+        break;
     default:
         break;
     }
@@ -1975,7 +2003,11 @@ frame_stats_ui_open(void)
     body->focusable = 1;   /* a click gives it the keys: arrows step, I/O mark the loop, Space plays it */
     int winW = e9ui->ctx.winW > 0 ? e9ui->ctx.winW : 1280;
     int winH = e9ui->ctx.winH > 0 ? e9ui->ctx.winH : 800;
-    e9ui_rect_t rect = { winW / 6, winH / 5, winW * 2 / 3, winH / 2 };
+    int w = (int)((float)(winW * 2 / 3) * e9ui_theme_layoutScale());   /* wider with large text: the buttons fit */
+    if (w > winW) {
+        w = winW;
+    }
+    e9ui_rect_t rect = { (winW - w) / 2, winH / 5, w, winH / 2 };
     e9ui_windowSetMinSize(frame_stats_ui.host, e9ui_scale_px(&e9ui->ctx, 420), e9ui_scale_px(&e9ui->ctx, 280));
     if (!e9ui_windowOpen(frame_stats_ui.host, "FRAME STATISTICS", rect, body, frame_stats_ui_closeRequested, NULL,
                          &e9ui->ctx)) {

@@ -59,6 +59,7 @@
 #include "shader_ui.h"
 #include "amiga_custom_log.h"
 #include "hotkeys.h"
+#include "fonts.h"
 #include "amiga_custom_ui.h"
 #include "amiga_audio_vis.h"
 #include "amiga_sprites_ui.h"
@@ -990,6 +991,7 @@ debugger_main(int argc, char **argv)
   }
   crt_setEnabled(debugger.config.crtEnabled ? 1 : 0);
 
+  fonts_applyConfig();
   ui_build();
   cli_applyOverrides();
   if (debugger.cliStartFullscreen && !debugger.cliHeadless) {

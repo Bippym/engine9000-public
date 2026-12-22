@@ -47,6 +47,13 @@ typedef struct e9k_theme_text {
     TTF_Font *source;
     TTF_Font *console;
     TTF_Font *prompt;
+    /* code and hex panels: the same as the text font unless the host sets its own */
+    int       codeFontSize;
+    const char *codeFontAsset;
+    TTF_Font *code;
+    /* small text (tooltips, status bar, logs), loaded as ctx.font */
+    int       smallFontSize;
+    const char *smallFontAsset;
 } e9k_theme_text_t;
 
 typedef struct e9k_theme_titlebar {
@@ -74,6 +81,34 @@ e9ui_theme_unloadFonts(void);
 
 void
 e9ui_theme_reloadFonts(void);
+
+/* Pixels for a font of this logical size (display scale only, not the layout scale below). */
+int
+e9ui_theme_scaledFontSize(int baseSize);
+
+/* Opens assets/... or an absolute path; NULL (with an error printed) when neither it nor the fallback opens. */
+TTF_Font *
+e9ui_theme_openFontAsset(const char *asset, const char *fallback, int size, int style);
+
+/* Raised by every font reload, for components that keep a font of their own. */
+int
+e9ui_theme_fontGeneration(void);
+
+/* Close a font later: at the second reload from now, so pointers cached for a frame stay valid. */
+void
+e9ui_theme_retireFont(TTF_Font *font);
+
+/* How much larger than the default the interface text is: e9ui_scale_px grows row heights and widths by it.
+   1 by default; smaller text keeps the default layout. */
+void
+e9ui_theme_setLayoutScale(float scale);
+
+float
+e9ui_theme_layoutScale(void);
+
+/* A width in pixels worked out when the layout scale was scaleThen, for the scale now. */
+int
+e9ui_theme_rescaleWidth(int width, float scaleThen);
 
 void
 e9ui_theme_ctor(void);

@@ -17,6 +17,7 @@ typedef struct e9ui_text_state {
     SDL_Color color;
     TTF_Font *font;
     int ownsFont;
+    int fontGeneration;
 } e9ui_text_state_t;
 
 static int
@@ -36,12 +37,13 @@ text_getFont(e9ui_text_state_t *st, e9ui_context_t *ctx)
         return NULL;
     }
     int base = st->fontSize_px > 0 ? st->fontSize_px : text_getBaseSize();
-    int scaled = e9ui_scale_px(ctx, base);
+    int scaled = e9ui_theme_scaledFontSize(base);
     int style = st->fontStyle;
     if (scaled <= 0) {
         scaled = base > 0 ? base : 16;
     }
-    if (st->font && st->fontSizeScaled == scaled && st->fontStyleScaled == style) {
+    if (st->font && st->fontSizeScaled == scaled && st->fontStyleScaled == style &&
+        st->fontGeneration == e9ui_theme_fontGeneration()) {
         return st->font;
     }
     if (st->font) {
@@ -51,10 +53,11 @@ text_getFont(e9ui_text_state_t *st, e9ui_context_t *ctx)
         st->font = NULL;
         st->ownsFont = 0;
     }
+    st->fontGeneration = e9ui_theme_fontGeneration();
     {
         TTF_Font *sharedFont = e9ui->theme.text.source;
         int sharedBase = e9ui->theme.text.fontSize > 0 ? e9ui->theme.text.fontSize : E9UI_THEME_TEXT_FONT_SIZE;
-        int sharedScaled = e9ui_scale_px(ctx, sharedBase);
+        int sharedScaled = e9ui_theme_scaledFontSize(sharedBase);
         int sharedStyle = e9ui->theme.text.fontStyle;
         if (sharedScaled <= 0) {
             sharedScaled = sharedBase > 0 ? sharedBase : 16;
@@ -67,18 +70,9 @@ text_getFont(e9ui_text_state_t *st, e9ui_context_t *ctx)
             return st->font;
         }
     }
-    const char *asset = e9ui->theme.text.fontAsset ? e9ui->theme.text.fontAsset : E9UI_THEME_TEXT_FONT_ASSET;
-    char path[PATH_MAX];
-    if (!file_getAssetPath(asset, path, sizeof(path))) {
-        return NULL;
-    }
-    st->font = TTF_OpenFont(path, scaled);
+    st->font = e9ui_theme_openFontAsset(e9ui->theme.text.fontAsset, E9UI_THEME_TEXT_FONT_ASSET, scaled, style);
     if (!st->font) {
-        debug_error("text: failed to load font %s", path);
         return NULL;
-    }
-    if (style != TTF_STYLE_NORMAL) {
-        TTF_SetFontStyle(st->font, style);
     }
     st->fontSizeScaled = scaled;
     st->fontStyleScaled = style;

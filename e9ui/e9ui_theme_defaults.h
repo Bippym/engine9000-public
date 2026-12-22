@@ -83,6 +83,10 @@
 // SDL_ttf style applied to the text fonts.
 #define E9UI_THEME_TEXT_FONT_STYLE E9UI_THEME_BUTTON_FONT_STYLE
 
+// Small text (tooltips, status bar, logs).
+#define E9UI_THEME_SMALL_FONT_SIZE 14
+#define E9UI_THEME_SMALL_FONT_ASSET "assets/RobotoMono-Regular.ttf"
+
 // Checkbox defaults ----------------------------------------------------------
 
 // Margin (logical pixels) inserted between the checkbox square and its label/spacing.

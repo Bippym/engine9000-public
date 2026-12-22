@@ -103,6 +103,11 @@ libretro_host_setAudioTap(void (*tap)(void *user, const int16_t *data, size_t fr
 int
 libretro_host_getTimingSampleRate(void);
 
+/* Drop input from the window and remote (keys, pad, mouse) until unblocked; the input journal's replay still
+ * reaches the core when unblocked for the frames it runs (the video export, video_export.c). */
+void
+libretro_host_setLiveInputBlocked(int blocked);
+
 void
 libretro_host_setJoypadState(unsigned port, unsigned id, int pressed);
 

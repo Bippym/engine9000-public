@@ -59,8 +59,15 @@ e9ui_theme_button_preset_profile_active(void)
     return &kThemeButtonProfileActive;
 }
 
-static int
-e9ui_theme_scaledSize(int baseSize)
+/* fonts replaced by a reload: [0] the last one's, [1] being collected */
+#define E9UI_THEME_RETIRED_MAX 32
+static TTF_Font *e9ui_theme_retired[2][E9UI_THEME_RETIRED_MAX];
+static int e9ui_theme_retiredCount[2];
+static int e9ui_theme_generation = 0;
+static float e9ui_theme_layoutScaleValue = 1.0f;
+
+int
+e9ui_theme_scaledFontSize(int baseSize)
 {
     if (baseSize <= 0) {
         return 1;
@@ -73,30 +80,94 @@ e9ui_theme_scaledSize(int baseSize)
     return scaled > 0 ? scaled : 1;
 }
 
+static int
+e9ui_theme_isAbsolutePath(const char *path)
+{
+    return path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':');
+}
+
 static TTF_Font *
+e9ui_theme_openFontPath(const char *asset, int size)
+{
+    char path[PATH_MAX];
+    if (e9ui_theme_isAbsolutePath(asset)) {
+        snprintf(path, sizeof(path), "%s", asset);
+    } else if (!file_getAssetPath(asset, path, sizeof(path))) {
+        debug_error("Theme: could not resolve font path %s", asset);
+        return NULL;
+    }
+    TTF_Font *font = TTF_OpenFont(path, size);
+    if (!font) {
+        debug_error("Failed to load font at %s", path);
+    }
+    return font;
+}
+
+TTF_Font *
 e9ui_theme_openFontAsset(const char *asset, const char *fallback, int size, int style)
 {
     const char *useAsset = (asset && *asset) ? asset : fallback;
     if (!useAsset || !*useAsset) {
         return NULL;
     }
-    char path[PATH_MAX];
-    if (!file_getAssetPath(useAsset, path, sizeof(path))) {
-        debug_error("Theme: could not resolve font path %s", useAsset);
-        return NULL;
+    TTF_Font *font = e9ui_theme_openFontPath(useAsset, size);
+    if (!font && fallback && *fallback && strcmp(useAsset, fallback) != 0) {
+        font = e9ui_theme_openFontPath(fallback, size);
     }
-    TTF_Font *font = TTF_OpenFont(path, size);
-    if (!font) {
-        debug_error("Failed to load font at %s", path);
-        return NULL;
-    }
-    if (style != TTF_STYLE_NORMAL) {
+    if (font && style != TTF_STYLE_NORMAL) {
         TTF_SetFontStyle(font, style);
     }
     return font;
 }
 
+int
+e9ui_theme_fontGeneration(void)
+{
+    return e9ui_theme_generation;
+}
 
+void
+e9ui_theme_setLayoutScale(float scale)
+{
+    e9ui_theme_layoutScaleValue = scale > 1.0f ? scale : 1.0f;
+}
+
+float
+e9ui_theme_layoutScale(void)
+{
+    return e9ui_theme_layoutScaleValue;
+}
+
+int
+e9ui_theme_rescaleWidth(int width, float scaleThen)
+{
+    if (scaleThen <= 0.0f || scaleThen == e9ui_theme_layoutScaleValue) {
+        return width;
+    }
+    return (int)((float)width * e9ui_theme_layoutScaleValue / scaleThen + 0.5f);
+}
+
+static void
+e9ui_theme_closeRetired(int slot)
+{
+    for (int i = 0; i < e9ui_theme_retiredCount[slot]; ++i) {
+        TTF_CloseFont(e9ui_theme_retired[slot][i]);
+    }
+    e9ui_theme_retiredCount[slot] = 0;
+}
+
+void
+e9ui_theme_retireFont(TTF_Font *font)
+{
+    if (!font) {
+        return;
+    }
+    if (e9ui_theme_retiredCount[1] >= E9UI_THEME_RETIRED_MAX) {
+        TTF_CloseFont(font);
+        return;
+    }
+    e9ui_theme_retired[1][e9ui_theme_retiredCount[1]++] = font;
+}
 
 void
 e9ui_theme_loadFonts(void)
@@ -107,7 +178,7 @@ e9ui_theme_loadFonts(void)
         e9ui->theme.button.font = NULL;
     }
     int baseButton = e9ui->theme.button.fontSize > 0 ? e9ui->theme.button.fontSize : 18;
-    int bsize = e9ui_theme_scaledSize(baseButton);
+    int bsize = e9ui_theme_scaledFontSize(baseButton);
     e9ui->theme.button.font = e9ui_theme_openFontAsset(e9ui->theme.button.fontAsset,
                                                           E9UI_THEME_BUTTON_FONT_ASSET,
                                                           bsize,
@@ -118,7 +189,7 @@ e9ui_theme_loadFonts(void)
         e9ui->theme.miniButton.font = NULL;
     }
     int baseMini = e9ui->theme.miniButton.fontSize > 0 ? e9ui->theme.miniButton.fontSize : baseButton;
-    int msize = e9ui_theme_scaledSize(baseMini);
+    int msize = e9ui_theme_scaledFontSize(baseMini);
     const char *miniFallback = e9ui->theme.button.fontAsset ? e9ui->theme.button.fontAsset : E9UI_THEME_MINI_BUTTON_FONT_ASSET;
     e9ui->theme.miniButton.font = e9ui_theme_openFontAsset(e9ui->theme.miniButton.fontAsset,
                                                               miniFallback,
@@ -130,7 +201,7 @@ e9ui_theme_loadFonts(void)
         e9ui->theme.microButton.font = NULL;
     }
     int baseMicro = e9ui->theme.microButton.fontSize > 0 ? e9ui->theme.microButton.fontSize : baseMini;
-    int xsize = e9ui_theme_scaledSize(baseMicro);
+    int xsize = e9ui_theme_scaledFontSize(baseMicro);
     const char *microFallback = e9ui->theme.button.fontAsset ? e9ui->theme.button.fontAsset : E9UI_THEME_MICRO_BUTTON_FONT_ASSET;
     e9ui->theme.microButton.font = e9ui_theme_openFontAsset(e9ui->theme.microButton.fontAsset,
                                                                microFallback,
@@ -142,7 +213,7 @@ e9ui_theme_loadFonts(void)
         e9ui->theme.nanoButton.font = NULL;
     }
     int baseNano = e9ui->theme.nanoButton.fontSize > 0 ? e9ui->theme.nanoButton.fontSize : baseMicro;
-    int nsize = e9ui_theme_scaledSize(baseNano);
+    int nsize = e9ui_theme_scaledFontSize(baseNano);
     const char *nanoFallback = e9ui->theme.button.fontAsset ? e9ui->theme.button.fontAsset : E9UI_THEME_NANO_BUTTON_FONT_ASSET;
     e9ui->theme.nanoButton.font = e9ui_theme_openFontAsset(e9ui->theme.nanoButton.fontAsset,
                                                               nanoFallback,
@@ -150,7 +221,7 @@ e9ui_theme_loadFonts(void)
                                                               e9ui->theme.nanoButton.fontStyle);
     // Text fonts default to button font size if not explicitly set
     int baseText = e9ui->theme.text.fontSize > 0 ? e9ui->theme.text.fontSize : baseButton;
-    int tsize = e9ui_theme_scaledSize(baseText);
+    int tsize = e9ui_theme_scaledFontSize(baseText);
     if (e9ui->theme.text.source) {
         TTF_CloseFont(e9ui->theme.text.source);
         e9ui->theme.text.source = NULL;
@@ -175,11 +246,28 @@ e9ui_theme_loadFonts(void)
                                                          E9UI_THEME_TEXT_FONT_ASSET,
                                                          tsize,
                                                          e9ui->theme.text.fontStyle);
+    if (e9ui->theme.text.code) {
+        TTF_CloseFont(e9ui->theme.text.code);
+        e9ui->theme.text.code = NULL;
+    }
+    int baseCode = e9ui->theme.text.codeFontSize > 0 ? e9ui->theme.text.codeFontSize : baseText;
+    const char *codeAsset = e9ui->theme.text.codeFontAsset ? e9ui->theme.text.codeFontAsset
+                                                           : e9ui->theme.text.fontAsset;
+    e9ui->theme.text.code = e9ui_theme_openFontAsset(codeAsset,
+                                                     E9UI_THEME_TEXT_FONT_ASSET,
+                                                     e9ui_theme_scaledFontSize(baseCode),
+                                                     e9ui->theme.text.fontStyle);
 }
 
 void
 e9ui_theme_unloadFonts(void)
 {
+    e9ui_theme_closeRetired(0);
+    e9ui_theme_closeRetired(1);
+    if (e9ui->theme.text.code) {
+        TTF_CloseFont(e9ui->theme.text.code);
+        e9ui->theme.text.code = NULL;
+    }
     if (e9ui->theme.button.font) {
         TTF_CloseFont(e9ui->theme.button.font);
         e9ui->theme.button.font = NULL;
@@ -213,7 +301,20 @@ e9ui_theme_unloadFonts(void)
 void
 e9ui_theme_reloadFonts(void)
 {
-    e9ui_theme_unloadFonts();
+    TTF_Font **fonts[] = {
+        &e9ui->theme.button.font, &e9ui->theme.miniButton.font, &e9ui->theme.microButton.font,
+        &e9ui->theme.nanoButton.font, &e9ui->theme.text.source, &e9ui->theme.text.console,
+        &e9ui->theme.text.prompt, &e9ui->theme.text.code
+    };
+    e9ui_theme_closeRetired(0);
+    for (size_t i = 0; i < sizeof(fonts) / sizeof(fonts[0]); ++i) {
+        e9ui_theme_retireFont(*fonts[i]);
+        *fonts[i] = NULL;
+    }
+    memcpy(e9ui_theme_retired[0], e9ui_theme_retired[1], sizeof(e9ui_theme_retired[0]));
+    e9ui_theme_retiredCount[0] = e9ui_theme_retiredCount[1];
+    e9ui_theme_retiredCount[1] = 0;
+    e9ui_theme_generation++;
     e9ui_theme_loadFonts();
     e9ui_text_cache_clear();
 }
@@ -278,6 +379,12 @@ e9ui_theme_ctor(void)
     e9ui->theme.text.source = NULL;
     e9ui->theme.text.console = NULL;
     e9ui->theme.text.prompt = NULL;
+    e9ui->theme.text.codeFontSize = E9UI_THEME_TEXT_FONT_SIZE;
+    e9ui->theme.text.codeFontAsset = E9UI_THEME_TEXT_FONT_ASSET;
+    e9ui->theme.text.code = NULL;
+    e9ui->theme.text.smallFontSize = E9UI_THEME_SMALL_FONT_SIZE;
+    e9ui->theme.text.smallFontAsset = E9UI_THEME_SMALL_FONT_ASSET;
+    e9ui_theme_setLayoutScale(1.0f);
     e9ui->theme.checkbox.margin = E9UI_THEME_CHECKBOX_MARGIN;
     e9ui->theme.checkbox.textGap = E9UI_THEME_CHECKBOX_TEXT_GAP;
     e9ui->theme.disabled.borderScale = E9UI_THEME_DISABLED_BORDER_SCALE;

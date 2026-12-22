@@ -18,6 +18,7 @@
 #include "alloc.h"
 #include "crt.h"
 #include "core_options.h"
+#include "fonts_ui.h"
 #include "debugger.h"
 #include "config.h"
 #include "cli.h"
@@ -1362,6 +1363,7 @@ settings_buildModalBody(e9ui_context_t *ctx)
     e9ui_hstack_addFixed(rowHeader, e9ui_spacer_make(rowHeaderGapPx), rowHeaderGapPx);
     e9ui_hstack_addFlex(rowHeader, rowCoreCenter);
     e9ui_component_t *btnHotkeys = e9ui_button_make("Debugger Options", settings_uiDebuggerHotkeys, NULL);
+    e9ui_component_t *btnFonts = e9ui_button_make("Fonts", fonts_ui_open, NULL);
     e9ui_component_t *rowGlobal = e9ui_hstack_make();
     e9ui_component_t *rowGlobalCenter = rowGlobal ? e9ui_center_make(rowGlobal) : NULL;
 
@@ -1460,6 +1462,13 @@ settings_buildModalBody(e9ui_context_t *ctx)
             if (targetModalFooterInGlobalRow) {
                 e9ui_hstack_addFixed(rowGlobal, e9ui_spacer_make(gap), gap);
             }
+            if (btnFonts) {
+                int wFonts = 0;
+                int gapFonts = e9ui_scale_px(ctx, 8);
+                e9ui_button_measure(btnFonts, ctx, &wFonts, NULL);
+                e9ui_hstack_addFixed(rowGlobal, btnFonts, wFonts);
+                e9ui_hstack_addFixed(rowGlobal, e9ui_spacer_make(gapFonts), gapFonts);
+            }
             e9ui_hstack_addFixed(rowGlobal, btnHotkeys, wHotkeys);
         }
         if (rowGlobalCenter) {
@@ -1538,6 +1547,14 @@ settings_buildModalBody(e9ui_context_t *ctx)
             e9ui_stack_addFixed(scrollStack, center);
             scrollContent = scrollStack;
         }
+    } else if (center && centerContentHeight > 0) {
+        /* it scrolls: room below the last row, so it can be scrolled clear of the buttons over it */
+        e9ui_component_t *scrollStack = e9ui_stack_makeVertical();
+        if (scrollStack) {
+            e9ui_stack_addFixed(scrollStack, center);
+            e9ui_stack_addFixed(scrollStack, e9ui_vspacer_make(56));
+            scrollContent = scrollStack;
+        }
     }
     e9ui_component_t *centerScroll = center ? e9ui_scroll_make(scrollContent) : NULL;
     if (centerScroll) {
@@ -1589,6 +1606,14 @@ settings_rebuildModalBody(e9ui_context_t *ctx)
         e9ui_modal_setBodyChild(e9ui->settingsModal, overlay, ctx);
         settings_enableTextboxEnterNavigation(overlay);
         settings_focusFirstVisibleTextbox(ctx);
+    }
+}
+
+void
+settings_requestRebuild(void)
+{
+    if (e9ui->settingsModal) {
+        settings_pendingRebuild = 1;
     }
 }
 

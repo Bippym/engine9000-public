@@ -8,6 +8,7 @@
 
 #include "frame_stats_profile.h"
 
+#include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,42 +65,50 @@ frame_stats_isReplaying(void)
     return frame_stats_replayDepth > 0;
 }
 
-static int
-frame_stats_replayFramesRun(uint64_t from, uint64_t to, const frame_stats_replay_hooks_t *hooks, uint64_t *outReached,
-                            char *err, size_t errCap);
+struct frame_stats_replay_job {
+    frame_stats_replay_hooks_t hooks;
+    int haveHooks;
+    uint64_t from;
+    uint64_t want;           /* to + 1 */
+    uint64_t back;           /* the frame to come back to */
+    uint64_t guard;          /* runtime_runNextFrame calls left before giving up */
+    unsigned long ownBreaks;
+    int replayWas;
+    int done;                /* reached `want`, stopped by a breakpoint, or out of guard */
+};
 
-int
-frame_stats_replayFrames(uint64_t from, uint64_t to, const frame_stats_replay_hooks_t *hooks, uint64_t *outReached,
-                         char *err, size_t errCap)
+frame_stats_replay_job_t *
+frame_stats_replayBegin(uint64_t from, uint64_t to, const frame_stats_replay_hooks_t *hooks, char *err, size_t errCap)
 {
-    frame_stats_replayDepth++;
-    int ok = frame_stats_replayFramesRun(from, to, hooks, outReached, err, errCap);
-    frame_stats_replayDepth--;
-    return ok;
-}
-
-static int
-frame_stats_replayFramesRun(uint64_t from, uint64_t to, const frame_stats_replay_hooks_t *hooks, uint64_t *outReached,
-                            char *err, size_t errCap)
-{
-    if (outReached) {
-        *outReached = from;
-    }
     if (err && errCap) {
         err[0] = '\0';
     }
     if (!debugger.libretro.enabled) {
-        return frame_stats_profile_fail(err, errCap, "no core loaded");
+        frame_stats_profile_fail(err, errCap, "no core loaded");
+        return NULL;
     }
     module_refresh();   /* names for what the replay finds */
     if (to < from || to - from >= FRAME_STATS_PROFILE_MAX_FRAMES) {
-        return frame_stats_profile_fail(err, errCap, "give at most 30000 frames");
+        frame_stats_profile_fail(err, errCap, "give at most 30000 frames");
+        return NULL;
     }
     state_buffer_info_t info;
     state_buffer_getInfo(&info);
     if (info.count < 2 || from < info.oldestFrameNo || to > info.newestFrameNo) {
-        return frame_stats_profile_fail(err, errCap, "those frames are not in the time-travel history");
+        frame_stats_profile_fail(err, errCap, "those frames are not in the time-travel history");
+        return NULL;
     }
+    frame_stats_replay_job_t *job = (frame_stats_replay_job_t *)calloc(1, sizeof(*job));
+    if (!job) {
+        frame_stats_profile_fail(err, errCap, "out of memory");
+        return NULL;
+    }
+    if (hooks) {
+        job->hooks = *hooks;
+        job->haveHooks = 1;
+    }
+    job->from = from;
+    job->want = to + 1;
 
     /* paused where we are, so we can come back */
     if (!frame_stats_profile_corePaused()) {
@@ -107,51 +116,110 @@ frame_stats_replayFramesRun(uint64_t from, uint64_t to, const frame_stats_replay
     }
     machine_setRunning(&debugger.machine, 0);
     debugger_clearFrameStep();
-    uint64_t back = debugger.frameCounter;
+    job->back = debugger.frameCounter;
 
     /* replay on for this run, or running on from the seek would drop the recorded frames */
-    int replayWas = input_journal_getReplay();
+    job->replayWas = input_journal_getReplay();
     input_journal_setReplay(1);
+    frame_stats_replayDepth++;
     uint64_t restored = 0;
     const char *seekErr = time_travel_seek(from, &restored);
     if (seekErr) {
-        input_journal_setReplay(replayWas);
-        return frame_stats_profile_fail(err, errCap, seekErr);
+        input_journal_setReplay(job->replayWas);
+        frame_stats_replayDepth--;
+        frame_stats_profile_fail(err, errCap, seekErr);
+        free(job);
+        return NULL;
     }
-    if (hooks && hooks->start && !hooks->start(hooks->user, err, errCap)) {
-        input_journal_setReplay(replayWas);
-        (void)time_travel_seek(back, &restored);
+    if (job->haveHooks && job->hooks.start && !job->hooks.start(job->hooks.user, err, errCap)) {
+        input_journal_setReplay(job->replayWas);
+        (void)time_travel_seek(job->back, &restored);
+        frame_stats_replayDepth--;
+        free(job);
+        return NULL;
+    }
+    job->guard = (job->want > debugger.frameCounter ? job->want - debugger.frameCounter : 0) * 2 + 16;
+    return job;
+}
+
+int
+frame_stats_replayStep(frame_stats_replay_job_t *job, uint64_t maxFrames, uint32_t budgetMs)
+{
+    if (!job || job->done) {
         return 0;
     }
-
-    /* replay: frames run here, with recorded inputs, until past `to` (or a breakpoint stops it) */
+    /* frames run here, with recorded inputs, until past `to` (or a breakpoint stops it) */
     (void)libretro_host_debugResume();
-    uint64_t want = to + 1;
-    uint64_t guard = (want - debugger.frameCounter) * 2 + 16;
-    unsigned long ownBreaks = 0;
-    while (debugger.frameCounter < want && guard-- > 0) {
+    uint32_t t0 = SDL_GetTicks();
+    uint64_t ran = 0;
+    while (debugger.frameCounter < job->want && job->guard > 0) {
+        if (ran >= maxFrames || (budgetMs && ran > 0 && SDL_GetTicks() - t0 >= budgetMs)) {
+            break;
+        }
+        job->guard--;
         uint64_t before = debugger.frameCounter;
         runtime_runNextFrame();
         if (debugger.frameCounter == before && frame_stats_profile_corePaused()) {
-            if (hooks && hooks->onBreak && ownBreaks < FRAME_STATS_PROFILE_MAX_OWN_BREAKS && hooks->onBreak(hooks->user)) {
-                ownBreaks++;
-                guard++;
+            if (job->haveHooks && job->hooks.onBreak && job->ownBreaks < FRAME_STATS_PROFILE_MAX_OWN_BREAKS &&
+                job->hooks.onBreak(job->hooks.user)) {
+                job->ownBreaks++;
+                job->guard++;
                 (void)libretro_host_debugResume();   /* steps over the breakpoint it stopped on */
                 continue;
             }
-            break;   /* stopped by a breakpoint or watchpoint */
+            job->done = 1;   /* stopped by a breakpoint or watchpoint */
+            break;
         }
-        if (hooks && hooks->frame) {
-            hooks->frame(hooks->user, debugger.frameCounter - 1);
+        ran++;
+        if (job->haveHooks && job->hooks.frame) {
+            job->hooks.frame(job->hooks.user, debugger.frameCounter - 1);
         }
+    }
+    if (debugger.frameCounter >= job->want || job->guard == 0) {
+        job->done = 1;
+    }
+    if (!frame_stats_profile_corePaused()) {
+        (void)libretro_host_debugPause();
+    }
+    machine_setRunning(&debugger.machine, 0);
+    return job->done ? 0 : 1;
+}
+
+void
+frame_stats_replayProgress(const frame_stats_replay_job_t *job, uint64_t *outDone, uint64_t *outTotal)
+{
+    uint64_t total = job ? job->want - job->from : 0;
+    uint64_t done = 0;
+    if (job && debugger.frameCounter > job->from) {
+        done = debugger.frameCounter - job->from;
+        if (done > total) {
+            done = total;
+        }
+    }
+    if (outDone) {
+        *outDone = done;
+    }
+    if (outTotal) {
+        *outTotal = total;
+    }
+}
+
+int
+frame_stats_replayEnd(frame_stats_replay_job_t *job, uint64_t *outReached, char *err, size_t errCap)
+{
+    if (!job) {
+        return 0;
     }
     if (!frame_stats_profile_corePaused()) {
         (void)libretro_host_debugPause();
     }
     uint64_t reached = debugger.frameCounter;
-    if (hooks && hooks->finish) {
-        hooks->finish(hooks->user);
+    int complete = reached >= job->want;
+    if (job->haveHooks && job->hooks.finish) {
+        job->hooks.finish(job->hooks.user);
     }
+    uint64_t back = job->back;
+    uint64_t restored = 0;
     (void)time_travel_seek(back, &restored);
     if (restored < back && back - restored <= 4) {
         /* the frame we were on is newer than the history's newest: run up to it, with its inputs */
@@ -167,16 +235,35 @@ frame_stats_replayFramesRun(uint64_t from, uint64_t to, const frame_stats_replay
         if (!frame_stats_profile_corePaused()) {
             (void)libretro_host_debugPause();
         }
-        machine_setRunning(&debugger.machine, 0);
-        debugger_clearFrameStep();
     }
-    input_journal_setReplay(replayWas);   /* back where we were, as the user's setting has it */
+    machine_setRunning(&debugger.machine, 0);
+    debugger_clearFrameStep();
+    input_journal_setReplay(job->replayWas);   /* back where we were, as the user's setting has it */
+    frame_stats_replayDepth--;
     if (outReached) {
         *outReached = reached;
     }
-    if (reached < want && err && errCap) {
+    if (!complete && err && errCap) {
         snprintf(err, errCap, "stopped early at frame %llu (breakpoint or watchpoint)", (unsigned long long)reached);
     }
+    free(job);
+    return complete;
+}
+
+int
+frame_stats_replayFrames(uint64_t from, uint64_t to, const frame_stats_replay_hooks_t *hooks, uint64_t *outReached,
+                         char *err, size_t errCap)
+{
+    if (outReached) {
+        *outReached = from;
+    }
+    frame_stats_replay_job_t *job = frame_stats_replayBegin(from, to, hooks, err, errCap);
+    if (!job) {
+        return 0;
+    }
+    while (frame_stats_replayStep(job, UINT64_MAX, 0)) {
+    }
+    (void)frame_stats_replayEnd(job, outReached, err, errCap);
     return 1;
 }
 

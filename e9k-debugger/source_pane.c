@@ -650,8 +650,8 @@ source_pane_getContentArea(e9ui_component_t *self, e9ui_context_t *ctx, int padP
 TTF_Font *
 source_pane_resolveFont(const e9ui_context_t *ctx)
 {
-    if (e9ui->theme.text.source) {
-        return e9ui->theme.text.source;
+    if (e9ui->theme.text.code) {
+        return e9ui->theme.text.code;
     }
     if (ctx) {
         return ctx->font;
@@ -2169,7 +2169,7 @@ source_pane_renderHex(e9ui_component_t *self, e9ui_context_t *ctx)
 static void
 source_pane_render(e9ui_component_t *self, e9ui_context_t *ctx)
 {
-    TTF_Font *useFont = e9ui->theme.text.source ? e9ui->theme.text.source : ctx->font;
+    TTF_Font *useFont = e9ui->theme.text.code ? e9ui->theme.text.code : ctx->font;
     SDL_Rect area = { self->bounds.x, self->bounds.y, self->bounds.w, self->bounds.h };
     source_pane_state_t *st = (source_pane_state_t*)self->state;
     if (st) {
@@ -3080,6 +3080,7 @@ source_pane_make(void)
       e9ui_child_add(c, asmAddress, st->asmAddressMeta);
   }
   e9ui_component_t *inlineEdit = e9ui_textbox_make(64, source_pane_inlineEditSubmitted, NULL, st);
+  e9ui_textbox_setCodeFont(inlineEdit, 1);
   if (inlineEdit) {
       e9ui_textbox_setPlaceholder(inlineEdit, "hex");
       e9ui_textbox_setKeyHandler(inlineEdit, source_pane_inlineEditKey, st);

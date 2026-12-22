@@ -340,8 +340,13 @@ TOOLS = [
           "e9k goes back to the frame it was on afterwards, paused. action=record_start records live from now on: "
           "every emulated frame with its sound until record_stop (paused: nothing; path optional: videos/"
           "<game>-<date>-<time>.mp4 beside the saves folder); record_status says how far it is (frames, held = "
-          "pictures the encoder was too slow for, shown again). Run frames between start and stop.",
-          {"action": {"type": "string", "enum": ["status", "export", "record_start", "record_stop", "record_status"]},
+          "pictures the encoder was too slow for, shown again). Run frames between start and stop. export waits until "
+          "the file is written; wait=false starts it as a job instead (the GUI shows a progress window; nothing else "
+          "may run the machine meanwhile): export_status follows it (done/total, eta, and the last export's outcome), "
+          "export_cancel stops it (nothing kept, back to the frame it was on).",
+          {"action": {"type": "string", "enum": ["status", "export", "export_status", "export_cancel", "record_start",
+                                                 "record_stop", "record_status"]},
+           "wait": {"type": "boolean", "description": "export: wait for the file (default true); false: start a job."},
            "from": {"type": "integer", "description": "export: first frame."},
            "to": {"type": "integer", "description": "export: last frame (at most 30000 frames)."},
            "loop": {"type": "boolean", "description": "export: use the stats chart's loop range instead of from/to."},
@@ -1225,6 +1230,10 @@ def t_video(a, port):
         return _text(_cmd("video record off", port, timeout=600.0))
     if action == "record_status":
         return _text(_cmd("video record status", port))
+    if action == "export_status":
+        return _text(_cmd("video export status", port))
+    if action == "export_cancel":
+        return _text(_cmd("video export cancel", port))
     if not a.get("path"):
         raise ToolError("export needs path")
     path = os.path.abspath(a["path"])
@@ -1239,6 +1248,8 @@ def t_video(a, port):
     line = f"video export {rng} {_q(path)}"
     if a.get("scale"):
         line += f" scale={int(a['scale'])}"
+    if a.get("wait") is False:
+        return _text(_cmd(line + " wait=0", port))
     return _text(_cmd(line, port, timeout=1800.0))
 
 

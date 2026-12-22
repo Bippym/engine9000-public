@@ -41,6 +41,7 @@ typedef struct mega_memview_overlay_body_state {
 typedef struct mega_memview_toolbar_item_state {
     e9ui_component_t *child;
     int widthPx;
+    float widthScale;   /* the layout scale widthPx was worked out at */
 } mega_memview_toolbar_item_state_t;
 
 typedef struct mega_memview_toolbar_wrap_state {
@@ -1909,6 +1910,7 @@ mega_memview_makeToolbarItem(e9ui_component_t *child, int widthPx)
     }
     state->child = child;
     state->widthPx = widthPx;
+    state->widthScale = e9ui_theme_layoutScale();
     item->name = "mega_memview_toolbar_item";
     item->state = state;
     item->preferredHeight = mega_memview_toolbarItemPreferredHeight;
@@ -1928,7 +1930,7 @@ mega_memview_toolbarItemWidth(const e9ui_component_t *item)
         return 0;
     }
     state = (const mega_memview_toolbar_item_state_t *)item->state;
-    return state->widthPx > 0 ? state->widthPx : 0;
+    return state->widthPx > 0 ? e9ui_theme_rescaleWidth(state->widthPx, state->widthScale) : 0;
 }
 
 static int

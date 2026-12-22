@@ -24,6 +24,7 @@
 #include "libretro_host.h"
 #include "machine.h"
 #include "ui.h"
+#include "video_export.h"
 
 typedef struct console_cmd_entry {
     const char *name;
@@ -64,6 +65,7 @@ static const console_cmd_entry_t console_cmd_entries[] = {
     { "layout", NULL, "layout\nlayout reset\nlayout show|hide <id>\nlayout float|dock <id>\nlayout set <text>", "Main window panel layout: prints it and the panel ids; reset, show, hide, float (own window) or dock a panel, or set the layout text (see e9ui_dock.h). Panels can also be dragged by their titlebar or tab; right-click anywhere for the menu (View lists every panel and tool window).", ui_layoutCommand, NULL },
     { "menu", NULL, "menu [x y]\nmenu run <x> <y> <Item/Sub item/...>", "The right-click menu: lists what it holds when opened at x,y (window pixels; without them, no panel under it), or runs an item by its labels, e.g. menu run 0 0 View/Stack/Hide.", context_menu_command, NULL },
     { "hwnames", NULL, "hwnames\nhwnames on|off\nhwnames <instruction>", "Amiga hardware register names in the disassembly views (off by default; saved): custom chip and CIA addresses are named in colour after the instruction, with what a write does when the value is known (move.w #$0f00,$dff180 -> COLOR00 = red). Hover a note for the register's description and value decode. With an instruction, names the register in it.", amiga_hw_names_ui_command, NULL },
+    { "font", NULL, "font\nfont list\nfont ui|code <name|file> [size]\nfont ui|code <size>\nfont reset", "The fonts and sizes (10-24, 16 by default) of the interface (ui) and of code: source, disassembly, memory, registers, stack, console. list names the bundled and installed fonts; a .ttf/.otf file is given with its full path. Code needs a monospaced font. Applied at once and saved; also Settings > Fonts.", console_cmd_font_command, NULL },
     { "srcpanes", NULL, "srcpanes\nsrcpanes 1|2", "The SOURCE panel: two code panes side by side (2, the default) or one with all the width (1: the left pane; the right one keeps its place for when you switch back). Saved. Also on the right-click menu over the SOURCE panel.", ui_sourcePanesCommand, NULL },
     { "sprites", NULL, "sprites [on|off] | sprites zoom fit|1|2|4|8 | sprites pause|live | sprites hide|show|solo <0-7> | sprites all", "Open or close the Amiga SPRITES window: every hardware sprite each frame shows, with its control words, colours and where they came from (DMA, copper, CPU); attached pairs show each half and the pair. zoom sets the pictures' size (also the header buttons, Ctrl+wheel); double-click a card for the detail view, right-click to save it as a PNG. pause holds the window's frame; hide/show/solo turn channels off and on in the picture (all: every one).", amiga_sprites_ui_command, NULL },
     { "system", NULL, "system [on|off] | system info | system tab machine|memory|tasks|libs|interrupts | system region <addr> | system track on|off | system break on|off | system reset", "Open or close the Amiga SYSTEM window: the machine (model, CPU, chipset, Kickstart, RAM, memory map), exec's memory regions with a map of what uses each, tasks, libraries and interrupts. It says whether the OS is still running; after a game takes over it shows exec as it last was and what the hardware uses. info prints a summary; region opens the memory map of the region holding an address; track follows the OS from now on (to catch the takeover), break pauses when the OS stops running; reset forgets the takeover.", amiga_system_ui_command, NULL },
@@ -495,6 +497,12 @@ console_cmd_sendLine(const char *s)
     const console_cmd_entry_t *cmd = console_cmd_find(argv[0]);
     if (!cmd) {
         debug_error("console: unknown command '%s'", argv[0]);
+        return;
+    }
+    if (video_export_isBusy() && strcmp(argv[0], "video") != 0 && strcmp(argv[0], "help") != 0 &&
+        strcmp(argv[0], "version") != 0) {
+        /* the export job owns the machine until it ends */
+        debug_error("console: a video export is running (video export cancel, or Esc)");
         return;
     }
     cmd->handler(argc, argv);

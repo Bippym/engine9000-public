@@ -1570,7 +1570,7 @@ memory_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_event
         if (viewW < 1) {
             viewW = 1;
         }
-        TTF_Font *font = e9ui->theme.text.source ? e9ui->theme.text.source : ctx->font;
+        TTF_Font *font = e9ui->theme.text.code ? e9ui->theme.text.code : ctx->font;
         int contentW = st->contentPixelWidth > 0 ? st->contentPixelWidth : memory_hscrollContentWidthEstimate(st, font);
         if (contentW < 0) {
             contentW = 0;
@@ -2478,7 +2478,7 @@ memory_beginInlineEditAtPoint(e9ui_component_t *self, e9ui_context_t *ctx, memor
     if (!self || !ctx || !st) {
         return 0;
     }
-    font = e9ui->theme.text.source ? e9ui->theme.text.source : ctx->font;
+    font = e9ui->theme.text.code ? e9ui->theme.text.code : ctx->font;
     if (!font) {
         return 0;
     }
@@ -2648,7 +2648,7 @@ memory_render(e9ui_component_t *self, e9ui_context_t *ctx)
     SDL_SetRenderDrawColor(ctx->renderer, 20, 22, 20, 255);
     SDL_RenderFillRect(ctx->renderer, &r);
     SDL_SetRenderDrawBlendMode(ctx->renderer, prevBlend);
-    TTF_Font *font = e9ui->theme.text.source ? e9ui->theme.text.source : ctx->font;
+    TTF_Font *font = e9ui->theme.text.code ? e9ui->theme.text.code : ctx->font;
     if (!font) {
         return;
     }

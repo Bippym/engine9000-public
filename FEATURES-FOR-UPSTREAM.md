@@ -557,6 +557,15 @@ or a folder of `frame_000000.png`... + `audio.wav` with no ffmpeg at all. Pixels
 follows the core's aspect. New files `video_writer.c` (the file writing: open, add frame, add sound, close), `video_export.c` (the replay), `console_cmd_video.c`; hooks: `libretro_host_setAudioTap` (two lines in
 the audio callbacks), `libretro_host_getTimingSampleRate`, `libretro_host_getAudioSuppressed`.
 
+The window keeps drawing while it exports: from the GUI (console, the stats chart's **Export video** toolbar button for the
+loop range, or its menu) the export is a job that `runtime_runLoop` runs about 40 ms at a time (`video_export_poll`), with a
+progress window (bar, frames, elapsed and time left, Cancel; Esc cancels; `video export cancel`). Meanwhile the emulator stays
+paused for the user: the loop runs no frames of its own, live input to the core is dropped (`libretro_host_setLiveInputBlocked`),
+hotkeys and other console/remote commands wait, and it ends back on the frame it was on. Cancel aborts the writer (no part
+files left). Remote `video export` still waits for the file (`wait=0` starts a job; `video export status|cancel`), as does the
+console headless. The replay is `frame_stats_replayBegin/Step/End` (`frame_stats_replayFrames` is now those three in a row);
+new file `video_export_ui.c`.
+
 Live recording: `video record on [<file|folder>] [scale=N]` / `off` / `video record` (status) (console, remote, MCP `e9k_video
 action=record_start|record_stop|record_status`) writes every frame the core runs forward, with its sound, while playing; no path
 puts it in a `videos` folder beside the saves folder as `<game>-<date>-<time>.mp4` (PNGs + WAV without ffmpeg). The pictures are
@@ -596,6 +605,19 @@ one in `libretro_host_shutdown`, a poll in `runtime_runLoop`, the button in `ui.
 - Console `pad`: the open pad, the port and device it drives and what every button sends (on the Amiga, what it means
   for a joystick or CD32 pad); `pad test` prints each press; `pad port automatic|joystick|cd32pad|mouse` sets the
   joystick port live and saves it for the game.
+
+## Fonts
+
+Settings > **Fonts** picks the font and size of the interface and of code (source, disassembly, memory, registers, stack,
+console) separately: Roboto Mono weights, fonts found on the system, or any .ttf/.otf file. Changes show at once; Save keeps them,
+Cancel puts them back. Code takes monospaced fonts only. The defaults are the fonts and sizes from before, and nothing is saved
+unless changed. Console `font` does the same.
+
+- New: `fonts.c/.h` (choices, checks, settings), `fonts_ui.c/.h` (the page), `console_cmd_font.c`.
+- e9ui: `theme.text.code`, used by the code panels; `e9ui_reloadFonts`; a layout scale that follows the interface font's size
+  (`e9ui_theme_setLayoutScale`, in `e9ui_scale_px`; never below 1), with row widths and open floating windows following a change.
+- Settings: when the dialog scrolls it has room below the last row, so that row can be scrolled clear of the buttons.
+- Tested on Windows; the font folders for Linux and macOS are untested.
 
 ## Which build this is
 

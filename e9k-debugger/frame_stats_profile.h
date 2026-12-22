@@ -56,8 +56,28 @@ int
 frame_stats_replayFrames(uint64_t from, uint64_t to, const frame_stats_replay_hooks_t *hooks, uint64_t *outReached,
                          char *err, size_t errCap);
 
-/* Inside frame_stats_replayFrames: the frames running are recorded ones replayed (the live video recorder skips
- * them). */
+/* The same replay a step at a time, so the window can draw between steps (the video export). Begin seeks to
+ * `from` and runs `start` (NULL with a reason in `err`); the core stays paused between steps. Step runs up to
+ * `maxFrames` frames, or fewer once `budgetMs` (0: no limit) has passed, and returns 1 while frames remain. End
+ * (also to give up part-way) runs `finish`, goes back to the frame it started on (paused) and frees the job:
+ * 1 when every frame ran, else 0 with a note in `err` when a breakpoint cut it short. */
+typedef struct frame_stats_replay_job frame_stats_replay_job_t;
+
+frame_stats_replay_job_t *
+frame_stats_replayBegin(uint64_t from, uint64_t to, const frame_stats_replay_hooks_t *hooks, char *err, size_t errCap);
+
+int
+frame_stats_replayStep(frame_stats_replay_job_t *job, uint64_t maxFrames, uint32_t budgetMs);
+
+/* Frames replayed so far, of the whole range. */
+void
+frame_stats_replayProgress(const frame_stats_replay_job_t *job, uint64_t *outDone, uint64_t *outTotal);
+
+int
+frame_stats_replayEnd(frame_stats_replay_job_t *job, uint64_t *outReached, char *err, size_t errCap);
+
+/* Inside a replay (frame_stats_replayFrames, or between replayBegin and replayEnd): the frames running are
+ * recorded ones replayed (the live video recorder skips them). */
 int
 frame_stats_isReplaying(void);
 

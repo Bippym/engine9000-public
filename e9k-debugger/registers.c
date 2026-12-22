@@ -64,7 +64,7 @@ static int
 registers_preferredHeight(e9ui_component_t *self, e9ui_context_t *ctx, int availW)
 {
     (void)self; (void)availW;
-    TTF_Font *font = e9ui->theme.text.source ? e9ui->theme.text.source : ctx->font;
+    TTF_Font *font = e9ui->theme.text.code ? e9ui->theme.text.code : ctx->font;
     int lh = font ? TTF_FontHeight(font) : 16; if (lh <= 0) lh = 16;
     int lines = 4;
     registers_state_t *st = self ? (registers_state_t*)self->state : NULL;
@@ -338,7 +338,7 @@ registers_render(e9ui_component_t *self, e9ui_context_t *ctx)
     SDL_Rect r = { self->bounds.x, self->bounds.y, self->bounds.w, self->bounds.h };
     SDL_SetRenderDrawColor(ctx->renderer, 22, 22, 22, 255);
     SDL_RenderFillRect(ctx->renderer, &r);
-    TTF_Font *font = e9ui->theme.text.source ? e9ui->theme.text.source : ctx->font;
+    TTF_Font *font = e9ui->theme.text.code ? e9ui->theme.text.code : ctx->font;
     int lh = font ? TTF_FontHeight(font) : 16; if (lh <= 0) lh = 16;
     
     int padX = 12;

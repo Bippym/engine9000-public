@@ -11,8 +11,15 @@
 typedef struct e9ui_hstack_item {
     int                 isFlex; // 0 = fixed width, 1 = flex
     int                 fixedW; // pixels
+    float               fixedScale; // the layout scale fixedW was worked out at
     int                 calcW;  // cached width during layout
 } e9ui_hstack_item_t;
+
+static int
+e9ui_hstack_fixedWidth(const e9ui_hstack_item_t *meta)
+{
+  return e9ui_theme_rescaleWidth(meta->fixedW, meta->fixedScale);
+}
 
 static int
 e9ui_hstack_intersectsClip(e9ui_context_t *ctx, e9ui_rect_t bounds)
@@ -44,7 +51,7 @@ e9ui_hstack_preferredHeight(e9ui_component_t *self, e9ui_context_t *ctx, int ava
     if (meta->isFlex) {
       flexCount++;
     } else {
-      fixedTotal += meta->fixedW;
+      fixedTotal += e9ui_hstack_fixedWidth(meta);
     }
   }
   
@@ -56,7 +63,7 @@ e9ui_hstack_preferredHeight(e9ui_component_t *self, e9ui_context_t *ctx, int ava
     e9ui_hstack_item_t* meta = ptr->meta;  
     e9ui_component_t *c = ptr->child;
     if (!c) continue;
-    int w = meta->isFlex ? eachFlex : meta->fixedW;
+    int w = meta->isFlex ? eachFlex : e9ui_hstack_fixedWidth(meta);
     if (w < 0) w = 0;
     if (c->preferredHeight) {
       int h = c->preferredHeight(c, ctx, w);
@@ -82,7 +89,7 @@ e9ui_hstack_layout(e9ui_component_t *self, e9ui_context_t *ctx, e9ui_rect_t boun
     if (meta->isFlex) {
       flexCount++;
     } else {
-      fixedTotal += meta->fixedW;
+      fixedTotal += e9ui_hstack_fixedWidth(meta);
     }
   }
 
@@ -97,7 +104,7 @@ e9ui_hstack_layout(e9ui_component_t *self, e9ui_context_t *ctx, e9ui_rect_t boun
     if (!c) {
       continue;
     }
-    int w = meta->isFlex ? eachFlex : meta->fixedW;
+    int w = meta->isFlex ? eachFlex : e9ui_hstack_fixedWidth(meta);
     meta->calcW = w;
     e9ui_rect_t r = (e9ui_rect_t){ x, bounds.y, w, bounds.h };
     if (c->layout) {
@@ -137,6 +144,7 @@ e9ui_hstack_addItem(e9ui_component_t *stack, e9ui_component_t *child, int isFlex
   e9ui_hstack_item_t* meta = alloc_alloc(sizeof(*meta));    
   meta->isFlex = isFlex;
   meta->fixedW = w;
+  meta->fixedScale = e9ui_theme_layoutScale();
   meta->calcW = 0;
   e9ui_child_add(stack, child, meta);
 }

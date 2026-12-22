@@ -2148,9 +2148,20 @@ libretro_host_getTimingFps(void)
     return 60.0;
 }
 
+static int libretro_host_liveInputBlocked;
+
+void
+libretro_host_setLiveInputBlocked(int blocked)
+{
+    libretro_host_liveInputBlocked = blocked ? 1 : 0;
+}
+
 void
 libretro_host_setJoypadState(unsigned port, unsigned id, int pressed)
 {
+    if (libretro_host_liveInputBlocked) {
+        return;   /* a video export is replaying: no live input */
+    }
     if (input_record_isPlayback() && !input_record_isInjecting()) {
         return;
     }
@@ -2170,6 +2181,9 @@ libretro_host_setJoypadState(unsigned port, unsigned id, int pressed)
 void
 libretro_host_clearJoypadState(void)
 {
+    if (libretro_host_liveInputBlocked) {
+        return;   /* a video export is replaying: no live input */
+    }
     if (input_record_isPlayback() && !input_record_isInjecting()) {
         return;
     }
@@ -2202,6 +2216,9 @@ libretro_host_clearMouseState(void)
 void
 libretro_host_addMouseMotion(unsigned port, int dx, int dy)
 {
+    if (libretro_host_liveInputBlocked) {
+        return;   /* a video export is replaying: no live input */
+    }
     if (input_record_isPlayback() && !input_record_isInjecting()) {
         return;
     }
@@ -2227,6 +2244,9 @@ libretro_host_addMouseMotion(unsigned port, int dx, int dy)
 void
 libretro_host_setMouseButton(unsigned port, unsigned id, int pressed)
 {
+    if (libretro_host_liveInputBlocked) {
+        return;   /* a video export is replaying: no live input */
+    }
     if (input_record_isPlayback() && !input_record_isInjecting()) {
         return;
     }
@@ -2271,6 +2291,9 @@ void
 libretro_host_sendKeyEvent(unsigned keycode, uint32_t character,
                            uint16_t modifiers, int pressed)
 {
+    if (libretro_host_liveInputBlocked) {
+        return;   /* a video export is replaying: no live input */
+    }
     if (input_record_isPlayback() && !input_record_isInjecting()) {
         return;
     }

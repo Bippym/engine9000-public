@@ -126,7 +126,12 @@ MCP `e9k_video`) replays the frames from the history with `frame_stats_replayFra
 writes each frame's picture (`libretro_host_getFrame`) and sound (`libretro_host_setAudioTap`, before muting): `.mp4/.mkv/.mov`
 (H.264 + AAC), `.webm`, `.gif` through an ffmpeg process (pictures piped raw, sound to a WAV, then a second ffmpeg run joins them),
 `.wav`, or a folder of PNGs + audio.wav (no ffmpeg). ffmpeg: `video ffmpeg <path>` (saved as `comp.config.ffmpeg`; `auto` forgets it), `$E9K_FFMPEG`, beside the exe, or the PATH.
-No path in the GUI opens a save dialog; the stats chart's Loop range menu has Export video.... The window waits while it runs.
+No path in the GUI opens a save dialog; the stats chart's toolbar **Export video** button and Loop range menu export the loop range.
+In the GUI the export is a job (`video_export_begin`, `video_export_poll` in `runtime_runLoop`, ~40 ms of replay a pass over
+`frame_stats_replayBegin/Step/End`) with a progress window (`video_export_ui.c`: bar, frames, time left, Cancel/Esc; `video export
+cancel`); meanwhile the loop runs no frames of its own, live input is dropped (`libretro_host_setLiveInputBlocked`), hotkeys are
+swallowed and other console/remote commands refused; it ends back on the frame it was on. Remote `video export` (and the console
+headless) waits for the file; `wait=0` starts a job, `video export status|cancel` (MCP `action=export_status|export_cancel`).
 Live recording: `video record on [<path>] [scale=N]` / `off` / `video record` (status) (`video_record.c`, hooked around
 `_libretro_host_runOnce` in `runtime_executeFrame` for frames run forward, not restores or `frame_stats_isReplaying()`
 replays; stopped by `libretro_host_shutdown`) writes every emulated frame and its sound; no path: `videos/<game>-<date>-<time>.mp4`
@@ -275,6 +280,15 @@ closed one leaves a placeholder, so reopening it docks it again. Remote `layout`
 floating, hidden, window, closed; MCP `e9k_layout`), checked by remote_test's "window layout" group. The SOURCE panel's two code panes can be one (the left, full width): console
 `srcpanes 1|2`, the SOURCE titlebar's right-click menu (`e9ui_dock_setMenuExtra`), saved as `comp.config.source_panes`;
 `e9ui_split_setSingle` hides the second child and the grip. Two is the default.
+
+Fonts: Settings > **Fonts** (`fonts_ui.c`: changes show at once, Save keeps, Cancel/Esc puts back) or console `font [list|reset]`,
+`font ui|code [<name>|<file>] [<size>]` (`console_cmd_font.c`). Two fonts: interface (`theme.text.source`/`prompt`, buttons, titles,
+tool windows) and code (`theme.text.code`: source, disassembly, memory, registers, stack, console; monospaced only, others are
+refused). `fonts.c` holds the choices, checks a font and applies it: sizes 10-24 (16 default), saved only when changed as
+`comp.config.font.ui|ui_size|code|code_size`; a saved font that is gone falls back to the default and the setting stays. A larger
+(or wider) interface font scales the layout: `e9ui_scale_px` includes `e9ui_theme_layoutScale()`, so use it for sizes and
+`e9ui_scale_coord` for mouse positions; keep no scaled pixel width across a change (`e9ui_theme_rescaleWidth`) and no `TTF_Font *`
+beyond a frame (`e9ui_reloadFonts`). Open floating windows grow with it (`e9ui_windowRescaleAll`). remote_test group "fonts".
 
 Core options live: Settings > Core Options applies most Amiga options to the running core (the core's `update_variables`
 re-reads them each time the host reports a change, as WinUAE does); only the machine, memory, CPU/FPU model, ROM, boot-media

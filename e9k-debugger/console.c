@@ -229,7 +229,7 @@ console_getWrapMetrics(TTF_Font *font, int wrapWidth, int visibleLines)
 static int
 console_lineHeightPx(e9ui_context_t *ctx, TTF_Font *font)
 {
-    TTF_Font *useFont = font ? font : (e9ui->theme.text.console ? e9ui->theme.text.console : (ctx ? ctx->font : NULL));
+    TTF_Font *useFont = font ? font : (e9ui->theme.text.code ? e9ui->theme.text.code : (ctx ? ctx->font : NULL));
     int lineHeight = useFont ? TTF_FontHeight(useFont) : 0;
     if (lineHeight <= 0) {
         lineHeight = 16;
@@ -297,7 +297,7 @@ console_render(e9ui_component_t *self, e9ui_context_t *ctx)
 {
     console_state_t *st = (console_state_t*)self->state;
     (void)st;
-    TTF_Font *useFont = e9ui->theme.text.console ? e9ui->theme.text.console : (ctx?ctx->font:NULL);
+    TTF_Font *useFont = e9ui->theme.text.code ? e9ui->theme.text.code : (ctx?ctx->font:NULL);
     if (!useFont) {
         return; // no TTF font available; skip console text rendering
     }
@@ -397,7 +397,7 @@ console_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_even
 
     if (self && ctx && st &&
         (ev->type == SDL_MOUSEMOTION || ev->type == SDL_MOUSEBUTTONDOWN || ev->type == SDL_MOUSEBUTTONUP)) {
-        TTF_Font *useFont = e9ui->theme.text.console ? e9ui->theme.text.console : (ctx ? ctx->font : NULL);
+        TTF_Font *useFont = e9ui->theme.text.code ? e9ui->theme.text.code : (ctx ? ctx->font : NULL);
         int visibleLines = console_visibleLines(self, ctx, NULL);
         int pad = 10;
         int hitW = self->bounds.w - pad * 2;
@@ -428,7 +428,7 @@ console_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_even
         if (kc == SDLK_PAGEUP) { debugger.consoleScrollLines += 8; return 1; }
         if (kc == SDLK_PAGEDOWN) { debugger.consoleScrollLines -= 8; if (debugger.consoleScrollLines < 0) debugger.consoleScrollLines = 0; return 1; }
         if (kc == SDLK_HOME) {
-            TTF_Font *useFont = e9ui->theme.text.console ? e9ui->theme.text.console : (ctx ? ctx->font : NULL);
+            TTF_Font *useFont = e9ui->theme.text.code ? e9ui->theme.text.code : (ctx ? ctx->font : NULL);
             int pad = 10;
             int hitW = self->bounds.w - pad * 2;
             if (hitW < 1) {
@@ -450,7 +450,7 @@ console_handleEvent(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_even
         }
         int linesPerWheel = 3;
         int visibleLines = console_visibleLines(self, ctx, NULL);
-        TTF_Font *useFont = e9ui->theme.text.console ? e9ui->theme.text.console : (ctx ? ctx->font : NULL);
+        TTF_Font *useFont = e9ui->theme.text.code ? e9ui->theme.text.code : (ctx ? ctx->font : NULL);
         int pad = 10;
         int hitW = self->bounds.w - pad * 2;
         if (hitW < 1) {

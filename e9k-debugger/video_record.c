@@ -23,6 +23,7 @@
 #include "debugger.h"
 #include "frame_stats_profile.h"
 #include "libretro_host.h"
+#include "video_export.h"
 #include "video_writer.h"
 
 static struct {
@@ -144,6 +145,10 @@ video_record_start(const char *path, int scale, char *err, size_t errCap)
     }
     if (!debugger.libretro.enabled) {
         snprintf(err, errCap, "no core loaded");
+        return 0;
+    }
+    if (video_export_isBusy()) {
+        snprintf(err, errCap, "a video export is running (one sound tap): wait for it or video export cancel");
         return 0;
     }
     char chosen[PATH_MAX];

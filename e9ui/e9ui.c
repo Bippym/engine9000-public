@@ -878,11 +878,8 @@ e9ui_renderTransientMessage(e9ui_context_t *ctx, int w, int h)
       e9ui_fullscreenHintFont = NULL;
     }
     e9ui_fullscreenHintSize = size;
-    const char *asset = e9ui->theme.text.fontAsset ? e9ui->theme.text.fontAsset : E9UI_THEME_TEXT_FONT_ASSET;
-    char path[PATH_MAX];
-    if (file_getAssetPath(asset, path, sizeof(path))) {
-      e9ui_fullscreenHintFont = TTF_OpenFont(path, size);
-    }
+    e9ui_fullscreenHintFont = e9ui_theme_openFontAsset(e9ui->theme.text.fontAsset, E9UI_THEME_TEXT_FONT_ASSET, size,
+                                      TTF_STYLE_NORMAL);
   }
   TTF_Font *font = e9ui_fullscreenHintFont;
   if (!font) {
@@ -941,11 +938,8 @@ e9ui_renderFpsOverlay(e9ui_context_t *ctx, int w, int h)
       e9ui_fpsFont = NULL;
     }
     e9ui_fpsFontSize = size;
-    const char *asset = e9ui->theme.text.fontAsset ? e9ui->theme.text.fontAsset : E9UI_THEME_TEXT_FONT_ASSET;
-    char path[PATH_MAX];
-    if (file_getAssetPath(asset, path, sizeof(path))) {
-      e9ui_fpsFont = TTF_OpenFont(path, size);
-    }
+    e9ui_fpsFont = e9ui_theme_openFontAsset(e9ui->theme.text.fontAsset, E9UI_THEME_TEXT_FONT_ASSET, size,
+                                      TTF_STYLE_NORMAL);
   }
   if (!e9ui_fpsFont) {
     return;
@@ -2049,18 +2043,12 @@ e9ui_computeDpiScale(void)
     return scale < 1.0f ? 1.0f : scale;
 }
 
-static int
-e9ui_scaledFontSize(int baseSize)
+/* display scale x layout scale (larger interface text); mouse coordinates use the display scale alone */
+static float
+e9ui_layoutScale(const e9ui_context_t *ctx)
 {
-    if (baseSize <= 0) {
-        return 1;
-    }
-    float scale = e9ui->ctx.dpiScale;
-    if (scale <= 1.0f) {
-        return baseSize;
-    }
-    int scaled = (int)(baseSize * scale + 0.5f);
-    return scaled > 0 ? scaled : 1;
+    float scale = (ctx && ctx->dpiScale > 0.0f) ? ctx->dpiScale : 1.0f;
+    return scale * e9ui_theme_layoutScale();
 }
 
 int
@@ -2069,7 +2057,7 @@ e9ui_scale_px(const e9ui_context_t *ctx, int px)
     if (px <= 0) {
         return px;
     }
-    float scale = (ctx && ctx->dpiScale > 0.0f) ? ctx->dpiScale : 1.0f;
+    float scale = e9ui_layoutScale(ctx);
     if (scale <= 1.0f) {
         return px;
     }
@@ -2083,7 +2071,7 @@ e9ui_unscale_px(const e9ui_context_t *ctx, int px)
     if (px <= 0) {
         return px;
     }
-    float scale = (ctx && ctx->dpiScale > 0.0f) ? ctx->dpiScale : 1.0f;
+    float scale = e9ui_layoutScale(ctx);
     if (scale <= 1.0f) {
         return px;
     }
@@ -2108,26 +2096,21 @@ e9ui_scale_coord(const e9ui_context_t *ctx, int coord)
 static TTF_Font*
 e9ui_loadFont(void)
 {
-  TTF_Font *f = NULL;
-  char exedir[PATH_MAX];
-  if (file_getExeDir(exedir, sizeof(exedir))) {
-    char apath[PATH_MAX];
-    size_t n = strlen(exedir);
-    if (n < sizeof(apath)) {
-      memcpy(apath, exedir, n);
-      if (n > 0 && apath[n-1] != '/') apath[n++] = '/';
-      const char *rel = "assets/RobotoMono-Regular.ttf";
-      size_t rl = strlen(rel);
-      if (n + rl < sizeof(apath)) {
-        memcpy(apath + n, rel, rl + 1);
-        int fontSize = e9ui_scaledFontSize(14);
-        f = TTF_OpenFont(apath, fontSize);
-        if (f) return f;
-      }
-    }
-  }
+    int base = e9ui->theme.text.smallFontSize > 0 ? e9ui->theme.text.smallFontSize : E9UI_THEME_SMALL_FONT_SIZE;
+    return e9ui_theme_openFontAsset(e9ui->theme.text.smallFontAsset, E9UI_THEME_SMALL_FONT_ASSET,
+                                    e9ui_theme_scaledFontSize(base), TTF_STYLE_NORMAL);
+}
 
-  return f;
+void
+e9ui_reloadFonts(void)
+{
+    e9ui_theme_retireFont(e9ui->ctx.font);
+    e9ui_theme_retireFont(e9ui_fullscreenHintFont);
+    e9ui_theme_retireFont(e9ui_fpsFont);
+    e9ui_fullscreenHintFont = NULL;
+    e9ui_fpsFont = NULL;
+    e9ui_theme_reloadFonts();
+    e9ui->ctx.font = e9ui_loadFont();
 }
 
 static void
@@ -2143,13 +2126,7 @@ e9ui_updateFontScale(void)
         return;
     }
     e9ui->ctx.dpiScale = newScale;
-    if (e9ui->ctx.font) {
-        TTF_CloseFont(e9ui->ctx.font);
-        e9ui->ctx.font = NULL;
-    }
-    e9ui->ctx.font = e9ui_loadFont();
-    e9ui_theme_reloadFonts();
-    e9ui_text_cache_clear();
+    e9ui_reloadFonts();
 }
 
 typedef struct {

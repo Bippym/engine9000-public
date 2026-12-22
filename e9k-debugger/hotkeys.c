@@ -21,6 +21,7 @@
 #include "e9ui_window.h"
 #include "help.h"
 #include "core_options.h"
+#include "fonts_ui.h"
 #include "settings.h"
 #include "debugger.h"
 #include "emu.h"
@@ -35,6 +36,7 @@
 #include "amiga_lvo.h"
 #include "hex_convert.h"
 #include "strutil.h"
+#include "video_export.h"
 
 static int hotkeys_enabled = 1;
 static e9ui_component_t *hotkeys_configModal = NULL;
@@ -2306,6 +2308,13 @@ hotkeys_handleKeydown(e9ui_context_t *ctx, const SDL_KeyboardEvent *kev)
     }
     hotkeys_installTextboxShortcutMatcher();
     SDL_Keycode key = kev->keysym.sym;
+    if (video_export_isBusy()) {
+        /* a video export runs (its progress window is up): Esc cancels it, other keys do nothing */
+        if (key == SDLK_ESCAPE && !kev->repeat) {
+            (void)video_export_cancel();
+        }
+        return 1;
+    }
     if (hotkeys_configModal) {
         if (key == SDLK_ESCAPE) {
             e9ui_component_t *focus = e9ui_getFocus(ctx);
@@ -2364,6 +2373,10 @@ hotkeys_handleKeydown(e9ui_context_t *ctx, const SDL_KeyboardEvent *kev)
         }
         if (e9ui->helpModal) {
             help_cancelModal();
+            return 1;
+        }
+        if (fonts_ui_isOpen()) {
+            fonts_ui_cancel();
             return 1;
         }
         if (e9ui->coreOptionsModal) {
@@ -2484,6 +2497,7 @@ void
 hotkeys_shutdown(void)
 {
     hotkeys_configModal = NULL;
+    fonts_ui_shutdown();
     if (hotkeys_actionRegistrations) {
         alloc_free(hotkeys_actionRegistrations);
         hotkeys_actionRegistrations = NULL;

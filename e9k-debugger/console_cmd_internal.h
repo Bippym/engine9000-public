@@ -53,6 +53,9 @@ int
 console_cmd_pad_command(int argc, char **argv);
 
 int
+console_cmd_font_command(int argc, char **argv);
+
+int
 console_cmd_continue_command(int argc, char **argv);
 
 int

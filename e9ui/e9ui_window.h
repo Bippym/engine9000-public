@@ -227,3 +227,7 @@ e9ui_windowBringOnScreen(e9ui_window_t *window, e9ui_context_t *ctx);
 /* Close as its close button does (the owner's close callback runs). */
 void
 e9ui_windowRequestClose(e9ui_window_t *window);
+
+/* The interface scale (e9ui_theme_setLayoutScale) changed: open floating windows grow or shrink with it. */
+void
+e9ui_windowRescaleAll(const e9ui_context_t *ctx, float oldScale, float newScale);

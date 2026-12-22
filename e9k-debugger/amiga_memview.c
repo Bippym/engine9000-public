@@ -87,6 +87,7 @@ typedef struct amiga_memview_overview_range {
 typedef struct amiga_memview_toolbar_item_state {
     e9ui_component_t *child;
     int widthPx;
+    float widthScale;   /* the layout scale widthPx was worked out at */
 } amiga_memview_toolbar_item_state_t;
 
 typedef struct amiga_memview_toolbar_wrap_state {
@@ -1331,6 +1332,7 @@ amiga_memview_makeToolbarItem(e9ui_component_t *child, int widthPx)
 
     state->child = child;
     state->widthPx = widthPx;
+    state->widthScale = e9ui_theme_layoutScale();
     item->name = "amiga_memview_toolbar_item";
     item->state = state;
     item->preferredHeight = amiga_memview_toolbarItemPreferredHeight;
@@ -1350,7 +1352,7 @@ amiga_memview_toolbarItemWidth(const e9ui_component_t *item)
         return 0;
     }
     state = (const amiga_memview_toolbar_item_state_t*)item->state;
-    return state->widthPx > 0 ? state->widthPx : 0;
+    return state->widthPx > 0 ? e9ui_theme_rescaleWidth(state->widthPx, state->widthScale) : 0;
 }
 
 static int

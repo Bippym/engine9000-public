@@ -54,6 +54,10 @@ settings_applyToolbarMode(void);
 void
 settings_pollRebuild(e9ui_context_t *ctx);
 
+/* Lay the open Settings window out again on the next pass. */
+void
+settings_requestRebuild(void);
+
 void
 settings_refreshSaveLabel(void);
 

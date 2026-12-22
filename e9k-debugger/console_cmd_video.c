@@ -23,10 +23,11 @@
 #include "frame_stats_ui.h"
 #include "state_buffer.h"
 #include "video_export.h"
+#include "video_export_ui.h"
 #include "video_record.h"
 #include "video_writer.h"
 
-#define CONSOLE_CMD_VIDEO_USAGE "video export <from> <to>|<from>-<to>|loop [<file|folder>] [scale=N]\nvideo record on [<file|folder>] [scale=N] | off | (status)\nvideo ffmpeg [<path>|auto]"
+#define CONSOLE_CMD_VIDEO_USAGE "video export <from> <to>|<from>-<to>|loop [<file|folder>] [scale=N] | cancel\nvideo record on [<file|folder>] [scale=N] | off | (status)\nvideo ffmpeg [<path>|auto]"
 
 static int
 console_cmd_video_frame(const char *text, uint64_t *out)
@@ -56,6 +57,13 @@ console_cmd_video_status(void)
     if (video_record_isActive()) {
         debug_printf("video: recording live (video record for its figures)");
     }
+    video_export_progress_t p;
+    video_export_getProgress(&p);
+    if (p.active) {
+        debug_printf("video: exporting frames %llu-%llu to %s: %llu/%llu done (video export cancel)",
+                     (unsigned long long)p.from, (unsigned long long)p.to, p.path, (unsigned long long)p.done,
+                     (unsigned long long)p.total);
+    }
     uint64_t a = 0;
     uint64_t b = 0;
     if (frame_stats_ui_getLoop(&a, &b, NULL)) {
@@ -64,36 +72,28 @@ console_cmd_video_status(void)
     }
 }
 
-int
+static int
 console_cmd_video_runExport(uint64_t from, uint64_t to, const char *path, int scale)
 {
-    if (video_writer_needsFfmpeg(path) && video_writer_ffmpegPath()) {
-        debug_printf("video: writing frames %llu-%llu to %s (the window waits until it is done)...",
+    char err[512];
+    if (!debugger.cliHeadless) {
+        /* a job the main loop runs, with a progress window: the window keeps drawing */
+        if (!video_export_ui_start(from, to, path, scale, err, sizeof(err))) {
+            debug_error("video: %s", err);
+            return 0;
+        }
+        debug_printf("video: exporting frames %llu-%llu to %s (video export cancel, or Esc, stops it)",
                      (unsigned long long)from, (unsigned long long)to, path);
+        return 1;
+    }
+    if (video_writer_needsFfmpeg(path) && video_writer_ffmpegPath()) {
+        debug_printf("video: writing frames %llu-%llu to %s...", (unsigned long long)from, (unsigned long long)to,
+                     path);
     }
     video_export_result_t r;
-    char err[512];
     int ok = video_export_range(from, to, path, scale, &r, err, sizeof(err));
-    if (!ok) {
-        debug_error("video: %s", err);
-        return 0;
-    }
-    double secs = r.fps > 0.0 ? (double)r.frames / r.fps : 0.0;
-    if (strcmp(r.kind, "wav") == 0) {
-        debug_printf("video: wrote %s: %.2f s of sound (%llu frames) in %.1f s", path, secs,
-                     (unsigned long long)r.frames, r.seconds);
-    } else if (strcmp(r.kind, "png") == 0) {
-        debug_printf("video: wrote %llu PNGs (%dx%d) and audio.wav to %s: %.2f s at %.2f fps, in %.1f s",
-                     (unsigned long long)r.frames, r.width, r.height, path, secs, r.fps, r.seconds);
-    } else {
-        debug_printf("video: wrote %s: %llu frames %dx%d (from %dx%d) at %.2f fps, %.2f s%s, in %.1f s", path,
-                     (unsigned long long)r.frames, r.outWidth, r.outHeight, r.width, r.height, r.fps, secs,
-                     r.samples ? " with sound" : "", r.seconds);
-    }
-    if (err[0]) {
-        debug_printf("video: %s", err);   /* cut short */
-    }
-    return 1;
+    video_export_ui_printResult(ok, 0, path, &r, err);
+    return ok;
 }
 
 static void
@@ -195,6 +195,18 @@ console_cmd_video_command(int argc, char **argv)
     }
     if (strcmp(argv[1], "export") != 0) {
         debug_error("video: usage: " CONSOLE_CMD_VIDEO_USAGE);
+        return 1;
+    }
+    if (argc > 2 && (strcmp(argv[2], "cancel") == 0 || strcmp(argv[2], "stop") == 0)) {
+        if (video_export_cancel()) {
+            debug_printf("video: cancelling the export");
+        } else {
+            debug_printf("video: no export is running");
+        }
+        return 1;
+    }
+    if (video_export_isBusy()) {
+        debug_error("video: an export is running (video export cancel)");
         return 1;
     }
     uint64_t from = 0;

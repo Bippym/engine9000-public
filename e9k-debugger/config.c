@@ -23,6 +23,7 @@
 #include "amiga_system_ui.h"
 #include "frame_stats_ui.h"
 #include "debugger.h"
+#include "fonts.h"
 #include "e9ui.h"
 #include "hex_byte_color.h"
 #include "amiga_hw_names.h"
@@ -215,6 +216,7 @@ config_persistConfig(FILE *f)
     fprintf(f, "comp.config.transition=%s\n", transition_modeName(e9ui->transition.mode));
     fprintf(f, "comp.config.core_system=%d\n", target->coreIndex);
     hotkeys_persistConfig(f);
+    fonts_persistConfig(f);
     crt_persistConfig(f);
     neogeo_register_log_persistConfig(f);
     neogeo_sprite_debug_persistConfig(f);
@@ -404,6 +406,8 @@ config_loadConfigFile(const char *path)
                 if (transition_parseMode(value, &mode)) {
                     e9ui->transition.mode = mode;
                 }
+            } else if (strncmp(prop, "font.", 5) == 0) {
+                fonts_loadConfigProperty(prop + 5, value);
             } else if (strncmp(prop, "hotkey.", 7) == 0) {
                 hotkeys_loadConfigProperty(prop + 7, value);
             }
@@ -546,6 +550,7 @@ config_loadConfig(void)
 {
     target_setConfigDefaults();
     hotkeys_resetConfigOverrides();
+    fonts_resetConfig();
 
     if (ui_test_getMode() != UI_TEST_MODE_NONE) {
         if (debugger_getLoadTestTempConfig()) {

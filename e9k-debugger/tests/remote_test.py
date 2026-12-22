@@ -1254,6 +1254,68 @@ def test_layout(c, work):
         e9k_remote.stop(c.port)
 
 
+def test_fonts(c, work):
+    """Fonts for the interface and for code: the console command, refusals, saving and a restart."""
+    rom = os.path.join(work, "counter.bin")
+    write_rom(rom)
+    args = ["--megadrive", "--rom", rom]
+    other = os.path.join(os.path.dirname(HERE), "assets", "RobotoMono-Bold.ttf")
+    cfg = os.path.join(work, "fonts.cfg")
+
+    def out(r):
+        return "\n".join(r.get("output", []) + r.get("errors", []))
+
+    def font_keys():
+        with open(cfg, encoding="utf-8") as f:
+            return sorted(l.strip() for l in f if ".font." in l)
+
+    saved = {k: os.environ.get(k) for k in ("E9K_CONFIG_FILE", "APPDATA", "HOME")}
+    # a settings file of the test's own that outlives a run, so a restart can be checked
+    os.environ.update({"E9K_CONFIG_FILE": cfg, "APPDATA": work, "HOME": work})
+    try:
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write("comp.config.replay_enabled=1\n")
+        e9k_remote.launch(args, port=c.port, headless=True, isolate_config=False)
+        r = c.ok("font", "console font")
+        c.check("fonts: defaults", out(r).count("(default), size 16") == 2, out(r))
+        listed = out(c.ok("font list", "console font list")).split("for code")
+        c.check("fonts: the list has both kinds", len(listed) == 2 and all("default" in l for l in listed), str(listed))
+        c.check("fonts: size out of range refused", "sizes are" in out(c.cmd("console font ui 99")))
+        c.check("fonts: missing file refused", "size" not in out(c.cmd("console font code nosuchfont.ttf")).split("\n")[-1])
+        r = c.ok("font code size", "console font code 20")
+        c.check("fonts: code size set", "size 20" in out(r), out(r))
+        r = c.ok("font ui file", f"console font ui {other} 12")
+        c.check("fonts: a file for the interface", "RobotoMono-Bold" in out(r) and "size 12" in out(r), out(r))
+        keys = font_keys()
+        c.check("fonts: only what changed is saved", len(keys) == 3 and not any(".code=" in k for k in keys), str(keys))
+        e9k_remote.stop(c.port)
+
+        e9k_remote.launch(args, port=c.port, headless=True, isolate_config=False)
+        r = c.ok("font after a restart", "console font")
+        c.check("fonts: kept over a restart", "size 20" in out(r) and "size 12" in out(r) and "RobotoMono-Bold" in out(r),
+                out(r))
+        c.ok("font reset", "console font reset")
+        r = c.ok("font after reset", "console font")
+        c.check("fonts: reset", out(r).count("(default), size 16") == 2, out(r))
+        c.check("fonts: nothing saved after a reset", font_keys() == [], str(font_keys()))
+        e9k_remote.stop(c.port)
+
+        # a font that has gone: the default is used and the setting stays
+        with open(cfg, "a", encoding="utf-8") as f:
+            f.write("comp.config.font.code=/no/such/font.ttf\n")
+        e9k_remote.launch(args, port=c.port, headless=True, isolate_config=False)
+        c.ok("runs with a font that is missing", "status")
+        e9k_remote.stop(c.port)
+        c.check("fonts: a missing font's setting is kept", any("font.ttf" in k for k in font_keys()), str(font_keys()))
+    finally:
+        e9k_remote.stop(c.port)
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def test_video(c, work):
     """video export: a recorded range as PNGs + WAV, WAV alone, and (with ffmpeg) an MP4."""
     import wave
@@ -1288,6 +1350,40 @@ def test_video(c, work):
             c.check("mp4: no part files left", not any(f.startswith("video.mp4.") for f in os.listdir(work)))
         else:
             print("  (no ffmpeg: MP4 export not checked)")
+
+        # wait=0: a job the main loop runs a step at a time; status follows it, cancel stops it
+        c.ok("frames 600 (for a long export)", "frames 600")
+        here = c.ok("status before job", "status").get("frame")
+        jobdir = os.path.join(work, "job pngs") + os.sep
+        r = c.ok("export job started", f"video export 20 {here - 1} " + e9k_remote.quote_arg(jobdir) + " wait=0")
+        c.check("job: running", r.get("running") is True and r.get("total") == here - 20, str(r))
+        c.check("job: a second export refused", c.cmd("video export 20 59 " + e9k_remote.quote_arg(wav)).get("ok") is False)
+        c.check("job: seek refused while it runs", c.cmd("seek 10").get("ok") is False)
+        c.check("job: frames refused while it runs", c.cmd("frames 5").get("ok") is False)
+        c.check("job: record refused while it runs", c.cmd("video record on x.wav").get("ok") is False)
+        r = c.ok("job: cancel", "video export cancel")
+        st = {}
+        for _ in range(100):
+            st = c.cmd("video export status")
+            if not st.get("running"):
+                break
+            time.sleep(0.05)
+        last = st.get("last", {})
+        c.check("job: cancelled", st.get("running") is False and last.get("cancelled") is True and last.get("ok") is False,
+                str(st))
+        c.check("job: cancel goes back to the frame it was on", c.ok("status after cancel", "status").get("frame") == here)
+        c.check("job: cancel refused when none runs", c.cmd("video export cancel").get("ok") is False)
+        jobwav = os.path.join(work, "job.wav")
+        c.ok("export job (WAV) started", f"video export 20 {here - 1} " + e9k_remote.quote_arg(jobwav) + " wait=0")
+        for _ in range(200):
+            st = c.cmd("video export status")
+            if not st.get("running"):
+                break
+            time.sleep(0.05)
+        last = st.get("last", {})
+        c.check("job: finished", last.get("ok") is True and last.get("frames") == here - 20 and os.path.getsize(jobwav) > 44,
+                str(st))
+        c.check("job: back on the frame it was on", c.ok("status after job", "status").get("frame") == here)
 
         # live recording: every emulated frame with its sound, nothing while paused
         live = os.path.join(work, "live pngs") + os.sep
@@ -1356,6 +1452,7 @@ def main():
               ("input journal", lambda: test_input_journal(c, work)),
               ("smoke baseline", lambda: test_smoke(c, work)),
               ("window layout", lambda: test_layout(c, work)),
+              ("fonts", lambda: test_fonts(c, work)),
               ("video export", lambda: test_video(c, work))]
     if opts.kickstarts:
         groups.append(("Amiga source level", lambda: test_amiga_source(c, work, opts.kickstarts, opts.kickstart_file)))

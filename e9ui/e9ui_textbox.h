@@ -120,3 +120,7 @@ e9ui_textbox_selectOverlayRender(e9ui_context_t *ctx);
 
 void
 e9ui_textbox_selectOverlayCloseForOwner(const e9ui_component_t *owner);
+
+/* Draw the text in the theme's code font (panels of code) instead of the interface font. */
+void
+e9ui_textbox_setCodeFont(e9ui_component_t *comp, int enabled);

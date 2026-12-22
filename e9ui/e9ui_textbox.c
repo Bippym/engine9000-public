@@ -33,6 +33,7 @@ typedef struct textbox_state {
     list_t            *undo;
     list_t            *redo;
     int                maxLen;
+    int                code_font;
     int                scrollX;
     int                editable;
     int                numeric_only;
@@ -70,6 +71,13 @@ typedef struct textbox_state {
     int                suppressSelectToggleClick;
     int                enterMovesToNextTextbox;
 } textbox_state_t;
+
+static TTF_Font *
+textbox_font(const textbox_state_t *st, const e9ui_context_t *ctx)
+{
+    TTF_Font *font = (st && st->code_font && e9ui->theme.text.code) ? e9ui->theme.text.code : e9ui->theme.text.prompt;
+    return font ? font : (ctx ? ctx->font : NULL);
+}
 
 typedef struct textbox_snapshot {
     char *text;
@@ -1627,7 +1635,7 @@ textbox_preferredHeight(e9ui_component_t *self, e9ui_context_t *ctx, int availW)
 {
     (void)self;
     (void)availW;
-    TTF_Font *font = e9ui->theme.text.prompt ? e9ui->theme.text.prompt : (ctx ? ctx->font : NULL);
+    TTF_Font *font = textbox_font(self ? (const textbox_state_t *)self->state : NULL, ctx);
     int lh = font ? TTF_FontHeight(font) : 16;
     if (lh <= 0) {
         lh = 16;
@@ -1663,7 +1671,7 @@ textbox_renderComp(e9ui_component_t *self, e9ui_context_t *ctx)
             e9ui_drawFocusRingRect(ctx, area, 1);
         }
     }
-    TTF_Font *font = e9ui->theme.text.prompt ? e9ui->theme.text.prompt : ctx->font;
+    TTF_Font *font = textbox_font(st, ctx);
     if (!font) {
         return;
     }
@@ -1924,7 +1932,7 @@ textbox_onMouseDown(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_mous
         return;
     }
     textbox_markClear(st);
-    TTF_Font *font = e9ui->theme.text.prompt ? e9ui->theme.text.prompt : ctx->font;
+    TTF_Font *font = textbox_font(st, ctx);
     Uint32 now = e9ui_getTicks(ctx);
     if ((now - st->last_click_ms) <= 350 && abs(ev->x - st->last_click_x) <= 4) {
         st->click_streak++;
@@ -1961,7 +1969,7 @@ textbox_onMouseMove(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_mous
     if (!st || !st->editable || !st->selecting) {
         return;
     }
-    TTF_Font *font = e9ui->theme.text.prompt ? e9ui->theme.text.prompt : ctx->font;
+    TTF_Font *font = textbox_font(st, ctx);
     textbox_repositionCursor(st, self, font, ev->x);
     st->sel_end = st->cursor;
 }
@@ -2048,7 +2056,7 @@ textbox_handleEventComp(e9ui_component_t *self, e9ui_context_t *ctx, const e9ui_
     if (!st->editable) {
         return 0;
     }
-    TTF_Font *font = e9ui->theme.text.prompt ? e9ui->theme.text.prompt : ctx->font;
+    TTF_Font *font = textbox_font(st, ctx);
     int viewW = self->bounds.w - 8 * 2;
     if (ev->type == SDL_TEXTINPUT) {
         if (st->suppressNextTextInput) {
@@ -2933,7 +2941,7 @@ textbox_selectOverlay_computeLayout(e9ui_context_t *ctx, SDL_Rect *outRect, int 
         return 0;
     }
 
-    TTF_Font *font = e9ui->theme.text.prompt ? e9ui->theme.text.prompt : ctx->font;
+    TTF_Font *font = textbox_font(st, ctx);
     int lh = font ? TTF_FontHeight(font) : 16;
     if (lh <= 0) {
         lh = 16;
@@ -3434,7 +3442,7 @@ e9ui_textbox_selectOverlayRender(e9ui_context_t *ctx)
     SDL_SetRenderDrawColor(ctx->renderer, 80, 80, 90, 255);
     SDL_RenderDrawRect(ctx->renderer, &rect);
 
-    TTF_Font *font = e9ui->theme.text.prompt ? e9ui->theme.text.prompt : ctx->font;
+    TTF_Font *font = textbox_font(st, ctx);
     if (!font) {
         return;
     }
@@ -3505,4 +3513,14 @@ e9ui_textbox_selectOverlayRender(e9ui_context_t *ctx)
     } else {
         SDL_RenderSetClipRect(ctx->renderer, NULL);
     }
+}
+
+void
+e9ui_textbox_setCodeFont(e9ui_component_t *comp, int enabled)
+{
+    if (!comp || !comp->state) {
+        return;
+    }
+    textbox_state_t *st = (textbox_state_t*)comp->state;
+    st->code_font = enabled ? 1 : 0;
 }
